@@ -6,6 +6,7 @@ dist-ssr/
 logs/
 *.log
 npm-debug.log*
+.eslintcache
 
 # Rust / Tauri
 src-tauri/target/

@@ -39,7 +39,7 @@ pnpm perf:check     # 本地性能硬门禁（release 构建后跑；≤110MB / 
 ```
 
 - **改 IPC 契约要同时改两处**：Rust 权威定义 `src-tauri/src/contract/`，TS 镜像 `src/ipc/contract.ts`，快照在 `src-tauri/tests/fixtures/`。只改一边两侧测试都会红，流程见 `docs/ipc-contract.md`。
-- **提交钩子**由 `pnpm install` 自动安装（lefthook）：pre-commit 只跑 staged 文件的 prettier/eslint/rustfmt，pre-push 跑 typecheck + clippy。全量测试留给 CI。钩子规则见 `docs/ci-gates.md`。
+- **提交钩子**由 `pnpm install` 自动安装（lefthook）：pre-commit 只做 staged 文件的 prettier + rustfmt（秒级），pre-push 跑 eslint + typecheck + clippy（类型感知 ESLint 启动成本 10s+，放提交前等于逼人绕过钩子）。全量测试留给 CI。钩子规则见 `docs/ci-gates.md`。
 - **`gh` 可能不在本机 shell 的 PATH**：用完整路径 `C:\Program Files\GitHub CLI\gh.exe`。
 - `.scratch/` 是发布票图用的一次性脚本与 payload（已 gitignore），可弃，不要拿它当事实来源。
 

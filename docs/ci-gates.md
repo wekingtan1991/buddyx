@@ -5,15 +5,20 @@
 
 ## 1. 三层门禁
 
-| 层   | 触发           | 内容                                                    | 目标耗时 |
-| ---- | -------------- | ------------------------------------------------------- | -------- |
-| 内环 | 写码中         | `cargo check` / `pnpm typecheck`                        | 秒级     |
-| 守门 | `git commit`   | prettier --write + eslint + rustfmt（只碰 staged 文件） | 秒级     |
-| 守门 | `git push`     | `pnpm typecheck` + `pnpm lint:rust`（以当前工作树计）   | 十秒级   |
-| CI   | PR / push main | lint / test / build / perf-smoke 四 job                 | 分钟级   |
+| 层   | 触发           | 内容                                                    | 目标耗时         |
+| ---- | -------------- | ------------------------------------------------------- | ---------------- |
+| 内环 | 写码中         | `cargo check` / `pnpm typecheck`                        | 秒级             |
+| 守门 | `git commit`   | prettier --write + rustfmt（只碰 staged 文件）          | 秒级（实测 ~4s） |
+| 守门 | `git push`     | eslint（类型感知）+ `pnpm typecheck` + `pnpm lint:rust` | 十秒级           |
+| CI   | PR / push main | lint / test / build / perf-smoke 四 job                 | 分钟级           |
+
+**为什么 eslint 不在 pre-commit**：带类型信息的 ESLint 每次启动都要构建 TS program，
+本机实测单文件 10s+、整仓 16s——光它就超过「钩子 10 秒」的红线。所以 pre-commit 只做
+纯格式化的 staged 检查，代码规则前移到 pre-push，最终由 PR CI 的 required check 兜底。
 
 全量测试（`pnpm test`、`cargo test`）**不在钩子里**——钩子超过 10 秒就会被绕过，留给 CI。
-钩子由 `pnpm install` 的 `prepare` 自动安装（`lefthook install`）；改配置见 `lefthook.yml`。
+钩子由 `pnpm install` 自动安装（lefthook postinstall + `prepare`）；若被删掉，跑
+`pnpm exec lefthook install` 恢复。改配置见 `lefthook.yml`。
 
 ```bash
 pnpm lint          # eslint（含 react-hooks / React Compiler 规则）
