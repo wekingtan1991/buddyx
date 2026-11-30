@@ -22,6 +22,9 @@
 | `list_directory_page`        | 按页枚举：后端扫描 + 排序 + 分页，返回 `DirListingPage`     |
 | `resolve_navigation_target`  | 解析地址栏里用户原样输入的文本，返回 `NavigationTargetView` |
 | `describe_navigation_target` | 把逻辑目标格式化为地址栏显示文本，不访问磁盘                |
+| `start_file_operation`       | 提交复制/移动 Transaction，后台队列执行，立即返回回执       |
+| `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效             |
+| `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`               |
 
 ## 枚举语义（票 #6）
 
@@ -48,3 +51,7 @@
 - **分页是硬约束**：`limit` 上限 `MAX_PAGE_SIZE`（500），没有「一次拉全目录」的 API（ADR-0005 架构红线）。
 - **错误不带路径**：`IpcError` 只有 `code` + `messageKey` + 非路径类 `params`；原始系统错误与绝对路径只进本地日志。
 - **条目只有不透明 id**：`EntrySummary.id` 是后端铸造的，后续操作前端回传 id，不回传路径。
+- **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
+- **句柄注册表**：枚举时后端登记 `id -> (父目录, 名称, 种类)`（`src-tauri/src/fs/handles.rs`），粘贴时按 id 反解并校验父目录与 source 一致，防止跨目录伪造。句柄有容量上限，过期后前端重新枚举即可。
+- **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
+- **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属由后续票实现，本契约只产出可回滚所需状态。

@@ -13,7 +13,10 @@ pub fn run() {
             commands::directory::get_browser_home,
             commands::directory::resolve_navigation_target,
             commands::directory::describe_navigation_target,
-            commands::directory::list_directory_page
+            commands::directory::list_directory_page,
+            commands::operations::start_file_operation,
+            commands::operations::cancel_file_operation,
+            commands::operations::get_operation_progress
         ])
         .run(tauri::generate_context!())
         // 启动期失败不可恢复（窗口或 WebView 初始化失败）：带消息退出便于本地诊断。

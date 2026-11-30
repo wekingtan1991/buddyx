@@ -76,7 +76,23 @@
       "file": "{{ext}} File",
       "unknownFile": "File"
     },
-    "placeholderBadge": "Online only"
+    "placeholderBadge": "Online only",
+    "operation": {
+      "state": {
+        "queued": "Queued",
+        "running": "Working",
+        "partiallyCompleted": "Partially completed",
+        "completed": "Completed",
+        "cancelled": "Cancelled",
+        "failed": "Failed"
+      },
+      "skipped": "{{count}} skipped",
+      "cancel": "Cancel operation",
+      "cancelHint": "Cancel operation (Esc)",
+      "heldBy": "held by {{holder}}",
+      "dismiss": "Dismiss",
+      "finished": "Operation finished"
+    }
   },
   "ipc": {
     "error": {
@@ -92,7 +108,21 @@
       "notDirectory": "The target is not a folder.",
       "addressEmpty": "Enter an address to open.",
       "addressInvalid": "This address format is not supported.",
-      "addressNotDirectory": "This address is not a browsable folder."
+      "addressNotDirectory": "This address is not a browsable folder.",
+      "operationIdInvalid": "The operation id is invalid.",
+      "operationIdDuplicate": "Duplicate operation id. Try again.",
+      "operationEmpty": "No items were selected.",
+      "entryIdInvalid": "An item id is invalid.",
+      "entryHandleExpired": "Item information expired. Refresh the folder and retry.",
+      "entryMismatch": "An item does not belong to the source folder.",
+      "operationNotFound": "Operation not found. It may have already finished.",
+      "operationSameLocation": "Source and destination are the same folder.",
+      "operation.fileLocked": "File is in use. Skipped.",
+      "operation.accessDenied": "Access denied. Skipped.",
+      "operation.pathTooLong": "Path is too long. Skipped.",
+      "operation.nameConflict": "An item with the same name exists. Skipped.",
+      "operation.sourceMissing": "Source file no longer exists. Skipped.",
+      "operation.ioError": "Disk operation failed. Skipped."
     }
   }
 }

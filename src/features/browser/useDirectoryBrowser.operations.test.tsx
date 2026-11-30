@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { createBrowserStub } from "../../test/browserStub";
+import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
+
+function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardCommandEvent {
+  return {
+    key: value,
+    altKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    target: null,
+    preventDefault: () => undefined,
+    ...init,
+  };
+}
+
+async function mountBrowser() {
+  const client = createBrowserStub();
+  const view = renderHook(() => useDirectoryBrowser(client));
+  await waitFor(() => {
+    expect(view.result.current.state.total).toBe(3);
+  });
+  return { client, ...view };
+}
+
+describe("浏览控制器的文件操作", () => {
+  it("Ctrl+C 记录剪贴板但不提交 Transaction", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+
+    expect(result.current.hasClipboard).toBe(true);
+    expect(result.current.clipboardKind).toBe("copy");
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("Ctrl+X 记录 move 类型", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("x", { ctrlKey: true }));
+    });
+
+    expect(result.current.clipboardKind).toBe("move");
+  });
+
+  it("Ctrl+V 只提交逻辑目标与条目 id，不夹带路径", async () => {
+    const { client, result } = await mountBrowser();
+
+    // 从 C:\Users 复制 a.txt（第 2 行），用 controller 直接导航到 docs 再粘贴。
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    const request = client.operations[0];
+    expect(request?.kind).toBe("copy");
+    expect(request?.source).toEqual({ rootId: "drive-c", segments: ["Users"] });
+    expect(request?.destination).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
+    expect(request?.entries).toEqual([{ id: "file-a", name: "a.txt" }]);
+    const serialized = JSON.stringify(request);
+    expect(serialized).not.toContain("C:\\");
+  });
+
+  it("同目录粘贴不提交操作", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("剪切后立即粘贴，载荷仍是 move 且不会带旧目标", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("x", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    expect(client.operations[0]?.kind).toBe("move");
+  });
+
+  it("操作进行中按 Esc 取消，空闲时 Esc 仍清空选区", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    expect(result.current.selected).toBe(1);
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+    expect(result.current.selected).toBe(0);
+
+    // 复制并导航，粘贴后推送 running 事件，再按 Esc 应调用取消。
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+    await act(async () => {
+      await result.current.pasteIntoCurrent();
+    });
+    await waitFor(() => {
+      expect(client.progressListener).not.toBeNull();
+    });
+
+    act(() => {
+      client.progressListener?.({
+        operationId: client.operations[0]?.operationId ?? "",
+        kind: "copy",
+        state: "running",
+        completed: 0,
+        failed: 0,
+        total: 1,
+        currentName: "a.txt",
+        failures: [],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.operation?.state).toBe("running");
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+    await waitFor(() => {
+      expect(client.cancelledOperations).toHaveLength(1);
+    });
+  });
+
+  it("提交失败时错误对用户可见", async () => {
+    const { client, result } = await mountBrowser();
+    client.failOperations = true;
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    await act(async () => {
+      await result.current.pasteIntoCurrent().catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      expect(result.current.operationError?.messageKey).toBe("ipc.error.ioError");
+    });
+    expect(result.current.operation).toBeNull();
+  });
+
+  it("粘贴后进度面板收到 queued 快照且可取消", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(result.current.operation?.state).toBe("queued");
+    });
+    expect(result.current.operation?.total).toBe(1);
+    expect(result.current.operation?.canCancel).toBe(true);
+  });
+});

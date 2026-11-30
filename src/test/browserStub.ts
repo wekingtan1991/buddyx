@@ -1,10 +1,15 @@
+import type { UnlistenFn } from "@tauri-apps/api/event";
+
 import type {
   BrowserHome,
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  FileOperationRequest,
   IpcError,
   NavigationTargetView,
+  OperationAccepted,
+  OperationProgress,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
 
@@ -21,6 +26,10 @@ export function targetKey(rootId: string, segments: string[]): string {
  */
 export class StubIpcClient implements IpcClient {
   readonly calls: DirListingRequest[] = [];
+  /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
+  progressListener: ((progress: OperationProgress) => void) | null = null;
+  /** 设为 true 时 startOperation 失败，用于验证错误可见性。 */
+  failOperations = false;
 
   constructor(
     private readonly home: BrowserHome,
@@ -68,6 +77,44 @@ export class StubIpcClient implements IpcClient {
       displayPath: `${letter}:\\${target.segments.join("\\")}`,
     });
   }
+
+  /** 测试替身：记录提交的操作，不执行真实 IO（真实行为由 Rust 集成测试覆盖）。 */
+  readonly operations: FileOperationRequest[] = [];
+
+  startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
+    this.operations.push(request);
+    if (this.failOperations) {
+      return Promise.reject(
+        Object.assign(new Error("stub failure"), {
+          code: "IO_ERROR" as const,
+          messageKey: "ipc.error.ioError",
+          params: {},
+        }),
+      );
+    }
+    return Promise.resolve({ operationId: request.operationId, total: request.entries.length });
+  }
+
+  readonly cancelledOperations: string[] = [];
+
+  cancelOperation(operationId: string): Promise<void> {
+    this.cancelledOperations.push(operationId);
+    return Promise.resolve();
+  }
+
+  getOperationProgress(operationId: string): Promise<OperationProgress | null> {
+    void operationId;
+    return Promise.resolve(null);
+  }
+
+  onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
+    this.progressListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+}
+
+function noopUnlisten(): void {
+  // 测试替身没有真实事件源，退订是空操作。
 }
 
 function addressError(messageKey: string): Error & IpcError {

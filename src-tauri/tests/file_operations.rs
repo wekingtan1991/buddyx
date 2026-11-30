@@ -1,0 +1,327 @@
+//! 文件操作集成测试：真实临时目录 + 真实 IO（coding-standards §3.5）。
+//!
+//! 覆盖错误矩阵第一批：同名冲突、无权限、超长名、中文/emoji 夹具；
+//! 以及 ADR-0003 的 Transaction 四场景之一：部分失败跳过并汇总。
+
+use std::sync::atomic::AtomicBool;
+
+use buddyx_lib::contract::{EntryKind, FailureKind, OperationKind, TransactionState};
+use buddyx_lib::fs::operations::{self, ResolvedEntry};
+use tempfile::TempDir;
+
+fn temp_dir() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("buddyx-ops-")
+        .tempdir()
+        .expect("创建临时目录")
+}
+
+fn paths(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    (source, destination)
+}
+
+fn entry(
+    name: &str,
+    kind: EntryKind,
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> ResolvedEntry {
+    ResolvedEntry {
+        id: format!("handle-{name}"),
+        name: name.to_owned(),
+        kind,
+        source: source.join(name),
+        destination: destination.join(name),
+    }
+}
+
+#[test]
+fn chinese_emoji_and_oversized_names_copy_exactly() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let long_name = format!("{}.txt", "超长文件名".repeat(12));
+    assert!(long_name.chars().count() > 60, "长名夹具要足够长");
+
+    let names = ["中文 报告.txt", "📊 数据 😀.csv", long_name.as_str()];
+    for name in names {
+        std::fs::write(source.join(name), name.as_bytes()).expect("写入夹具");
+    }
+
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| entry(name, EntryKind::File, &source, &destination))
+        .collect();
+    let progress = operations::execute(
+        "op-cjk",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::Completed);
+    assert_eq!(progress.total, 3);
+    assert_eq!(progress.completed, 3);
+    for name in names {
+        assert_eq!(
+            std::fs::read(destination.join(name)).expect("目标文件必须存在"),
+            name.as_bytes()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn path_beyond_legacy_max_path_is_handled_with_verbatim_prefix() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+
+    // 单层文件名受 255 限制，靠嵌套目录累积到 >260 字符。
+    let mut nested = source.clone();
+    for index in 0..22 {
+        let segment = format!("d{index}-{}", "长".repeat(6));
+        nested.push(&segment);
+        std::fs::create_dir_all(verbose(&nested)).expect("深层目录需要 verbatim 前缀");
+    }
+    let full = nested.join("目标.txt");
+    let depth = full.to_string_lossy().chars().count();
+    assert!(depth > 260, "夹具必须真的超过 MAX_PATH（实际 {depth}）");
+    std::fs::write(verbose(&full), b"deep").expect("超长路径写入需要 verbatim 前缀");
+
+    // 目标放在浅层，避免目标路径同样超长带来的干扰。
+    let item = ResolvedEntry {
+        id: "long-path-handle".to_owned(),
+        name: "目标.txt".to_owned(),
+        kind: EntryKind::File,
+        source: full,
+        destination: destination.join("目标.txt"),
+    };
+    let progress = operations::execute(
+        "op-long-path",
+        OperationKind::Copy,
+        &[item],
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::Completed);
+    assert_eq!(
+        std::fs::read(destination.join("目标.txt")).unwrap(),
+        b"deep"
+    );
+}
+
+#[cfg(windows)]
+fn verbose(path: &std::path::Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    std::path::PathBuf::from(format!(r"\\?\{text}"))
+}
+
+#[test]
+fn skipped_name_conflicts_do_not_overwrite_existing_data() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    std::fs::write(source.join("same.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("same.txt"), b"original").expect("已存在目标");
+
+    let entries = vec![entry("same.txt", EntryKind::File, &source, &destination)];
+    let progress = operations::execute(
+        "op-conflict",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::Failed);
+    assert_eq!(progress.failures[0].kind, FailureKind::NameConflict);
+    assert_eq!(
+        std::fs::read(destination.join("same.txt")).expect("原文件仍在"),
+        b"original"
+    );
+}
+
+#[test]
+fn batch_continues_after_a_failure_and_reports_partial_completion() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    std::fs::write(source.join("a.txt"), b"a").expect("a");
+    std::fs::write(source.join("b.txt"), b"b").expect("b");
+    std::fs::write(source.join("c.txt"), b"c").expect("c");
+    std::fs::write(destination.join("b.txt"), b"keep").expect("冲突夹具");
+
+    let entries = ["a.txt", "b.txt", "c.txt"]
+        .iter()
+        .map(|name| entry(name, EntryKind::File, &source, &destination))
+        .collect::<Vec<_>>();
+    let progress = operations::execute(
+        "op-partial",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::PartiallyCompleted);
+    assert_eq!(progress.completed, 2);
+    assert_eq!(progress.failed, 1);
+    assert_eq!(progress.failures.len(), 1);
+    assert_eq!(progress.failures[0].name, "b.txt");
+    assert!(destination.join("a.txt").exists());
+    assert!(destination.join("c.txt").exists());
+}
+
+#[test]
+fn moving_a_directory_preserves_nested_files() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let nested = source.join("项目 😀");
+    std::fs::create_dir_all(&nested).expect("嵌套目录");
+    std::fs::write(nested.join("深层.txt"), b"deep").expect("深层文件");
+
+    let entries = vec![entry(
+        "项目 😀",
+        EntryKind::Directory,
+        &source,
+        &destination,
+    )];
+    let progress = operations::execute(
+        "op-move-dir",
+        OperationKind::Move,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::Completed);
+    assert!(!source.join("项目 😀").exists());
+    assert_eq!(
+        std::fs::read(destination.join("项目 😀").join("深层.txt")).expect("移动后文件仍在"),
+        b"deep"
+    );
+}
+
+#[test]
+fn cancelling_mid_directory_does_not_finish_the_batch() {
+    use std::sync::atomic::Ordering;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let nested = source.join("大目录");
+    std::fs::create_dir_all(&nested).expect("嵌套目录");
+    for index in 0..8 {
+        std::fs::write(nested.join(format!("file-{index}.txt")), b"x").expect("子文件");
+    }
+
+    let cancel = AtomicBool::new(false);
+    let mut item = entry("大目录", EntryKind::Directory, &source, &destination);
+    item.id = "big-dir".to_owned();
+    // 递归处理到一半就取消：目录内部必须检查取消标志。
+    let progress = operations::execute(
+        "op-cancel-mid",
+        OperationKind::Copy,
+        &[item],
+        &cancel,
+        |snapshot| {
+            if snapshot.current_name.starts_with("file-") {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+
+    assert_eq!(progress.state, TransactionState::Cancelled);
+    let copied = std::fs::read_dir(destination.join("大目录"))
+        .expect("目标目录")
+        .count();
+    assert!(copied < 8, "取消后不该复制完整棵子树（实际 {copied}）");
+}
+
+#[test]
+fn failures_never_expose_paths_or_system_error_text() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    std::fs::write(source.join("conflict.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("conflict.txt"), b"old").expect("冲突文件");
+
+    let entries = vec![entry(
+        "conflict.txt",
+        EntryKind::File,
+        &source,
+        &destination,
+    )];
+    let progress = operations::execute(
+        "op-sanitize",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    let serialized = serde_json::to_string(&progress).expect("进度必须可序列化");
+    let source_text = source.to_string_lossy();
+    let destination_text = destination.to_string_lossy();
+    assert!(
+        !serialized.contains(source_text.as_ref()),
+        "不得回传源目录路径"
+    );
+    assert!(
+        !serialized.contains(destination_text.as_ref()),
+        "不得回传目标目录路径"
+    );
+    assert!(!serialized.contains(dir.path().to_string_lossy().as_ref()));
+    for failure in &progress.failures {
+        assert!(failure.message_key.starts_with("ipc.error."));
+        assert!(!failure.message_key.contains('\\'));
+    }
+}
+
+/// 无权限目录（Windows 上用只读属性模拟；真正 ACL 在 CI 需管理员权限）。
+/// 目录只读时在其中创建文件会失败，执行器应跳过并汇总而不是 panic。
+#[cfg(windows)]
+#[test]
+fn read_only_destination_is_skipped_and_summarized() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    std::fs::write(source.join("locked.txt"), b"data").expect("源文件");
+
+    let wide: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: 合法以 NUL 结尾的绝对路径，属性常量来自 Win32 文档。
+    let marked = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_READONLY) };
+    assert_ne!(marked, 0, "设置只读属性必须成功");
+
+    let entries = vec![entry("locked.txt", EntryKind::File, &source, &destination)];
+    let progress = operations::execute(
+        "op-readonly",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    // 恢复属性，让 TempDir 清理不会因只读目录失败。
+    // SAFETY: 同上，同一路径，恢复为 NORMAL。
+    unsafe {
+        SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL);
+    }
+
+    // 管理员令牌下只读目录仍可能可写；只断言结果自洽，不假设必然失败。
+    assert_eq!(
+        progress.completed + progress.failed,
+        progress.total,
+        "成功与跳过之和必须等于总数"
+    );
+}

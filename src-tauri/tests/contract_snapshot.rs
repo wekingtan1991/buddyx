@@ -6,8 +6,10 @@
 
 use buddyx_lib::contract::{
     BrowserHome, DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind,
-    EntrySummary, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, NavigationTargetView, PageRequest,
-    QuickAccessEntry, RootDescriptor, SortDirection, SortKey, SortSpec,
+    EntrySummary, FailureKind, FileOperationRequest, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH,
+    NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
+    OperationProgress, PageRequest, QuickAccessEntry, RootDescriptor, SortDirection, SortKey,
+    SortSpec, TransactionState,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -15,6 +17,9 @@ const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
+const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
+const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
+const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -160,6 +165,116 @@ fn navigation_target_view_serialization_matches_snapshot() {
         VIEW_FIXTURE,
         "navigation_target_view.json",
     );
+}
+
+fn sample_operation_request() -> FileOperationRequest {
+    FileOperationRequest {
+        operation_id: "op-1".to_owned(),
+        kind: OperationKind::Copy,
+        source: DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        },
+        destination: DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec![
+                "Users".to_owned(),
+                "示例 用户".to_owned(),
+                "归档".to_owned(),
+            ],
+        },
+        entries: vec![
+            OperationEntry {
+                id: "a1b2c3d4e5f60718".to_owned(),
+                name: "项目资料".to_owned(),
+            },
+            OperationEntry {
+                id: "f0e1d2c3b4a59687".to_owned(),
+                name: "report 😀 2026.pdf".to_owned(),
+            },
+        ],
+    }
+}
+
+fn sample_operation_progress() -> OperationProgress {
+    OperationProgress {
+        operation_id: "op-1".to_owned(),
+        kind: OperationKind::Move,
+        state: TransactionState::PartiallyCompleted,
+        completed: 1,
+        failed: 1,
+        total: 2,
+        current_name: String::new(),
+        failures: vec![OperationFailure {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+            name: "项目资料".to_owned(),
+            kind: FailureKind::FileLocked,
+            message_key: "ipc.error.operation.fileLocked".to_owned(),
+            holder: Some("explorer.exe".to_owned()),
+        }],
+    }
+}
+
+#[test]
+fn file_operation_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_operation_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPERATION_REQUEST_FIXTURE,
+        "file_operation_request.json",
+    );
+}
+
+#[test]
+fn operation_progress_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_operation_progress()).expect("进度必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPERATION_PROGRESS_FIXTURE,
+        "operation_progress.json",
+    );
+}
+
+#[test]
+fn operation_accepted_serialization_matches_snapshot() {
+    let accepted = OperationAccepted {
+        operation_id: "op-1".to_owned(),
+        total: 2,
+    };
+    let json = serde_json::to_string_pretty(&accepted).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPERATION_ACCEPTED_FIXTURE,
+        "operation_accepted.json",
+    );
+}
+
+#[test]
+fn operation_request_exposes_no_path_field() {
+    let json = serde_json::to_value(sample_operation_request()).expect("请求必须可序列化");
+    for key in json.as_object().expect("请求必须是对象").keys() {
+        assert!(
+            !key.to_lowercase().contains("path"),
+            "红线：操作请求不得出现路径字段 `{key}`"
+        );
+    }
+    let entries = json["entries"].as_array().expect("entries 必须是数组");
+    for entry in entries {
+        for key in entry.as_object().expect("条目必须是对象").keys() {
+            assert!(
+                !key.to_lowercase().contains("path"),
+                "红线：操作条目不得出现路径字段 `{key}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn operation_progress_exposes_no_path_field() {
+    let json = serde_json::to_value(sample_operation_progress()).expect("进度必须可序列化");
+    let text = json.to_string();
+    assert!(!text.contains("path"), "红线：进度对象不得出现 path 字段");
 }
 
 #[test]

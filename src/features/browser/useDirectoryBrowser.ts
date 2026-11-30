@@ -2,13 +2,17 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { ipcClient, type IpcClient } from "../../ipc/client";
 import type {
+  ClipboardPayload,
   DirListingRequest,
   DirTarget,
+  FileOperationRequest,
   IpcError,
   NavigationTargetView,
+  OperationProgress,
   SortKey,
 } from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
+import { clipboardMatchesTarget, clipboardReducer, initialClipboardState } from "./clipboardState";
 import {
   type AddressFocusRequest,
   type BrowserAction,
@@ -20,6 +24,7 @@ import {
   entryAt,
   PAGE_SIZE,
   selectedCount,
+  selectionRange,
 } from "./browserState";
 import {
   activeTab,
@@ -59,6 +64,19 @@ export interface TabSummary {
 export type AddressResolution =
   { ok: true; view: NavigationTargetView } | { ok: false; error: IpcError };
 
+/** 文件操作进度面板的展示模型；null 表示当前没有进行中的操作。 */
+export interface OperationView {
+  operationId: string;
+  state: OperationProgress["state"];
+  completed: number;
+  failed: number;
+  total: number;
+  currentName: string;
+  canCancel: boolean;
+  /** 跳过项明细：名称 + 分类 + 占用者，用于完成后汇总。 */
+  failures: OperationProgress["failures"];
+}
+
 export interface BrowserController {
   state: BrowserState;
   target: DirTarget | null;
@@ -76,6 +94,24 @@ export interface BrowserController {
   activeTabId: string;
   /** 活动标签上次记下的滚动位置，列表在切标签时还原。 */
   scrollTop: number;
+  /** 文件操作剪贴板是否有内容（Ctrl+C / Ctrl+X 后置位）。 */
+  hasClipboard: boolean;
+  /** 剪贴板里的操作类型；无内容时为 null。 */
+  clipboardKind: ClipboardPayload["kind"] | null;
+  /** 当前操作进度；无操作时为 null。 */
+  operation: OperationView | null;
+  /** 提交文件操作的错误；null 表示无错误。 */
+  operationError: IpcError | null;
+  /** 清除操作错误提示。 */
+  dismissOperationError: () => void;
+  /** 复制选中项到剪贴板（Ctrl+C）。 */
+  copySelection: () => void;
+  /** 剪切选中项到剪贴板（Ctrl+X）。 */
+  cutSelection: () => void;
+  /** 把剪贴板内容粘贴到当前目录（Ctrl+V）。 */
+  pasteIntoCurrent: () => Promise<void>;
+  /** 取消当前操作。 */
+  cancelOperation: () => void;
   newTab: () => void;
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
@@ -110,12 +146,33 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, createTabsState);
   const [bootNonce, setBootNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [clipboard, setClipboard] = useState(initialClipboardState);
+  const [progress, setProgress] = useState<OperationProgress | null>(null);
+  /** 提交文件操作失败时的错误；由 ErrorBanner 展示，用户可见。 */
+  const [operationError, setOperationError] = useState<IpcError | null>(null);
   const activeId = tabsState.activeId;
   const active = activeTab(tabsState);
   const state = active.browser;
   const target = currentTarget(state);
   const generation = state.generation;
   const sort = state.sort;
+  const operationIdRef = useRef(0);
+  // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
+  // 事件闭包拿到的 state 可能还是上一帧，粘贴必须读到刚写入的剪贴板。
+  const clipboardRef = useRef(clipboard);
+  const stateRef = useRef(state);
+  const targetRef = useRef(target);
+
+  const dispatchClipboard = useCallback((action: Parameters<typeof clipboardReducer>[1]) => {
+    const next = clipboardReducer(clipboardRef.current, action);
+    clipboardRef.current = next;
+    setClipboard(next);
+  }, []);
+
+  useEffect(() => {
+    stateRef.current = state;
+    targetRef.current = target;
+  }, [state, target]);
 
   const activeIdRef = useRef(activeId);
   const scrollTopRef = useRef(active.scrollTop);
@@ -136,6 +193,35 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     }),
     [activeId, generation],
   );
+
+  // 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void client
+      .onOperationProgress((next) => {
+        if (active) {
+          setProgress(next);
+        }
+      })
+      .then((dispose) => {
+        if (active) {
+          unlisten = dispose;
+        } else {
+          dispose();
+        }
+      })
+      .catch((error: unknown) => {
+        // 订阅失败不打断浏览，但要让用户知道进度可能不更新。
+        setOperationError(toIpcError(error));
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [client]);
 
   useEffect(() => {
     let cancelled = false;
@@ -327,6 +413,103 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [dispatch],
   );
 
+  /** 当前选区对应的条目（只取 id 与展示名）；外页未加载的行不参与操作。 */
+  const selectedEntries = useCallback(
+    (current: BrowserState, currentTarget: DirTarget | null): { id: string; name: string }[] => {
+      const range = selectionRange(current);
+      if (!range || !currentTarget) {
+        return [];
+      }
+      const entries: { id: string; name: string }[] = [];
+      for (let index = range.start; index <= range.end; index += 1) {
+        const entry = entryAt(current.pages, index);
+        if (entry) {
+          entries.push({ id: entry.id, name: entry.name });
+        }
+      }
+      return entries;
+    },
+    [],
+  );
+
+  const copySelection = useCallback(() => {
+    // 从 ref 读最新状态：连续按键（如 Ctrl+X 紧跟 Ctrl+V）时闭包可能还是上一帧。
+    const currentState = stateRef.current;
+    const currentTarget = targetRef.current;
+    const entries = selectedEntries(currentState, currentTarget);
+    if (entries.length === 0 || !currentTarget) {
+      return;
+    }
+    dispatchClipboard({ type: "copy", source: currentTarget, entries });
+  }, [dispatchClipboard, selectedEntries]);
+
+  const cutSelection = useCallback(() => {
+    const currentState = stateRef.current;
+    const currentTarget = targetRef.current;
+    const entries = selectedEntries(currentState, currentTarget);
+    if (entries.length === 0 || !currentTarget) {
+      return;
+    }
+    dispatchClipboard({ type: "cut", source: currentTarget, entries });
+  }, [dispatchClipboard, selectedEntries]);
+
+  const pasteIntoCurrent = useCallback(async () => {
+    const payload = clipboardRef.current.payload;
+    const currentTarget = targetRef.current;
+    if (!payload || !currentTarget) {
+      return;
+    }
+    if (clipboardMatchesTarget(payload, currentTarget)) {
+      return; // 同目录粘贴无意义。
+    }
+
+    operationIdRef.current += 1;
+    const operationId = `op-${Date.now()}-${operationIdRef.current}`;
+    const request: FileOperationRequest = {
+      operationId,
+      kind: payload.kind,
+      source: payload.source,
+      destination: currentTarget,
+      entries: payload.entries,
+    };
+
+    setProgress({
+      operationId,
+      kind: payload.kind,
+      state: "queued",
+      completed: 0,
+      failed: 0,
+      total: payload.entries.length,
+      currentName: "",
+      failures: [],
+    });
+    setOperationError(null);
+
+    try {
+      await client.startOperation(request);
+      // 剪切成功后清空剪贴板：一个 Transaction 只能粘贴一次。
+      if (payload.kind === "move") {
+        dispatchClipboard({ type: "clear" });
+      }
+    } catch (error: unknown) {
+      // 提交失败必须让用户看见：静默吞掉等于「按了 Ctrl+V 什么都没发生」。
+      setProgress(null);
+      setOperationError(toIpcError(error));
+    }
+  }, [client, dispatchClipboard]);
+
+  const cancelOperation = useCallback(() => {
+    if (!progress) {
+      return;
+    }
+    void client.cancelOperation(progress.operationId).then(
+      () => undefined,
+      (error: unknown) => setOperationError(toIpcError(error)),
+    );
+  }, [client, progress]);
+
+  const dismissOperationError = useCallback(() => setOperationError(null), []);
+
   const trackScroll = useCallback((offset: number) => {
     // 滚动每帧都触发，存 ref 不进 reducer，避免 10 万项滚动时整窗重渲染。
     scrollTopRef.current = offset;
@@ -443,6 +626,26 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         return;
       }
 
+      // 文件操作快捷键：复制/剪切只记录逻辑目标 + 条目 id，粘贴时才提交 Transaction。
+      if (event.ctrlKey && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (key === "c") {
+          event.preventDefault();
+          copySelection();
+          return;
+        }
+        if (key === "x") {
+          event.preventDefault();
+          cutSelection();
+          return;
+        }
+        if (key === "v") {
+          event.preventDefault();
+          void pasteIntoCurrent();
+          return;
+        }
+      }
+
       switch (event.key) {
         case "ArrowDown":
           event.preventDefault();
@@ -491,7 +694,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           dispatch({ type: "goUp" });
           break;
         case "Escape":
-          dispatch({ type: "clearSelection" });
+          // 操作进行中时 Esc 优先取消操作；否则清空选区（键盘优先验收线）。
+          if (progress && (progress.state === "queued" || progress.state === "running")) {
+            event.preventDefault();
+            cancelOperation();
+          } else {
+            dispatch({ type: "clearSelection" });
+          }
           break;
         case "a":
         case "A":
@@ -504,7 +713,20 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           break;
       }
     },
-    [closeTab, cycleTab, dispatch, newTab, openIndex, state.cursor, state.total],
+    [
+      closeTab,
+      cancelOperation,
+      copySelection,
+      cutSelection,
+      cycleTab,
+      dispatch,
+      newTab,
+      openIndex,
+      pasteIntoCurrent,
+      progress,
+      state.cursor,
+      state.total,
+    ],
   );
 
   return {
@@ -520,6 +742,27 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     tabs,
     activeTabId: activeId,
     scrollTop: active.scrollTop,
+    hasClipboard: clipboard.payload !== null,
+    clipboardKind: clipboard.payload?.kind ?? null,
+    operation: progress
+      ? {
+          operationId: progress.operationId,
+          state: progress.state,
+          completed: progress.completed,
+          failed: progress.failed,
+          total: progress.total,
+          currentName: progress.currentName,
+          // partiallyCompleted 是终态：记录已从后端登记表移除，不能再取消。
+          canCancel: progress.state === "queued" || progress.state === "running",
+          failures: progress.failures,
+        }
+      : null,
+    operationError,
+    dismissOperationError,
+    copySelection,
+    cutSelection,
+    pasteIntoCurrent,
+    cancelOperation,
     newTab,
     closeTab,
     activateTab,

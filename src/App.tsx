@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
 import { FileList } from "./components/FileList";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
@@ -23,6 +24,12 @@ function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
   const browser = useDirectoryBrowser(client);
   const { onKeyDown } = browser;
+  const [dismissedOperation, setDismissedOperation] = useState<string | null>(null);
+
+  const visibleOperation =
+    browser.operation && browser.operation.operationId !== dismissedOperation
+      ? browser.operation
+      : null;
 
   // 键盘命令挂在 window 上：焦点在工具栏/驱动器选择器时，Alt+←/→ 也要生效；
   // 同时先于 WebView2 的内置后退处理 preventDefault。
@@ -60,6 +67,22 @@ function App({ client = ipcClient }: AppProps) {
         />
       ) : null}
 
+      {browser.operationError ? (
+        <ErrorBanner
+          error={browser.operationError}
+          onAction={browser.dismissOperationError}
+          actionLabel={t("browser.operation.dismiss")}
+        />
+      ) : null}
+
+      {visibleOperation ? (
+        <OperationPanel
+          operation={visibleOperation}
+          onCancel={browser.cancelOperation}
+          onDismiss={() => setDismissedOperation(visibleOperation.operationId)}
+        />
+      ) : null}
+
       <div className="flex min-h-0 flex-1">
         <Sidebar controller={browser} />
         <div className="flex min-h-0 flex-1 flex-col">
@@ -71,7 +94,15 @@ function App({ client = ipcClient }: AppProps) {
   );
 }
 
-function ErrorBanner({ error, onAction }: { error: IpcError; onAction: () => void }) {
+function ErrorBanner({
+  error,
+  onAction,
+  actionLabel,
+}: {
+  error: IpcError;
+  onAction: () => void;
+  actionLabel?: string;
+}) {
   const { t } = useTranslation();
   const fallback = t(fallbackMessageKey(error.code));
 
@@ -88,7 +119,7 @@ function ErrorBanner({ error, onAction }: { error: IpcError; onAction: () => voi
         onClick={onAction}
         className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
       >
-        {t("browser.error.retry")}
+        {actionLabel ?? t("browser.error.retry")}
       </button>
     </div>
   );
