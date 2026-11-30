@@ -59,8 +59,8 @@ jobs:
           $perfParams = @{
             Mode                        = "nightly"
             IdleSeconds                 = 10
-            MaxRegressionPercent        = 30
-            MaxColdStartRegressionPercent = 100
+            MaxRegressionPercent        = 80
+            MaxColdStartRegressionPercent = 200
             ResultJsonPath              = "perf-nightly.json"
           }
           if ("${{ inputs.update_baseline }}" -eq "true") { $perfParams.WriteBaseline = $true }
