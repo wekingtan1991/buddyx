@@ -52,7 +52,7 @@ jobs:
 
       - run: pnpm tauri build --no-bundle
 
-      - name: 基准对比（内存回退 >30% / 冷启动 >100% 判失败）
+      - name: 基准对比（内存回退 >80% / 冷启动 >200% 判失败）
         shell: pwsh
         run: |
           # 具名参数必须用 hashtable splatting；数组 splat 是位置参数，"-Mode" 会被当成 $Mode 的值
