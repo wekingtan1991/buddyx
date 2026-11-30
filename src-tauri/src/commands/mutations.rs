@@ -36,12 +36,11 @@ pub async fn delete_entries(
     state: State<'_, crate::state::AppState>,
     request: DeleteRequest,
 ) -> Result<MutationOutcome, IpcError> {
-    let handles = Arc::clone(&state.handles);
     let undo = Arc::clone(&state.undo);
     let label = window.label().to_owned();
 
     run_blocking(move || {
-        let report = mutations::delete(&request, &handles)?;
+        let report = mutations::delete(&request)?;
         if !report.deleted.is_empty() {
             undo.push(
                 &label,
@@ -60,12 +59,11 @@ pub async fn rename_entry(
     state: State<'_, crate::state::AppState>,
     request: RenameRequest,
 ) -> Result<MutationOutcome, IpcError> {
-    let handles = Arc::clone(&state.handles);
     let undo = Arc::clone(&state.undo);
     let label = window.label().to_owned();
 
     run_blocking(move || {
-        let report = mutations::rename(&request, &handles)?;
+        let report = mutations::rename(&request)?;
         if let Some(renamed) = report.renamed {
             undo.push(&label, UndoStep::rename_back(renamed));
         }

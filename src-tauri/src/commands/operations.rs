@@ -130,7 +130,7 @@ pub async fn start_file_operation(
         ));
     }
 
-    let entries = operations::resolve_entries(&request, state.handles.as_ref())?;
+    let entries = operations::resolve_entries(&request)?;
     let total = operations::total_of(&request);
     let cancel = state
         .operations

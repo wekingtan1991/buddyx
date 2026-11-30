@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
-use crate::fs::{handles, roots};
+use crate::fs::{listing, mutations, roots};
 
 /// 文件被锁时的重试次数（不含首次尝试）。
 const LOCK_RETRY_ATTEMPTS: u32 = 3;
@@ -134,32 +134,31 @@ where
 
 /// 校验请求并把 id 解析成真实路径对。
 ///
-/// 关键点：句柄的父目录必须与请求 source 一致，防止前端把一个目录的 id
-/// 挂到另一个目录的 source 上做越界操作。目标同名冲突在这里判为跳过项。
-pub fn resolve_entries(
-    request: &FileOperationRequest,
-    registry: &handles::HandleRegistry,
-) -> Result<Vec<ResolvedEntry>, IpcError> {
+/// 关键点：id 必须与「请求 source + 名称片段 + 磁盘真实种类」的重算值一致，
+/// 防止前端把别的目录/名称铸造的 id 挂到这个 source 上做越界操作。条目不在
+/// 盘上按过期处理（前端重新枚举即可）。目标同名冲突在执行层判为跳过项。
+pub fn resolve_entries(request: &FileOperationRequest) -> Result<Vec<ResolvedEntry>, IpcError> {
     request.validate()?;
     let source_root = roots::resolve_target(&request.source)?;
     let destination_root = roots::resolve_target(&request.destination)?;
 
     let mut resolved = Vec::with_capacity(request.entries.len());
-    for entry in &request.entries {
-        let handle = registry
-            .resolve(&entry.id)
-            .ok_or_else(|| IpcError::not_found("ipc.error.entryHandleExpired"))?;
-        if handle.parent != request.source || handle.name != entry.name {
+    for (index, entry) in request.entries.iter().enumerate() {
+        let source = source_root.join(&entry.name);
+        let Some(kind) = mutations::entry_kind_on_disk(&source) else {
+            return Err(IpcError::not_found("ipc.error.entryHandleExpired")
+                .with_param("index", index.to_string()));
+        };
+        if listing::mint_entry_id(&request.source, &entry.name, kind) != entry.id {
             return Err(IpcError::contract_violation("ipc.error.entryMismatch")
-                .with_param("index", resolved.len().to_string()));
+                .with_param("index", index.to_string()));
         }
 
-        let source = source_root.join(&entry.name);
         let destination = destination_root.join(&entry.name);
         resolved.push(ResolvedEntry {
             id: entry.id.clone(),
             name: entry.name.clone(),
-            kind: handle.kind,
+            kind,
             source,
             destination,
         });

@@ -67,6 +67,6 @@
 - **错误不带路径**：`IpcError` 只有 `code` + `messageKey` + 非路径类 `params`；原始系统错误与绝对路径只进本地日志。
 - **条目只有不透明 id**：`EntrySummary.id` 是后端铸造的，后续操作前端回传 id，不回传路径。
 - **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
-- **句柄注册表**：枚举时后端登记 `id -> (父目录, 名称, 种类)`（`src-tauri/src/fs/handles.rs`），粘贴时按 id 反解并校验父目录与 source 一致，防止跨目录伪造。句柄有容量上限，过期后前端重新枚举即可。
+- **条目 id 验伪（无会话状态）**：id 是「根 + 片段 + 名称 + 种类」的确定性哈希（`fs/listing.rs::mint_entry_id`）。变更请求由后端按**磁盘真实种类**重算 id 比对：与重算值不符判 `CONTRACT_VIOLATION`（`ipc.error.entryMismatch`），条目已不在盘上判 `NOT_FOUND`（`ipc.error.entryHandleExpired`），前端重新枚举即可。原「句柄注册表」（FIFO 容量 2 万）已于 2026-11-30 退役——10 万目录的全量扫描会把注册表冲到只剩尾部，前段条目永远不可操作。
 - **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
 - **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属与语义见「撤销与变更（票 #11）」，事件只承担进度与终态。

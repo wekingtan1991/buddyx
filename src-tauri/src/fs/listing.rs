@@ -17,7 +17,7 @@ use crate::contract::{
     DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError, PageRequest,
     SortSpec,
 };
-use crate::fs::{handles, order, roots};
+use crate::fs::{order, roots};
 
 /// 缓存保留的目录数。单窗口导航下 4 个足够覆盖「上级/返回」的来回切换，
 /// 又不会让多个 10 万项目录的完整列表长期占住内存。
@@ -26,26 +26,13 @@ const CACHE_CAPACITY: usize = 4;
 /// 目录枚举服务，由 Tauri 的托管状态持有。
 pub struct ListingService {
     cache: Mutex<VecDeque<CachedListing>>,
-    /// 枚举时登记句柄，供后续文件操作按 id 反解逻辑位置。
-    handles: handles::SharedHandles,
 }
 
 impl ListingService {
     pub fn new() -> Self {
-        Self::with_handles(Arc::new(handles::HandleRegistry::new()))
-    }
-
-    /// 用外部共享的注册表构造服务，让命令层与枚举层看到同一份句柄。
-    pub fn with_handles(handles: handles::SharedHandles) -> Self {
         Self {
             cache: Mutex::new(VecDeque::with_capacity(CACHE_CAPACITY)),
-            handles,
         }
-    }
-
-    /// 供命令层共享的句柄注册表。
-    pub fn handles(&self) -> &handles::SharedHandles {
-        &self.handles
     }
 
     /// 按请求枚举一页。
@@ -71,7 +58,7 @@ impl ListingService {
             return Ok(page_from(&entries, request.page));
         }
 
-        let mut entries = scan_directory(&request.target, &path, &self.handles)?;
+        let mut entries = scan_directory(&request.target, &path)?;
         order::sort_entries(&mut entries, request.sort);
         let entries = Arc::new(entries);
 
@@ -146,11 +133,7 @@ impl CacheKey {
     }
 }
 
-fn scan_directory(
-    target: &DirTarget,
-    path: &Path,
-    registry: &handles::HandleRegistry,
-) -> Result<Vec<EntrySummary>, IpcError> {
+fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, IpcError> {
     let reader = std::fs::read_dir(path).map_err(map_io_error)?;
     let mut entries = Vec::new();
 
@@ -171,7 +154,6 @@ fn scan_directory(
         };
 
         let id = mint_entry_id(target, &name, kind);
-        registry.register(&id, target, &name, kind);
         entries.push(EntrySummary {
             id,
             name,
@@ -187,9 +169,12 @@ fn scan_directory(
 
 /// 目录内唯一的不透明条目 id。
 ///
-/// M0 不需要反向解析；用稳定哈希而不是名称，避免前端把 id 当路径片段使用。
-/// M1 引入跨目录操作时再升级为句柄注册表。
-fn mint_entry_id(target: &DirTarget, name: &str, kind: EntryKind) -> String {
+/// id 是「根 + 片段 + 名称 + 种类」的稳定哈希：确定性意味着变更请求可以由
+/// 后端按磁盘上的真实种类重算比对来验伪，不需要服务端会话状态（句柄注册表
+/// 已于 2026-11-30 退役——10 万目录的全量扫描会把 FIFO 注册表冲到只剩尾部，
+/// 前段条目的操作会永远失败）。用哈希而不是名称本身，避免前端把 id 当路径
+/// 片段使用。
+pub fn mint_entry_id(target: &DirTarget, name: &str, kind: EntryKind) -> String {
     let mut hasher = DefaultHasher::new();
     target.root_id.hash(&mut hasher);
     target.segments.hash(&mut hasher);

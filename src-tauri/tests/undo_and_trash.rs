@@ -14,12 +14,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use buddyx_lib::contract::{
-    CreateFolderRequest, DeleteRequest, DirTarget, EntryKind, FailureKind, MutationKind,
-    OperationEntry, RenameRequest, UndoKind,
+    CreateFolderRequest, DeleteRequest, DirTarget, EntryKind, FailureKind, IpcErrorCode,
+    MutationKind, OperationEntry, RenameRequest, UndoKind,
 };
-use buddyx_lib::fs::handles::HandleRegistry;
-use buddyx_lib::fs::mutations;
-use buddyx_lib::fs::roots;
+use buddyx_lib::fs::{listing, mutations, roots};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
 
 fn temp_dir() -> tempfile::TempDir {
@@ -33,23 +31,21 @@ fn target_of(dir: &Path) -> DirTarget {
     roots::target_from_path(dir).expect("临时目录必须能解析为逻辑目标")
 }
 
-/// 把目录里的条目登记成句柄，返回可直接进请求的 `OperationEntry`。
-fn entries_for(
-    registry: &HandleRegistry,
-    target: &DirTarget,
-    dir: &Path,
-    names: &[&str],
-) -> Vec<OperationEntry> {
+/// 按后端同款规则为目录条目铸造 id，返回可直接进请求的 `OperationEntry`。
+///
+/// 刻意不做任何「预先枚举/登记」：生产路径里 id 是确定性哈希，请求是否合法
+/// 由后端按盘上真实种类重算判定——本文件的每个用例因此同时是「未枚举目录
+/// 直接可操作」的回归测试（旧句柄注册表在 10 万目录下会拦住前段条目）。
+fn entries_for(target: &DirTarget, dir: &Path, names: &[&str]) -> Vec<OperationEntry> {
     names
         .iter()
         .map(|name| {
-            let id = format!("handle-{}", name.replace(['/', '\\', '.'], "-"));
             let kind = if dir.join(name).is_dir() {
                 EntryKind::Directory
             } else {
                 EntryKind::File
             };
-            registry.register(&id, target, name, kind);
+            let id = listing::mint_entry_id(target, name, kind);
             OperationEntry {
                 id,
                 name: (*name).to_owned(),
@@ -74,12 +70,11 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
 fn trash_roundtrip_supported() -> bool {
     let dir = temp_dir();
     let target = target_of(dir.path());
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["trash-probe.txt"]);
+    let entries = entries_for(&target, dir.path(), &["trash-probe.txt"]);
     let file = dir.path().join("trash-probe.txt");
     std::fs::write(&file, b"probe").expect("写入探针文件");
 
-    let report = match mutations::delete(&delete_request(&target, entries), &registry) {
+    let report = match mutations::delete(&delete_request(&target, entries)) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("[env-skip] ENVIRONMENT-LIMITED：回收站删除不可用（{error:?}）");
@@ -118,10 +113,9 @@ fn deleting_to_trash_is_undoable_and_restores_content() {
     let file = dir.path().join("季度 报告 😀.txt");
     std::fs::write(&file, "不可丢失的内容".as_bytes()).expect("写入夹具");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["季度 报告 😀.txt"]);
+    let entries = entries_for(&target, dir.path(), &["季度 报告 😀.txt"]);
 
-    let report = mutations::delete(&delete_request(&target, entries), &registry).expect("删除成功");
+    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
     assert_eq!(report.outcome.completed, 1);
     assert_eq!(report.outcome.kind, MutationKind::Delete);
     assert!(!file.exists(), "删除后原路径必须消失");
@@ -149,9 +143,8 @@ fn restore_renames_with_conflict_marker_when_original_path_is_taken() {
     let file = dir.path().join("报告.txt");
     std::fs::write(&file, "旧内容".as_bytes()).expect("写入夹具");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["报告.txt"]);
-    let report = mutations::delete(&delete_request(&target, entries), &registry).expect("删除成功");
+    let entries = entries_for(&target, dir.path(), &["报告.txt"]);
+    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
     assert_eq!(report.outcome.completed, 1);
 
     // 原路径被新文件占用，模拟「删掉之后又建了同名文件」。
@@ -232,11 +225,10 @@ fn partially_completed_delete_still_rolls_back_the_successful_entries() {
     std::fs::write(&ok_file, b"ok").expect("写入可删文件");
     std::fs::write(&locked_file, b"locked").expect("写入被占用文件");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["能删.txt", "被占用.txt"]);
+    let entries = entries_for(&target, dir.path(), &["能删.txt", "被占用.txt"]);
 
     let _lock = LockedFile::new(&locked_file);
-    let report = mutations::delete(&delete_request(&target, entries), &registry).expect("整批提交");
+    let report = mutations::delete(&delete_request(&target, entries)).expect("整批提交");
 
     assert_eq!(report.outcome.completed, 1, "只有一个条目真的进了回收站");
     assert_eq!(report.outcome.skipped, 1);
@@ -288,18 +280,14 @@ fn undo_rename_returns_the_previous_name() {
     let file = dir.path().join("draft.txt");
     std::fs::write(&file, b"text").expect("写入夹具");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["draft.txt"]);
+    let entries = entries_for(&target, dir.path(), &["draft.txt"]);
     let entry = entries.into_iter().next().expect("单个条目");
 
-    let report = mutations::rename(
-        &RenameRequest {
-            target: target.clone(),
-            entry,
-            new_name: "final.txt".to_owned(),
-        },
-        &registry,
-    )
+    let report = mutations::rename(&RenameRequest {
+        target: target.clone(),
+        entry,
+        new_name: "final.txt".to_owned(),
+    })
     .expect("重命名成功");
     assert_eq!(report.outcome.completed, 1);
     assert!(dir.path().join("final.txt").exists());
@@ -443,18 +431,14 @@ fn case_only_rename_succeeds_and_undoes_back() {
     let file = dir.path().join("draft.txt");
     std::fs::write(&file, b"text").expect("写入夹具");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["draft.txt"]);
+    let entries = entries_for(&target, dir.path(), &["draft.txt"]);
     let entry = entries.into_iter().next().expect("单个条目");
 
-    let report = mutations::rename(
-        &RenameRequest {
-            target: target.clone(),
-            entry,
-            new_name: "DRAFT.TXT".to_owned(),
-        },
-        &registry,
-    )
+    let report = mutations::rename(&RenameRequest {
+        target: target.clone(),
+        entry,
+        new_name: "DRAFT.TXT".to_owned(),
+    })
     .expect("重命名提交");
     assert_eq!(
         report.outcome.completed, 1,
@@ -501,9 +485,8 @@ fn restored_file_is_not_hidden_or_system() {
     let file = dir.path().join("可见性.txt");
     std::fs::write(&file, b"content").expect("写入夹具");
 
-    let registry = HandleRegistry::new();
-    let entries = entries_for(&registry, &target, dir.path(), &["可见性.txt"]);
-    let report = mutations::delete(&delete_request(&target, entries), &registry).expect("删除成功");
+    let entries = entries_for(&target, dir.path(), &["可见性.txt"]);
+    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
     assert_eq!(report.outcome.completed, 1);
 
     let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
@@ -522,4 +505,44 @@ fn restored_file_is_not_hidden_or_system() {
         0,
         "还原后的文件不得带 HIDDEN/SYSTEM，否则在资源管理器默认视图里不可见"
     );
+}
+
+#[test]
+fn forged_entry_ids_are_rejected_as_contract_violations() {
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    let file = dir.path().join("真身.txt");
+    std::fs::write(&file, b"x").expect("写入夹具");
+
+    // id 用「另一个名称」铸造：不能把别的条目的 id 挂到这个请求上。
+    let forged = listing::mint_entry_id(&target, "别的名字.txt", EntryKind::File);
+    let error = mutations::delete(&delete_request(
+        &target,
+        vec![OperationEntry {
+            id: forged,
+            name: "真身.txt".to_owned(),
+        }],
+    ))
+    .expect_err("伪造 id 必须被拒绝");
+
+    assert_eq!(error.code, IpcErrorCode::ContractViolation);
+    assert!(file.exists(), "被拒绝的请求不得碰文件系统");
+}
+
+#[test]
+fn entries_missing_from_disk_report_expired_handles() {
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+
+    let id = listing::mint_entry_id(&target, "已消失.txt", EntryKind::File);
+    let error = mutations::delete(&delete_request(
+        &target,
+        vec![OperationEntry {
+            id,
+            name: "已消失.txt".to_owned(),
+        }],
+    ))
+    .expect_err("盘上不存在的条目必须按过期处理");
+
+    assert_eq!(error.code, IpcErrorCode::NotFound);
 }
