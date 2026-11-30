@@ -1,10 +1,15 @@
-//! 文件系统访问层：根解析、目录枚举、排序与文件操作执行。
+//! 文件系统访问层：根解析、目录枚举、排序、文件操作与撤销支撑。
 //!
 //! 路径拼装只允许出现在本模块（coding-standards §7）；命令层与前端都只谈
 //! 「根标识 + 相对片段」。
 
+pub mod failures;
 pub mod handles;
 pub mod listing;
+pub mod mutations;
+pub mod names;
 pub mod operations;
 pub mod order;
+pub mod paths;
 pub mod roots;
+pub mod trash;

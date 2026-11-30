@@ -1,0 +1,50 @@
+//! Windows 路径工具：长路径前缀与 UTF-16 长度。
+//!
+//! 只被文件系统层使用；前端永远看不到这里的任何输出（coding-standards §7）。
+
+use std::path::{Path, PathBuf};
+
+/// Windows 传统 MAX_PATH；超过它就尝试 `\\?\` 前缀。
+pub const LEGACY_MAX_PATH: usize = 260;
+
+/// Windows 路径长度以 UTF-16 code unit 计（emoji 占 2 个单元），
+/// 不能用 `chars().count()`——那会把超长路径误判为未超限。
+#[cfg(windows)]
+pub fn path_units(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().count()
+}
+
+#[cfg(not(windows))]
+pub fn path_units(path: &Path) -> usize {
+    path.to_string_lossy().chars().count()
+}
+
+/// 把 `\\?\` 前缀路径用于长路径。Windows 传统 API 的 MAX_PATH 是 260，
+/// 超过后普通路径会被拒绝；`\\?\` 让路径最多可到 32767 字符。
+///
+/// 只在路径确实超限时才加前缀：短路径保持原样，避免改变 `..` 的语义
+/// （verbatim 路径不做点段规范化）。
+#[cfg(windows)]
+pub fn verbose_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if path_units(path) <= LEGACY_MAX_PATH || text.starts_with(r"\\?\") {
+        return path.to_path_buf();
+    }
+    PathBuf::from(format!(r"\\?\{text}"))
+}
+
+#[cfg(not(windows))]
+pub fn verbose_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// 路径是否存在（自动处理长路径）。
+pub fn verbose_exists(path: &Path) -> bool {
+    verbose_path(path).exists()
+}
+
+/// 读取符号链接级别的元数据（不跟随链接），自动处理长路径。
+pub fn verbose_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(verbose_path(path))
+}

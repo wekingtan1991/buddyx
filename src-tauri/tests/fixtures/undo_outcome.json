@@ -1,0 +1,17 @@
+{
+  "kind": "delete",
+  "completed": 1,
+  "skipped": 0,
+  "failures": [],
+  "renames": [
+    {
+      "from": "报告.txt",
+      "to": "报告 (冲突恢复).txt"
+    }
+  ],
+  "state": {
+    "canUndo": false,
+    "depth": 0,
+    "capacity": 20
+  }
+}

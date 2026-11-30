@@ -4,6 +4,7 @@ pub mod commands;
 pub mod contract;
 pub mod fs;
 pub mod state;
+pub mod undo;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -16,7 +17,12 @@ pub fn run() {
             commands::directory::list_directory_page,
             commands::operations::start_file_operation,
             commands::operations::cancel_file_operation,
-            commands::operations::get_operation_progress
+            commands::operations::get_operation_progress,
+            commands::mutations::delete_entries,
+            commands::mutations::rename_entry,
+            commands::mutations::create_folder,
+            commands::mutations::undo_last,
+            commands::mutations::get_undo_state
         ])
         .run(tauri::generate_context!())
         // 启动期失败不可恢复（窗口或 WebView 初始化失败）：带消息退出便于本地诊断。

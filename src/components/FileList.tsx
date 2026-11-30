@@ -1,10 +1,10 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
 import { entryAt, isIndexSelected, type BrowserState } from "../features/browser/browserState";
-import type { BrowserController } from "../features/browser/useDirectoryBrowser";
+import type { BrowserController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 
 /** 行高固定，虚拟列表无需逐行测量；M2 做紧凑/舒适密度时可换成动态值。 */
@@ -164,6 +164,9 @@ export function FileList({ controller }: { controller: BrowserController }) {
                       total={state.total}
                       selected={selected}
                       locale={locale}
+                      renaming={controller.renaming}
+                      onRenameCommit={controller.commitRename}
+                      onRenameCancel={controller.cancelRename}
                       onSelect={(extend) => {
                         controller.selectIndex(item.index, extend);
                         scrollRef.current?.focus();
@@ -194,6 +197,9 @@ function EntryRow({
   total,
   selected,
   locale,
+  renaming,
+  onRenameCommit,
+  onRenameCancel,
   onSelect,
   onOpen,
 }: {
@@ -202,6 +208,9 @@ function EntryRow({
   total: number;
   selected: boolean;
   locale: string;
+  renaming: RenameTarget | null;
+  onRenameCommit: (name: string) => Promise<void>;
+  onRenameCancel: () => void;
   onSelect: (extend: boolean) => void;
   onOpen: () => void;
 }) {
@@ -213,6 +222,7 @@ function EntryRow({
       : extension
         ? t("browser.kind.file", { ext: extension.toUpperCase() })
         : t("browser.kind.unknownFile");
+  const editing = renaming?.id === entry.id;
 
   return (
     <div
@@ -222,16 +232,34 @@ function EntryRow({
       aria-posinset={index + 1}
       aria-setsize={total}
       onClick={(event) => {
+        // 编辑态里的点击属于输入框：不抢焦点、也不改选区。
+        if (editing) {
+          return;
+        }
         onSelect(event.shiftKey);
       }}
-      onDoubleClick={onOpen}
+      onDoubleClick={() => {
+        if (!editing) {
+          onOpen();
+        }
+      }}
       className={`${GRID_COLUMNS} h-full cursor-default px-3 text-[13px] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <EntryGlyph kind={entry.kind} />
-        <span className="truncate" title={entry.name}>
-          {entry.name}
-        </span>
+        {editing ? (
+          <RenameInput
+            initial={entry.name}
+            label={t("browser.rename.label")}
+            hint={t("browser.rename.hint")}
+            onCommit={onRenameCommit}
+            onCancel={onRenameCancel}
+          />
+        ) : (
+          <span className="truncate" title={entry.name}>
+            {entry.name}
+          </span>
+        )}
         {entry.isPlaceholder ? (
           <span className="shrink-0 rounded border border-accent/30 bg-accent/10 px-1 text-[10px] leading-4 text-accent">
             {t("browser.placeholderBadge")}
@@ -246,6 +274,65 @@ function EntryRow({
         {formatSize(entry.sizeBytes, locale)}
       </div>
     </div>
+  );
+}
+
+/**
+ * 内联重命名输入。
+ *
+ * Enter 提交、Esc 取消、失焦提交（与 Explorer 一致）。`settled` 防止
+ * 「Enter 提交后又触发 blur」把同一次改名提交两遍。
+ */
+function RenameInput({
+  initial,
+  label,
+  hint,
+  onCommit,
+  onCancel,
+}: {
+  initial: string;
+  label: string;
+  hint: string;
+  onCommit: (name: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const settled = useRef(false);
+
+  const commit = (name: string) => {
+    if (settled.current) {
+      return;
+    }
+    settled.current = true;
+    void onCommit(name);
+  };
+
+  return (
+    <input
+      // F2 是键盘命令，焦点必须落到输入框才能继续输入；这是有意的自动聚焦。
+      autoFocus
+      value={value}
+      aria-label={label}
+      title={hint}
+      onChange={(event) => setValue(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={(event) => {
+        // 输入框里的按键不再冒泡给列表的全局快捷键。
+        event.stopPropagation();
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit(value);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          if (!settled.current) {
+            settled.current = true;
+            onCancel();
+          }
+        }
+      }}
+      onBlur={() => commit(value)}
+      className="min-w-0 flex-1 rounded border border-accent bg-surface px-1 py-0.5 text-[13px] text-text outline-none"
+    />
   );
 }
 

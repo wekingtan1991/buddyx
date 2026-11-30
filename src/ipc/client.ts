@@ -3,13 +3,19 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   BrowserHome,
+  CreateFolderRequest,
+  DeleteRequest,
   DirListingPage,
   DirListingRequest,
   DirTarget,
   FileOperationRequest,
+  MutationOutcome,
   NavigationTargetView,
   OperationAccepted,
   OperationProgress,
+  RenameRequest,
+  UndoOutcome,
+  UndoState,
 } from "./contract";
 
 /** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应。 */
@@ -36,6 +42,16 @@ export interface IpcClient {
   getOperationProgress(operationId: string): Promise<OperationProgress | null>;
   /** 订阅进度事件；返回退订函数。 */
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn>;
+  /** 删除选中条目到回收站。 */
+  deleteEntries(request: DeleteRequest): Promise<MutationOutcome>;
+  /** 重命名单个条目。 */
+  renameEntry(request: RenameRequest): Promise<MutationOutcome>;
+  /** 新建文件夹；实际名称（含冲突序号）由后端回传。 */
+  createFolder(request: CreateFolderRequest): Promise<MutationOutcome>;
+  /** 撤销当前窗口最近一步。 */
+  undoLast(): Promise<UndoOutcome>;
+  /** 查询当前窗口撤销栈状态。 */
+  getUndoState(): Promise<UndoState>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -80,5 +96,25 @@ export const ipcClient: IpcClient = {
     return listen<OperationProgress>(OPERATION_PROGRESS_EVENT, (event) => {
       listener(event.payload);
     });
+  },
+
+  deleteEntries(request: DeleteRequest): Promise<MutationOutcome> {
+    return invoke<MutationOutcome>("delete_entries", { request });
+  },
+
+  renameEntry(request: RenameRequest): Promise<MutationOutcome> {
+    return invoke<MutationOutcome>("rename_entry", { request });
+  },
+
+  createFolder(request: CreateFolderRequest): Promise<MutationOutcome> {
+    return invoke<MutationOutcome>("create_folder", { request });
+  },
+
+  undoLast(): Promise<UndoOutcome> {
+    return invoke<UndoOutcome>("undo_last");
+  },
+
+  getUndoState(): Promise<UndoState> {
+    return invoke<UndoState>("get_undo_state");
   },
 };

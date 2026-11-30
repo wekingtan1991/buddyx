@@ -2,14 +2,20 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   BrowserHome,
+  CreateFolderRequest,
+  DeleteRequest,
   DirListingPage,
   DirListingRequest,
   DirTarget,
   FileOperationRequest,
   IpcError,
+  MutationOutcome,
   NavigationTargetView,
   OperationAccepted,
   OperationProgress,
+  RenameRequest,
+  UndoOutcome,
+  UndoState,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
 
@@ -110,6 +116,77 @@ export class StubIpcClient implements IpcClient {
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
     this.progressListener = listener;
     return Promise.resolve(noopUnlisten);
+  }
+
+  /** 变更类调用的记录，供断言「前端只传了意图」。 */
+  readonly deletions: DeleteRequest[] = [];
+  readonly renames: RenameRequest[] = [];
+  readonly createdFolders: CreateFolderRequest[] = [];
+  undoCalls = 0;
+  /** 测试注入的撤销栈状态；`getUndoState` 原样返回。 */
+  undoState: UndoState = { canUndo: false, depth: 0, capacity: 20 };
+  /** 测试注入的下一次撤销结果；为空时 `undoLast` 按「没有可撤销项」失败。 */
+  nextUndoOutcome: UndoOutcome | null = null;
+  /** 设为非空时变更类调用一律失败，用于验证错误可见性。 */
+  failMutation: IpcError | null = null;
+  /** 设为一律返回该结果，用于验证「部分跳过」提示。 */
+  nextMutationOutcome: MutationOutcome | null = null;
+
+  deleteEntries(request: DeleteRequest): Promise<MutationOutcome> {
+    this.deletions.push(request);
+    return this.mutationResult("delete", request.entries.length);
+  }
+
+  renameEntry(request: RenameRequest): Promise<MutationOutcome> {
+    this.renames.push(request);
+    return this.mutationResult("rename", 1);
+  }
+
+  createFolder(request: CreateFolderRequest): Promise<MutationOutcome> {
+    this.createdFolders.push(request);
+    return this.mutationResult("createFolder", 1, request.name);
+  }
+
+  undoLast(): Promise<UndoOutcome> {
+    this.undoCalls += 1;
+    if (this.nextUndoOutcome) {
+      const outcome = this.nextUndoOutcome;
+      this.undoState = outcome.state;
+      return Promise.resolve(outcome);
+    }
+    return Promise.reject(
+      Object.assign(new Error("undo empty"), {
+        code: "NOT_FOUND" as const,
+        messageKey: "ipc.error.undoEmpty",
+        params: {},
+      }),
+    );
+  }
+
+  getUndoState(): Promise<UndoState> {
+    return Promise.resolve(this.undoState);
+  }
+
+  private mutationResult(
+    kind: MutationOutcome["kind"],
+    completed: number,
+    createdName: string | null = null,
+  ): Promise<MutationOutcome> {
+    if (this.failMutation) {
+      return Promise.reject(
+        Object.assign(new Error(this.failMutation.messageKey), this.failMutation),
+      );
+    }
+    if (this.nextMutationOutcome) {
+      return Promise.resolve(this.nextMutationOutcome);
+    }
+    return Promise.resolve({
+      kind,
+      completed,
+      skipped: 0,
+      failures: [],
+      createdName,
+    });
   }
 }
 

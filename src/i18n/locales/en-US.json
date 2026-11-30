@@ -59,7 +59,31 @@
     "status": {
       "total": "{{total}} items",
       "selected": "{{selected}} selected",
+      "busy": "Working…",
+      "undo": "{{depth}} undoable",
       "mode": "Virtualized list · paged backend"
+    },
+    "actions": {
+      "group": "File actions",
+      "newFolder": "New folder (Ctrl+Shift+N)",
+      "newFolderName": "New folder",
+      "delete": "Delete to Recycle Bin (Del)",
+      "undo": "Undo (Ctrl+Z)"
+    },
+    "rename": {
+      "label": "Rename",
+      "hint": "Enter to confirm, Esc to cancel"
+    },
+    "notice": {
+      "undone": "Undid the last action",
+      "undoRenamed": "The original location was taken, so these items were restored under new names:",
+      "undoSkipped": "Some items were skipped while undoing:",
+      "skipped": "Some items were not completed:",
+      "renamedItem": "{{from}} → {{to}}",
+      "failedItem": "{{name}}: {{reason}}",
+      "failedFallback": "Operation failed",
+      "more": "{{count}} more…",
+      "dismiss": "Got it"
     },
     "state": {
       "loading": "Reading folder…",
@@ -117,11 +141,14 @@
       "entryMismatch": "An item does not belong to the source folder.",
       "operationNotFound": "Operation not found. It may have already finished.",
       "operationSameLocation": "Source and destination are the same folder.",
+      "undoEmpty": "There is nothing to undo.",
       "operation.fileLocked": "File is in use. Skipped.",
       "operation.accessDenied": "Access denied. Skipped.",
       "operation.pathTooLong": "Path is too long. Skipped.",
       "operation.nameConflict": "An item with the same name exists. Skipped.",
       "operation.sourceMissing": "Source file no longer exists. Skipped.",
+      "operation.notInTrash": "This item is no longer in the Recycle Bin. It may have been emptied.",
+      "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped."
     }
   }

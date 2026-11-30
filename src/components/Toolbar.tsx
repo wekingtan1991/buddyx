@@ -2,37 +2,64 @@ import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 
-/** 前进/后退/上级导航按钮；位置展示与编辑交给 AddressBar，根切换交给 Sidebar。 */
+/** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
 export function Toolbar({ controller }: { controller: BrowserController }) {
   const { t } = useTranslation();
+  const busy = controller.busy !== null;
+  const hasTarget = controller.target !== null;
 
   return (
-    <div
-      className="flex shrink-0 items-center gap-0.5"
-      role="group"
-      aria-label={t("browser.nav.group")}
-    >
-      <NavButton
-        label={t("browser.nav.back")}
-        disabled={!controller.canGoBack}
-        onClick={controller.goBack}
+    <div className="flex shrink-0 items-center gap-0.5">
+      <div className="flex items-center gap-0.5" role="group" aria-label={t("browser.nav.group")}>
+        <NavButton
+          label={t("browser.nav.back")}
+          disabled={!controller.canGoBack}
+          onClick={controller.goBack}
+        >
+          ←
+        </NavButton>
+        <NavButton
+          label={t("browser.nav.forward")}
+          disabled={!controller.canGoForward}
+          onClick={controller.goForward}
+        >
+          →
+        </NavButton>
+        <NavButton
+          label={t("browser.nav.up")}
+          disabled={!controller.canGoUp}
+          onClick={controller.goUp}
+        >
+          ↑
+        </NavButton>
+      </div>
+      <div
+        className="ml-1 flex items-center gap-0.5"
+        role="group"
+        aria-label={t("browser.actions.group")}
       >
-        ←
-      </NavButton>
-      <NavButton
-        label={t("browser.nav.forward")}
-        disabled={!controller.canGoForward}
-        onClick={controller.goForward}
-      >
-        →
-      </NavButton>
-      <NavButton
-        label={t("browser.nav.up")}
-        disabled={!controller.canGoUp}
-        onClick={controller.goUp}
-      >
-        ↑
-      </NavButton>
+        <NavButton
+          label={t("browser.actions.newFolder")}
+          disabled={!hasTarget || busy}
+          onClick={() => void controller.createFolder()}
+        >
+          ＋
+        </NavButton>
+        <NavButton
+          label={t("browser.actions.delete")}
+          disabled={!hasTarget || busy || controller.selected === 0}
+          onClick={() => void controller.deleteSelection()}
+        >
+          ␡
+        </NavButton>
+        <NavButton
+          label={t("browser.actions.undo")}
+          disabled={!controller.canUndo || busy}
+          onClick={() => void controller.undoLast()}
+        >
+          ↶
+        </NavButton>
+      </div>
     </div>
   );
 }

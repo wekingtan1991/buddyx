@@ -1,0 +1,15 @@
+{
+  "kind": "delete",
+  "completed": 1,
+  "skipped": 1,
+  "failures": [
+    {
+      "entryId": "a1b2c3d4e5f60718",
+      "name": "项目资料",
+      "kind": "FILE_LOCKED",
+      "messageKey": "ipc.error.operation.fileLocked",
+      "holder": "explorer.exe"
+    }
+  ],
+  "createdName": null
+}

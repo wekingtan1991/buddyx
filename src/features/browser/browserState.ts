@@ -77,6 +77,8 @@ export type BrowserAction =
   | { type: "pageLoaded"; generation: number; offset: number; page: DirListingPage }
   | { type: "pageFailed"; generation: number; error: IpcError }
   | { type: "retry" }
+  /** 同一目录重新拉取（删除/重命名/新建/撤销后刷新）。 */
+  | { type: "refresh" }
   | { type: "moveCursor"; delta: number; extend: boolean }
   | { type: "setCursor"; index: number; extend: boolean }
   | { type: "selectAll" }
@@ -214,6 +216,10 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         error: null,
         phase: state.pages.size === 0 ? "loading" : "ready",
       };
+
+    case "refresh":
+      // 文件系统已经变了：缓存与选区都可能指向已不存在的条目，整体重拉。
+      return resetListing(state);
 
     case "moveCursor": {
       if (state.total === 0) {

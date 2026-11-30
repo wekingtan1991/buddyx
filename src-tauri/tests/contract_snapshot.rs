@@ -7,9 +7,10 @@
 use buddyx_lib::contract::{
     BrowserHome, DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind,
     EntrySummary, FailureKind, FileOperationRequest, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH,
-    NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
-    OperationProgress, PageRequest, QuickAccessEntry, RootDescriptor, SortDirection, SortKey,
-    SortSpec, TransactionState,
+    MutationKind, MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry,
+    OperationFailure, OperationKind, OperationProgress, PageRequest, QuickAccessEntry,
+    RestoreRename, RootDescriptor, SortDirection, SortKey, SortSpec, TransactionState, UndoKind,
+    UndoOutcome, UndoState,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -20,6 +21,9 @@ const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
+const MUTATION_OUTCOME_FIXTURE: &str = include_str!("fixtures/mutation_outcome.json");
+const UNDO_OUTCOME_FIXTURE: &str = include_str!("fixtures/undo_outcome.json");
+const UNDO_STATE_FIXTURE: &str = include_str!("fixtures/undo_state.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -248,6 +252,90 @@ fn operation_accepted_serialization_matches_snapshot() {
         OPERATION_ACCEPTED_FIXTURE,
         "operation_accepted.json",
     );
+}
+
+fn sample_mutation_outcome() -> MutationOutcome {
+    MutationOutcome {
+        kind: MutationKind::Delete,
+        completed: 1,
+        skipped: 1,
+        failures: vec![OperationFailure {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+            name: "项目资料".to_owned(),
+            kind: FailureKind::FileLocked,
+            message_key: "ipc.error.operation.fileLocked".to_owned(),
+            holder: Some("explorer.exe".to_owned()),
+        }],
+        created_name: None,
+    }
+}
+
+fn sample_undo_outcome() -> UndoOutcome {
+    UndoOutcome {
+        kind: UndoKind::Delete,
+        completed: 1,
+        skipped: 0,
+        failures: Vec::new(),
+        renames: vec![RestoreRename {
+            from: "报告.txt".to_owned(),
+            to: "报告 (冲突恢复).txt".to_owned(),
+        }],
+        state: UndoState {
+            can_undo: false,
+            depth: 0,
+            capacity: 20,
+        },
+    }
+}
+
+#[test]
+fn mutation_outcome_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_mutation_outcome()).expect("变更结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        MUTATION_OUTCOME_FIXTURE,
+        "mutation_outcome.json",
+    );
+}
+
+#[test]
+fn undo_outcome_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_undo_outcome()).expect("撤销结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        UNDO_OUTCOME_FIXTURE,
+        "undo_outcome.json",
+    );
+}
+
+#[test]
+fn undo_state_serialization_matches_snapshot() {
+    let state = UndoState {
+        can_undo: true,
+        depth: 3,
+        capacity: 20,
+    };
+    let json = serde_json::to_string_pretty(&state).expect("撤销栈状态必须可序列化");
+    assert_snapshot(&format!("{json}\n"), UNDO_STATE_FIXTURE, "undo_state.json");
+}
+
+#[test]
+fn undo_and_mutation_results_expose_no_path_field() {
+    for json in [
+        serde_json::to_value(sample_mutation_outcome()).expect("可序列化"),
+        serde_json::to_value(sample_undo_outcome()).expect("可序列化"),
+    ] {
+        let text = json.to_string();
+        assert!(
+            !text.contains("path"),
+            "红线：变更/撤销结果不得出现 path 字段"
+        );
+        assert!(
+            !text.contains("C:\\\\"),
+            "红线：变更/撤销结果不得夹带盘符路径"
+        );
+    }
 }
 
 #[test]

@@ -10,6 +10,7 @@ import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
 import { Toolbar } from "./components/Toolbar";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
+import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { ipcClient, type IpcClient } from "./ipc/client";
 import type { IpcError } from "./ipc/contract";
 import { fallbackMessageKey } from "./ipc/errors";
@@ -19,6 +20,9 @@ interface AppProps {
   /** 测试注入的内存实现；生产走 Tauri IPC。 */
   client?: IpcClient;
 }
+
+/** 提示条最多列出的条目数，避免一次撤销几十项把界面撑爆。 */
+const MAX_NOTICE_ITEMS = 5;
 
 function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
@@ -75,6 +79,10 @@ function App({ client = ipcClient }: AppProps) {
         />
       ) : null}
 
+      {browser.notice ? (
+        <NoticeBanner notice={browser.notice} onDismiss={browser.dismissNotice} />
+      ) : null}
+
       {visibleOperation ? (
         <OperationPanel
           operation={visibleOperation}
@@ -120,6 +128,60 @@ function ErrorBanner({
         className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
       >
         {actionLabel ?? t("browser.error.retry")}
+      </button>
+    </div>
+  );
+}
+
+/** 变更/撤销后的提示条：改名恢复与跳过项必须「明显」，不能静默。 */
+function NoticeBanner({ notice, onDismiss }: { notice: BrowserNotice; onDismiss: () => void }) {
+  const { t } = useTranslation();
+  const renames = notice.renames.slice(0, MAX_NOTICE_ITEMS);
+  const failures = notice.failures.slice(0, MAX_NOTICE_ITEMS);
+  const hidden =
+    notice.renames.length + notice.failures.length - (renames.length + failures.length);
+
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 items-start gap-3 border-b border-accent/40 bg-accent/10 px-3 py-2 text-xs text-text"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="font-medium">{t(notice.messageKey)}</div>
+        {renames.length > 0 ? (
+          <ul className="mt-1 space-y-0.5 text-text-muted">
+            {renames.map((rename) => (
+              <li key={rename.to} className="truncate">
+                {t("browser.notice.renamedItem", { from: rename.from, to: rename.to })}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {failures.length > 0 ? (
+          <ul className="mt-1 space-y-0.5 text-text-muted">
+            {failures.map((failure) => (
+              <li key={`${failure.entryId}-${failure.name}`} className="truncate">
+                {t("browser.notice.failedItem", {
+                  name: failure.name,
+                  reason: t(failure.messageKey, {
+                    defaultValue: t("browser.notice.failedFallback"),
+                    holder: failure.holder ?? "",
+                  }),
+                })}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {hidden > 0 ? (
+          <div className="mt-1 text-text-muted">{t("browser.notice.more", { count: hidden })}</div>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="shrink-0 rounded border border-accent/40 px-2 py-0.5 hover:bg-accent/15"
+      >
+        {t("browser.notice.dismiss")}
       </button>
     </div>
   );

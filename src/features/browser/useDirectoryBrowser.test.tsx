@@ -3,6 +3,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { IpcError } from "../../ipc/contract";
+// 控制器用 useTranslation 取本地化文案，测试里先初始化 i18n 实例。
+import "../../i18n";
 import { createBrowserStub } from "../../test/browserStub";
 import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
 

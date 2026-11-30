@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -75,5 +75,36 @@ describe("主窗口", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("没有访问权限");
     expect(alert.textContent).toContain("重试");
+  });
+
+  it("撤销遇原路径占用时，提示条明确列出改名结果并可关闭", async () => {
+    const stub = createBrowserStub();
+    stub.undoState = { canUndo: true, depth: 1, capacity: 20 };
+    stub.nextUndoOutcome = {
+      kind: "delete",
+      completed: 1,
+      skipped: 0,
+      failures: [],
+      renames: [{ from: "docs", to: "docs (冲突恢复)" }],
+      state: { canUndo: false, depth: 0, capacity: 20 },
+    };
+
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    // 撤销栈状态是异步查询的：等按钮可用再按键，否则按键会被 canUndo=false 拦掉。
+    const undoButton = screen.getByRole("button", { name: "撤销（Ctrl+Z）" });
+    await waitFor(() => {
+      expect((undoButton as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("原位置已被占用");
+    expect(status.textContent).toContain("docs → docs (冲突恢复)");
+
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

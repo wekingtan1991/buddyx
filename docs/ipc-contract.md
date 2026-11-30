@@ -25,6 +25,11 @@
 | `start_file_operation`       | 提交复制/移动 Transaction，后台队列执行，立即返回回执       |
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效             |
 | `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`               |
+| `delete_entries`             | 删除选中条目到回收站，返回逐条结果                          |
+| `rename_entry`               | 重命名单个条目（单名称片段）                                |
+| `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                    |
+| `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                  |
+| `get_undo_state`             | 查询当前窗口撤销栈深度/容量，前端据此禁用 Ctrl+Z            |
 
 ## 枚举语义（票 #6）
 
@@ -35,6 +40,16 @@
 - **导航**：进入子目录时前端只把 `EntrySummary.name` 追加为片段（M0 尚无 `.lnk` 显示名与磁盘名分离）；将来做显示名解析时必须新增独立的片段字段。
 - **面包屑 / 侧栏**：点击层级或快速访问项时只截取/透传已有的 `DirTarget`，不构造新路径；快速访问项由 `BrowserHome.quickAccess` 下发，前端只做 i18n 与高亮。
 - **地址栏**（票 #7）：`resolve_navigation_target` 是唯一接收用户输入文本的入口——输入原样转发，解析、盘符/UNC 判定与目录存在性检查都在 Rust；返回的仍是 `DirTarget`，显示文本 `displayPath` 也由后端生成（`describe_navigation_target` 同理）。这不是「前端拼路径」：前端不构造、不假设分隔符，只展示后端给的字符串。M0 不支持 UNC 与相对路径。
+
+## 撤销与变更（票 #11）
+
+- **删除进回收站**：`delete_entries` 走 `trash` crate；成功的条目登记为**一步**撤销，失败的跳过并汇总（`MutationOutcome`），部分完成仍可整体回滚。
+- **撤销栈归属**：每窗口一个栈（窗口标签为键），同一窗口内标签页与分屏栏共享；默认 20 步、会话内有效、不跨重启（ADR-0003 补充决策）。超出容量丢弃最旧步骤。
+- **可撤销的四类**：删除（回收站还原）、移动（反向移动）、重命名（改回原名）、新建文件夹（仅当仍为空时删除）。复制不产生撤销（ADR-0003）。
+- **还原冲突**：原路径被占用时自动改名 `原名 (冲突恢复).扩展名`（仍撞则递增序号），并在 `UndoOutcome.renames` 回传改名清单，前端必须给出明显提示；绝不覆盖占用者。
+- **撤销结果**：`{ kind, completed, skipped, failures, renames, state }`；`state` 是撤销后的栈状态，前端不必再单独查询。
+- **失败分类**：`NOT_IN_TRASH`（回收站条目已被清空/手动删除）、`DIRECTORY_NOT_EMPTY`（撤销新建时目录里已有用户内容）新增于 `FailureKind`。
+- **不夹带路径**：变更/撤销结果只有名称片段、计数与 i18n key；`contract_snapshot.rs` 有专门测试守这条。
 
 ## 改契约的流程
 
@@ -54,4 +69,4 @@
 - **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
 - **句柄注册表**：枚举时后端登记 `id -> (父目录, 名称, 种类)`（`src-tauri/src/fs/handles.rs`），粘贴时按 id 反解并校验父目录与 source 一致，防止跨目录伪造。句柄有容量上限，过期后前端重新枚举即可。
 - **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
-- **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属由后续票实现，本契约只产出可回滚所需状态。
+- **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属与语义见「撤销与变更（票 #11）」，事件只承担进度与终态。

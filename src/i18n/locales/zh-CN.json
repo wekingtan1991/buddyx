@@ -59,7 +59,31 @@
     "status": {
       "total": "共 {{total}} 项",
       "selected": "已选中 {{selected}} 项",
+      "busy": "正在处理…",
+      "undo": "可撤销 {{depth}} 步",
       "mode": "虚拟列表 · 后端分页"
+    },
+    "actions": {
+      "group": "文件操作",
+      "newFolder": "新建文件夹（Ctrl+Shift+N）",
+      "newFolderName": "新建文件夹",
+      "delete": "删除到回收站（Del）",
+      "undo": "撤销（Ctrl+Z）"
+    },
+    "rename": {
+      "label": "重命名",
+      "hint": "Enter 确认，Esc 取消"
+    },
+    "notice": {
+      "undone": "已撤销上一步操作",
+      "undoRenamed": "原位置已被占用，以下项目已改名恢复：",
+      "undoSkipped": "撤销时有项目被跳过：",
+      "skipped": "以下项目未完成：",
+      "renamedItem": "{{from}} → {{to}}",
+      "failedItem": "{{name}}：{{reason}}",
+      "failedFallback": "操作失败",
+      "more": "另有 {{count}} 项…",
+      "dismiss": "知道了"
     },
     "state": {
       "loading": "正在读取目录…",
@@ -117,11 +141,14 @@
       "entryMismatch": "条目不属于源目录，操作已取消。",
       "operationNotFound": "找不到该操作，可能已经结束。",
       "operationSameLocation": "源目录和目标目录相同，无需操作。",
+      "undoEmpty": "没有可撤销的操作。",
       "operation.fileLocked": "文件被占用，跳过该项。",
       "operation.accessDenied": "没有权限，跳过该项。",
       "operation.pathTooLong": "路径过长，跳过该项。",
       "operation.nameConflict": "目标位置已有同名项目，跳过该项。",
       "operation.sourceMissing": "源文件已不存在，跳过该项。",
+      "operation.notInTrash": "回收站里已找不到该项目，可能已被清空。",
+      "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
       "operation.ioError": "磁盘操作失败，跳过该项。"
     }
   }

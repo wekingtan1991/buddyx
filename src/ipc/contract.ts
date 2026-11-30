@@ -129,7 +129,13 @@ export type TransactionState =
 
 /** 部分失败的分类，前端按它查 i18n key 对应的文案。 */
 export type FailureKind =
-  "PATH_TOO_LONG" | "FILE_LOCKED" | "ACCESS_DENIED" | "NAME_CONFLICT" | "IO_ERROR";
+  | "PATH_TOO_LONG"
+  | "FILE_LOCKED"
+  | "ACCESS_DENIED"
+  | "NAME_CONFLICT"
+  | "IO_ERROR"
+  | "DIRECTORY_NOT_EMPTY"
+  | "NOT_IN_TRASH";
 
 /** 单条失败记录；holder 仅进程名，不含路径。 */
 export interface OperationFailure {
@@ -157,6 +163,64 @@ export interface ClipboardPayload {
   kind: OperationKind;
   source: DirTarget;
   entries: OperationEntry[];
+}
+
+/** 立即执行的变更类型（不经过后台队列）。 */
+export type MutationKind = "delete" | "rename" | "createFolder";
+
+/** 撤销步骤的类型。 */
+export type UndoKind = "delete" | "move" | "rename" | "createFolder";
+
+/** 撤销栈状态：前端据此禁用 Ctrl+Z 与展示剩余步数。 */
+export interface UndoState {
+  canUndo: boolean;
+  depth: number;
+  capacity: number;
+}
+
+/** 撤销时因原位置被占用而改名的条目；只有名称片段，没有路径。 */
+export interface RestoreRename {
+  from: string;
+  to: string;
+}
+
+/** 撤销结果；`state` 是撤销后的栈状态。 */
+export interface UndoOutcome {
+  kind: UndoKind;
+  completed: number;
+  skipped: number;
+  failures: OperationFailure[];
+  /** 非空时前端必须给用户明显提示（ADR-0003）。 */
+  renames: RestoreRename[];
+  state: UndoState;
+}
+
+/** 删除/重命名/新建的结果；`createdName` 仅新建时有值。 */
+export interface MutationOutcome {
+  kind: MutationKind;
+  completed: number;
+  skipped: number;
+  failures: OperationFailure[];
+  createdName: string | null;
+}
+
+/** 删除请求：目标目录 + 条目 id/名称片段。 */
+export interface DeleteRequest {
+  target: DirTarget;
+  entries: OperationEntry[];
+}
+
+/** 重命名请求：只改单个条目的名称片段。 */
+export interface RenameRequest {
+  target: DirTarget;
+  entry: OperationEntry;
+  newName: string;
+}
+
+/** 新建文件夹请求；`name` 是建议名，冲突序号由后端决定。 */
+export interface CreateFolderRequest {
+  target: DirTarget;
+  name: string;
 }
 
 export type IpcErrorCode =
