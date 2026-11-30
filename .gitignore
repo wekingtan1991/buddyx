@@ -14,6 +14,10 @@ src-tauri/gen/schemas/
 # 技能流水线的临时区
 .scratch/
 
+# 本机 agent 工作区状态（记忆日志、会话缓存）；项目级 skills 例外，允许入库共享
+.workbuddy/*
+!.workbuddy/skills/
+
 # 编辑器
 .vscode/*
 !.vscode/extensions.json
