@@ -6,10 +6,16 @@ dist-ssr/
 logs/
 *.log
 npm-debug.log*
+.eslintcache
 
 # Rust / Tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+
+# 性能测量输出（基线文件 baseline.*.json 要入库，别一起忽略）
+perf-smoke.json
+perf-nightly.json
+perf-local.json
 
 # 技能流水线的临时区
 .scratch/

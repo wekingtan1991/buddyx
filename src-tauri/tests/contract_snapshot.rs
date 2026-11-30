@@ -59,9 +59,19 @@ fn sample_page() -> DirListingPage {
     }
 }
 
+/// 快照按 JSON 语义比较，不把检出时的换行符差异算成契约变更。
+///
+/// Windows 上 `core.autocrlf=true` 会把 fixture 检出成 CRLF，而 `serde_json::to_string_pretty`
+/// 只会产出 LF——不归一化的话，同一份代码在本机能过、在另一个 checkout 就红。
+fn normalize_eol(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 fn assert_snapshot(actual: &str, expected: &str, fixture: &str) {
+    let expected = normalize_eol(expected);
     assert_eq!(
-        actual, expected,
+        actual,
+        expected.as_str(),
         "契约快照不一致（{fixture}）。契约变更属主动决策：同步改 src/ipc/contract.ts \
          与该 fixture，再跑 pnpm test / pnpm test:rust。"
     );

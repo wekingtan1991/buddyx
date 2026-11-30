@@ -15,9 +15,7 @@ describe("脚手架空应用", () => {
   it("默认用简体中文渲染界面文案", async () => {
     render(<App />);
 
-    expect(
-      await screen.findByText("为十万级目录打造的 Windows 文件管理器"),
-    ).toBeDefined();
+    expect(await screen.findByText("为十万级目录打造的 Windows 文件管理器")).toBeDefined();
     expect(document.documentElement.lang).toBe("zh-CN");
   });
 
@@ -26,9 +24,7 @@ describe("脚手架空应用", () => {
 
     await userEvent.selectOptions(screen.getByRole("combobox"), "en-US");
 
-    expect(
-      await screen.findByText(/A Windows file manager built/),
-    ).toBeDefined();
+    expect(await screen.findByText(/A Windows file manager built/)).toBeDefined();
     expect(document.documentElement.lang).toBe("en-US");
   });
 });

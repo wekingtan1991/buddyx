@@ -1,0 +1,152 @@
+# PR CI —— 四道 required checks（路线图 §8/§9）
+#
+# lint       : eslint + prettier + tsc + cargo fmt + clippy -D warnings
+# test       : vitest + cargo test
+# build      : debug 构建（验证编译与打包配置，不跑性能判定）
+# perf-smoke : release 构建 + 宽松性能冒烟（共享 runner 噪声大，只防大幅回归）
+#
+# 硬门禁（≤110MB / ≤150MB / ≤1.5s）只在本地固定环境跑：pnpm perf:check（ADR-0005）。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: lint
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  build:
+    name: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # debug 构建：验证完整打包链路（前端构建 + Rust 编译 + 资源嵌入），不产出安装包
+      - run: pnpm tauri build --debug --no-bundle
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddyx-debug-exe
+          path: src-tauri/target/debug/buddyx.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  perf-smoke:
+    name: perf-smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # 性能只能用发布形态量：debug 构建的内存/启动时间不代表任何真实场景
+      - run: pnpm tauri build --no-bundle
+
+      - name: 宽松性能冒烟（空闲 ≤200MB / 冷启动 ≤5s）
+        shell: pwsh
+        run: |
+          ./tools/perf/perf-check.ps1 -Mode ci -IdleSeconds 8 -ResultJsonPath perf-smoke.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-smoke-result
+          path: perf-smoke.json
+          if-no-files-found: ignore
+          retention-days: 7

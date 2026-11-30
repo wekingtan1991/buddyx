@@ -70,11 +70,7 @@ export interface DirListingPage {
 }
 
 export type IpcErrorCode =
-  | "CONTRACT_VIOLATION"
-  | "NOT_IMPLEMENTED"
-  | "NOT_FOUND"
-  | "ACCESS_DENIED"
-  | "IO_ERROR";
+  "CONTRACT_VIOLATION" | "NOT_IMPLEMENTED" | "NOT_FOUND" | "ACCESS_DENIED" | "IO_ERROR";
 
 /** 跨 IPC 边界的结构化错误：不带路径、不带原始系统错误文本。 */
 export interface IpcError {

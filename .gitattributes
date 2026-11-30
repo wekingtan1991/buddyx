@@ -1,0 +1,4 @@
+# 契约快照按字节比较（Rust include_str! + serde_json::to_string_pretty）：
+# 固定 LF，避免 Windows 上 core.autocrlf 把同一份快照检出成 CRLF。
+# 测试侧另有 normalize_eol 兜底，但仓库层面先保证确定性。
+src-tauri/tests/fixtures/** text eol=lf

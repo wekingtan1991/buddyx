@@ -1,5 +1,7 @@
 # BuddyX
 
+[![CI](https://github.com/wekingtan1991/buddyx/actions/workflows/ci.yml/badge.svg)](https://github.com/wekingtan1991/buddyx/actions/workflows/ci.yml)
+
 Windows 文件管理器 —— 类 Explorer，但**内存占用低、使用流畅**。目标是可持续迭代的生产级产品，不是 demo。
 
 > 状态：🚧 阶段 0 · M0 实现期。脚手架（票 #4）已跑通，目录枚举从票 #6 起。
@@ -10,12 +12,12 @@ Tauri 2.13 · React 19.3 · Vite 8.4 · TypeScript 6 · Tailwind v4 + shadcn/ui 
 
 ## 性能预算（[ADR-0005](docs/adr/0005-性能预算-重校准.md)）
 
-| 指标 | 目标 |
-|---|---|
-| 空闲内存（典型目录） | ≤110MB（10 万项目录硬上限 150MB） |
-| 冷启动 | ≤1.5s |
-| 文件夹切换 | p95 <150ms |
-| 10 万项虚拟化列表滚动 | 60fps |
+| 指标                  | 目标                              |
+| --------------------- | --------------------------------- |
+| 空闲内存（典型目录）  | ≤110MB（10 万项目录硬上限 150MB） |
+| 冷启动                | ≤1.5s                             |
+| 文件夹切换            | p95 <150ms                        |
+| 10 万项虚拟化列表滚动 | 60fps                             |
 
 预算按「场景 + p95」定义，每个数字即对应票的验收线；硬门禁只在本地固定环境度量。
 
@@ -25,6 +27,7 @@ Tauri 2.13 · React 19.3 · Vite 8.4 · TypeScript 6 · Tailwind v4 + shadcn/ui 
 - 架构决策记录（ADR）：`docs/adr/`
 - IPC 契约：[docs/ipc-contract.md](docs/ipc-contract.md)
 - 编码规范：[docs/coding-standards.md](docs/coding-standards.md)
+- 门禁与 CI：[docs/ci-gates.md](docs/ci-gates.md)
 - 术语表：[GLOSSARY.md](GLOSSARY.md)
 
 ## 开发
@@ -36,7 +39,9 @@ pnpm install
 pnpm tauri dev      # 起桌面应用
 pnpm test           # 前端测试（含 IPC 契约镜像）
 pnpm test:rust      # Rust 测试（含契约快照）
+pnpm lint           # ESLint + React Compiler 规则
 pnpm lint:rust      # cargo fmt --check + clippy
+pnpm perf:check     # 本地性能硬门禁（需先 pnpm tauri build --no-bundle）
 ```
 
 完整命令与环境约定见 [AGENTS.md](AGENTS.md)。

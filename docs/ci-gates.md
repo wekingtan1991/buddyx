@@ -1,0 +1,120 @@
+# 门禁与 CI（票 #5 / 0d 基线）
+
+三件事在这里说清楚：**本地能跑什么、CI 会拦什么、为什么有些数字只在本地算数**。
+性能预算的定义以 [ADR-0005](adr/0005-性能预算-重校准.md) 为准，本文只讲怎么执行。
+
+## 1. 三层门禁
+
+| 层   | 触发           | 内容                                                    | 目标耗时         |
+| ---- | -------------- | ------------------------------------------------------- | ---------------- |
+| 内环 | 写码中         | `cargo check` / `pnpm typecheck`                        | 秒级             |
+| 守门 | `git commit`   | prettier --write + rustfmt（只碰 staged 文件）          | 秒级（实测 ~4s） |
+| 守门 | `git push`     | eslint（类型感知）+ `pnpm typecheck` + `pnpm lint:rust` | 十秒级           |
+| CI   | PR / push main | lint / test / build / perf-smoke 四 job                 | 分钟级           |
+
+**为什么 eslint 不在 pre-commit**：带类型信息的 ESLint 每次启动都要构建 TS program，
+本机实测单文件 10s+、整仓 16s——光它就超过「钩子 10 秒」的红线。所以 pre-commit 只做
+纯格式化的 staged 检查，代码规则前移到 pre-push，最终由 PR CI 的 required check 兜底。
+
+全量测试（`pnpm test`、`cargo test`）**不在钩子里**——钩子超过 10 秒就会被绕过，留给 CI。
+钩子由 `pnpm install` 自动安装（lefthook postinstall + `prepare`）；若被删掉，跑
+`pnpm exec lefthook install` 恢复。改配置见 `lefthook.yml`。
+
+```bash
+pnpm lint          # eslint（含 react-hooks / React Compiler 规则）
+pnpm lint:fix
+pnpm format        # prettier --write
+pnpm format:check
+pnpm typecheck
+pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
+```
+
+## 2. PR CI 四道 required checks
+
+`.github/workflows/ci.yml`，四个 job 名就是分支保护里的 required contexts：
+
+| job          | 内容                                                               | 失败意味着                                          |
+| ------------ | ------------------------------------------------------------------ | --------------------------------------------------- |
+| `lint`       | eslint + prettier --check + tsc + cargo fmt + clippy `-D warnings` | 格式/规则/类型/惯用法不过关                         |
+| `test`       | `pnpm test` + `cargo test`                                         | 行为或契约快照被改坏                                |
+| `build`      | `pnpm tauri build --debug --no-bundle`                             | 完整打包链路（前端构建 + Rust 编译 + 资源嵌入）断了 |
+| `perf-smoke` | release 构建后 `perf-check.ps1 -Mode ci`                           | 内存/冷启动出现**大幅**回归                         |
+
+**为什么 perf-smoke 要单独做一次 release 构建**：debug 构建的内存与启动时间不代表发布形态，
+拿它判预算等于自欺欺人。代价是 CI 多花几分钟，换来一个不撒谎的数字。
+
+**为什么 CI 阈值这么松**（空闲 ≤200MB / 冷启动 ≤5s）：GitHub 共享 runner 噪声大，
+紧阈值只会制造假红，然后大家开始习惯性重跑。CI 只负责"别把房子烧了"，
+真实的 ≤110MB / ≤1.5s 判定在本地固定环境做（下一节）。
+
+## 3. 本地硬门禁（唯一算数的性能判定）
+
+```bash
+pnpm tauri build --no-bundle     # release，首次较慢
+pnpm perf:check                  # 空闲 ≤110MB、冷启动 ≤1500ms
+```
+
+`tools/perf/perf-check.ps1` 的口径（ADR-0005）：
+
+- **空闲内存** = 主进程 + 全部 WebView2 子进程的 `WorkingSetPrivate` 之和（任务管理器「专用工作集」），
+  窗口静置 10s 后连采 3 次取中位数；WMI 取值，与系统语言无关。
+- **冷启动** = 进程启动到主窗口句柄出现的毫秒数，50ms 轮询。
+- 测量前确定性清理：杀本进程 + 按 `com.buddyx.app` 标识清孤儿 WebView2，避免上一次的残留污染下一次。
+- 多实例、窗口 20s 不出现 → 直接判测量失败（退出码 2），不给可疑数字。
+
+退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败 / `3` 场景未支持。
+
+**现状说明**：`-Scenario idle` 量的是脚手架窗口（还不是真实目录）。票 #6 落地后应重新校准一次
+基线，并把「典型目录」的固定夹具定下来。10 万项目录的 ≤150MB 硬上限（`-Scenario large`）
+依赖 #6 的目录打开能力，脚本已留好入口，现在跑会明确告诉你跳过而不是编个数字。
+
+本机如果设了全局 `CARGO_TARGET_DIR`，脚本会自动跟随；手工指定用 `-ExePath`。
+结果落 JSON 用 `-ResultJsonPath perf-local.json`。
+
+## 4. 夜间基准（相对比较，不设绝对阈值）
+
+`.github/workflows/perf-nightly.yml`，每天 02:00（Asia/Shanghai）在 `windows-latest` 上：
+
+1. release 构建；
+2. `perf-check.ps1 -Mode nightly`，与 `tools/perf/baseline.ci.json` 比；
+3. 空闲内存回退 >30%、冷启动回退 >100%（2 倍）→ job 失败。
+
+冷启动的容差单独放宽是有意的：单次启动测量噪声能达到 ±40%（本机实测 397–565ms），
+而预算是 1.5s、有 3–4 倍余量——用 30% 卡它只会制造假红。内存才是这条线的真正主角。
+
+基线必须是**同类 runner 的产物**，否则比较没有意义。建立/刷新基线的流程：
+
+```text
+Actions → Perf Nightly → Run workflow → update_baseline = true
+→ 下载 artifact（含 tools/perf/baseline.ci.json）
+→ 人工提交该文件（chore(ci): 刷新性能基线）
+```
+
+没有基线时 nightly 只记录、不判失败，并在日志里提示——不会因为还没基线就天天红。
+
+## 5. 供应链
+
+`.github/workflows/supply-chain.yml`（每周一 + 依赖锁文件变更时）：
+
+- `pnpm audit`（判定线 `audit.level: high` 写在 `pnpm-workspace.yaml`，本地与 CI 同一套）
+- `cargo audit --file src-tauri/Cargo.lock`
+- Dependabot（`.github/dependabot.yml`）：npm / cargo / actions 三路，每周一提 PR，只提不合。
+
+漏洞巡检**不进 PR 阻塞路径**：advisory 会随时间变化，今天绿的代码明天可能因新披露而红，
+卡 PR 只会逼人绕过门禁。发现高危就开票升级。
+
+## 6. main 分支保护
+
+- 禁直推（含 admin），只能走 PR；
+- required checks：`lint` / `test` / `build` / `perf-smoke` 全绿；
+- 单人期不要求 approve（checks-only），有协作者后再加。
+
+紧急情况（CI 本身挂了、要修门禁）：临时在 GitHub 设置里关掉对应 required check 或放宽保护，
+修完立刻恢复，并在 PR 里写清楚原因。**不要**用 `--force` 直推掩盖问题。
+
+## 7. 已知取舍
+
+- `pnpm lint:rust` 与 CI 的 clippy 都跑整 crate，不是"只跑 staged"——clippy 没有可靠的
+  单文件模式，增量缓存后本地是秒级。
+- WMI 采样在极慢的机器上可能拖慢 1–2 秒；CI 只采 3 次，可接受。
+- 性能数字跨机器不可比。换 CPU / 换 WebView2 版本后，基线要重测，不要拿旧数字吓自己。

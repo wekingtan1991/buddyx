@@ -1,0 +1,48 @@
+# 供应链巡检 —— cargo audit + pnpm audit（每周一 03:00 UTC）与手动触发
+#
+# 依赖漏洞不进 PR 阻塞路径：共享 registry 的 advisory 会随时间变化，
+# 今天绿的代码明天可能因为新披露而红，卡 PR 只会逼人绕过门禁。
+# 发现高危 → 开 issue / 手动升级，走正常票。
+name: Supply Chain
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+  push:
+    paths:
+      - "pnpm-lock.yaml"
+      - "src-tauri/Cargo.lock"
+      - ".github/workflows/supply-chain.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: pnpm audit（high 及以上失败，级别见 pnpm-workspace.yaml）
+        run: pnpm audit
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit --file src-tauri/Cargo.lock
