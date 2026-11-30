@@ -238,6 +238,130 @@ impl std::fmt::Display for IpcError {
 
 impl std::error::Error for IpcError {}
 
+/// 一次文件操作意图的种类（复制 / 移动）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OperationKind {
+    Copy,
+    Move,
+}
+
+/// 操作条目：只带不透明 id 与后端下发的名称片段，前端永不传路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationEntry {
+    /// 后端铸造的条目 id；句柄注册表用它反解真实路径。
+    pub id: String,
+    /// 展示用名称片段；后端按 `validate_segment` 校验后再拼路径。
+    pub name: String,
+}
+
+/// Transaction 的执行状态（GLOSSARY：撤销的最小回滚粒度）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionState {
+    Queued,
+    Running,
+    /// 有成功也有失败：失败项跳过并汇总，整批仍可回滚（ADR-0003）。
+    PartiallyCompleted,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// 单条失败的分类，前端据此查 i18n 文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FailureKind {
+    /// 路径超过 260 且 `\\?\` 前缀仍不可用。
+    PathTooLong,
+    /// 文件被其他进程占用，重试后仍失败。
+    FileLocked,
+    /// 无权限（跳过 + 汇总）。
+    AccessDenied,
+    /// 目标同名冲突。
+    NameConflict,
+    /// 其他 IO 失败。
+    IoError,
+}
+
+/// 部分失败中的单条记录。`name` 是展示名，不含路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationFailure {
+    pub entry_id: String,
+    pub name: String,
+    pub kind: FailureKind,
+    /// i18n key；前端 `t(messageKey, params)` 渲染，不展示系统错误文本。
+    pub message_key: String,
+    /// 文件被锁时经 Windows Restart Manager 查到的占用进程名；仅进程名，无路径。
+    pub holder: Option<String>,
+}
+
+/// 提交文件操作：源/目标都是逻辑目标，条目只给 id + 名称片段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileOperationRequest {
+    pub operation_id: String,
+    pub kind: OperationKind,
+    pub source: DirTarget,
+    pub destination: DirTarget,
+    pub entries: Vec<OperationEntry>,
+}
+
+impl FileOperationRequest {
+    /// 校验请求只含逻辑标识；条目名称必须是单个合法片段（coding-standards §7）。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.source)?;
+        validate_target(&self.destination)?;
+
+        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
+            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
+        }
+
+        if self.entries.is_empty() {
+            return Err(IpcError::contract_violation("ipc.error.operationEmpty"));
+        }
+
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.id.is_empty() {
+                return Err(IpcError::contract_violation("ipc.error.entryIdInvalid")
+                    .with_param("index", index.to_string()));
+            }
+            validate_segment(&entry.name)
+                .map_err(|err| err.with_param("index", index.to_string()))?;
+        }
+
+        Ok(())
+    }
+}
+
+/// 操作进度快照：Tauri 事件与前端轮询共用同一形状。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationProgress {
+    pub operation_id: String,
+    pub kind: OperationKind,
+    pub state: TransactionState,
+    /// 已成功完成的条目数。
+    pub completed: u32,
+    /// 跳过的条目数（部分失败）。
+    pub failed: u32,
+    /// 本次 Transaction 的条目总数。
+    pub total: u32,
+    /// 当前正在处理的条目展示名；完成时为空。
+    pub current_name: String,
+    pub failures: Vec<OperationFailure>,
+}
+
+/// 提交回执：操作已在后台排队，前端用 `operationId` 订阅进度/取消。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationAccepted {
+    pub operation_id: String,
+    pub total: u32,
+}
+
 impl DirListingRequest {
     /// 校验请求确实只是「意图」，没有夹带前端拼接的路径。
     ///

@@ -1,10 +1,15 @@
+import type { UnlistenFn } from "@tauri-apps/api/event";
+
 import type {
   BrowserHome,
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  FileOperationRequest,
   IpcError,
   NavigationTargetView,
+  OperationAccepted,
+  OperationProgress,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
 
@@ -68,6 +73,33 @@ export class StubIpcClient implements IpcClient {
       displayPath: `${letter}:\\${target.segments.join("\\")}`,
     });
   }
+
+  /** 测试替身：记录提交的操作，不执行真实 IO（真实行为由 Rust 集成测试覆盖）。 */
+  readonly operations: FileOperationRequest[] = [];
+
+  startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
+    this.operations.push(request);
+    return Promise.resolve({ operationId: request.operationId, total: request.entries.length });
+  }
+
+  cancelOperation(operationId: string): Promise<void> {
+    void operationId;
+    return Promise.resolve();
+  }
+
+  getOperationProgress(operationId: string): Promise<OperationProgress | null> {
+    void operationId;
+    return Promise.resolve(null);
+  }
+
+  onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
+    void listener;
+    return Promise.resolve(noopUnlisten);
+  }
+}
+
+function noopUnlisten(): void {
+  // 测试替身没有真实事件源，退订是空操作。
 }
 
 function addressError(messageKey: string): Error & IpcError {

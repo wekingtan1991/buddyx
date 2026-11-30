@@ -22,7 +22,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+tokio = { version = "1", features = ["sync"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RestartManager", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

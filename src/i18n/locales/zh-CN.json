@@ -76,7 +76,21 @@
       "file": "{{ext}} 文件",
       "unknownFile": "文件"
     },
-    "placeholderBadge": "联机可用"
+    "placeholderBadge": "联机可用",
+    "operation": {
+      "state": {
+        "queued": "操作排队中",
+        "running": "正在处理",
+        "partiallyCompleted": "部分完成",
+        "completed": "已完成",
+        "cancelled": "已取消",
+        "failed": "失败"
+      },
+      "skipped": "跳过 {{count}} 项",
+      "cancel": "取消操作",
+      "dismiss": "关闭",
+      "finished": "操作已结束"
+    }
   },
   "ipc": {
     "error": {
@@ -92,7 +106,21 @@
       "notDirectory": "目标不是文件夹。",
       "addressEmpty": "请输入要打开的地址。",
       "addressInvalid": "地址格式不受支持。",
-      "addressNotDirectory": "该地址不是可浏览的文件夹。"
+      "addressNotDirectory": "该地址不是可浏览的文件夹。",
+      "operationIdInvalid": "操作标识无效。",
+      "operationIdDuplicate": "操作标识重复，请重试。",
+      "operationEmpty": "没有选中要操作的文件。",
+      "entryIdInvalid": "条目标识无效。",
+      "entryHandleExpired": "条目信息已过期，请刷新目录后重试。",
+      "entryMismatch": "条目不属于源目录，操作已取消。",
+      "operationNotFound": "找不到该操作，可能已经结束。",
+      "operationSameLocation": "源目录和目标目录相同，无需操作。",
+      "operation.fileLocked": "文件被占用，跳过该项。",
+      "operation.accessDenied": "没有权限，跳过该项。",
+      "operation.pathTooLong": "路径过长，跳过该项。",
+      "operation.nameConflict": "目标位置已有同名项目，跳过该项。",
+      "operation.sourceMissing": "源文件已不存在，跳过该项。",
+      "operation.ioError": "磁盘操作失败，跳过该项。"
     }
   }
 }

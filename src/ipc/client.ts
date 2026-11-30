@@ -1,12 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   BrowserHome,
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  FileOperationRequest,
   NavigationTargetView,
+  OperationAccepted,
+  OperationProgress,
 } from "./contract";
+
+/** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应。 */
+export const OPERATION_PROGRESS_EVENT = "buddyx://operation-progress";
 
 /**
  * 前端依赖的 IPC 端口。
@@ -21,6 +28,14 @@ export interface IpcClient {
   resolveNavigationTarget(input: string): Promise<NavigationTargetView>;
   /** 把逻辑目标格式化为地址栏显示文本；不访问磁盘。 */
   describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView>;
+  /** 提交复制/移动 Transaction；立即返回回执，进度走事件。 */
+  startOperation(request: FileOperationRequest): Promise<OperationAccepted>;
+  /** 取消指定 Transaction；下一个条目边界生效。 */
+  cancelOperation(operationId: string): Promise<void>;
+  /** 查询最近一次进度快照；已结束的 id 返回 null。 */
+  getOperationProgress(operationId: string): Promise<OperationProgress | null>;
+  /** 订阅进度事件；返回退订函数。 */
+  onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -46,5 +61,24 @@ export const ipcClient: IpcClient = {
 
   describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView> {
     return invoke<NavigationTargetView>("describe_navigation_target", { target });
+  },
+
+  startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
+    // 只传逻辑目标与条目 id；后端查句柄表拼路径（coding-standards §7）。
+    return invoke<OperationAccepted>("start_file_operation", { request });
+  },
+
+  cancelOperation(operationId: string): Promise<void> {
+    return invoke<void>("cancel_file_operation", { operationId });
+  },
+
+  getOperationProgress(operationId: string): Promise<OperationProgress | null> {
+    return invoke<OperationProgress | null>("get_operation_progress", { operationId });
+  },
+
+  onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
+    return listen<OperationProgress>(OPERATION_PROGRESS_EVENT, (event) => {
+      listener(event.payload);
+    });
   },
 };

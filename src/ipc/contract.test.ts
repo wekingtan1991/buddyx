@@ -5,6 +5,9 @@ import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
+import acceptedFixture from "../../src-tauri/tests/fixtures/operation_accepted.json";
+import progressFixture from "../../src-tauri/tests/fixtures/operation_progress.json";
+import operationRequestFixture from "../../src-tauri/tests/fixtures/file_operation_request.json";
 
 import {
   DEFAULT_PAGE_SIZE,
@@ -13,7 +16,10 @@ import {
   type BrowserHome,
   type DirListingPage,
   type DirListingRequest,
+  type FileOperationRequest,
   type NavigationTargetView,
+  type OperationAccepted,
+  type OperationProgress,
 } from "./contract";
 
 const sampleRequest: DirListingRequest = {
@@ -73,6 +79,41 @@ const sampleView: NavigationTargetView = {
   displayPath: "C:\\Users\\示例 用户",
 };
 
+const sampleOperationRequest: FileOperationRequest = {
+  operationId: "op-1",
+  kind: "copy",
+  source: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+  destination: { rootId: "drive-c", segments: ["Users", "示例 用户", "归档"] },
+  entries: [
+    { id: "a1b2c3d4e5f60718", name: "项目资料" },
+    { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
+  ],
+};
+
+const sampleOperationProgress: OperationProgress = {
+  operationId: "op-1",
+  kind: "move",
+  state: "partiallyCompleted",
+  completed: 1,
+  failed: 1,
+  total: 2,
+  currentName: "",
+  failures: [
+    {
+      entryId: "a1b2c3d4e5f60718",
+      name: "项目资料",
+      kind: "FILE_LOCKED",
+      messageKey: "ipc.error.operation.fileLocked",
+      holder: "explorer.exe",
+    },
+  ],
+};
+
+const sampleAccepted: OperationAccepted = {
+  operationId: "op-1",
+  total: 2,
+};
+
 describe("IPC 契约镜像", () => {
   it("请求形状与 Rust 快照一致", () => {
     expect(sampleRequest).toEqual(requestFixture);
@@ -88,6 +129,18 @@ describe("IPC 契约镜像", () => {
 
   it("地址栏结果形状与 Rust 快照一致", () => {
     expect(sampleView).toEqual(viewFixture);
+  });
+
+  it("文件操作请求形状与 Rust 快照一致", () => {
+    expect(sampleOperationRequest).toEqual(operationRequestFixture);
+  });
+
+  it("操作进度形状与 Rust 快照一致", () => {
+    expect(sampleOperationProgress).toEqual(progressFixture);
+  });
+
+  it("提交回执形状与 Rust 快照一致", () => {
+    expect(sampleAccepted).toEqual(acceptedFixture);
   });
 
   it("分页上限常量与 Rust 快照一致", () => {

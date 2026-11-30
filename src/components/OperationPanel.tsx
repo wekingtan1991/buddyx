@@ -1,0 +1,84 @@
+import { useTranslation } from "react-i18next";
+
+import type { OperationView } from "../features/browser/useDirectoryBrowser";
+
+/**
+ * 文件操作进度条：显示当前 Transaction 的完成/跳过计数与当前条目名。
+ *
+ * 终态保留在面板上，让「部分完成」的汇总被看见；用户按 Esc 或点关闭清除。
+ */
+export function OperationPanel({
+  operation,
+  onCancel,
+  onDismiss,
+}: {
+  operation: OperationView;
+  onCancel: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  const percent =
+    operation.total > 0
+      ? Math.round(((operation.completed + operation.failed) / operation.total) * 100)
+      : 0;
+  const finished = !operation.canCancel;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised px-3 py-1.5 text-xs"
+    >
+      <span className="shrink-0 font-medium text-accent">
+        {t(`browser.operation.state.${operation.state}`)}
+      </span>
+
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-hover"
+          role="progressbar"
+          aria-valuenow={percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className="h-full rounded-full bg-accent transition-[width] duration-150"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+        <span className="shrink-0 tabular-nums text-text-muted">
+          {operation.completed + operation.failed}/{operation.total}
+        </span>
+        {operation.failed > 0 ? (
+          <span className="shrink-0 text-danger">
+            {t("browser.operation.skipped", { count: operation.failed })}
+          </span>
+        ) : null}
+        {operation.currentName ? (
+          <span className="min-w-0 truncate text-text-muted" title={operation.currentName}>
+            {operation.currentName}
+          </span>
+        ) : null}
+      </div>
+
+      {operation.canCancel ? (
+        <button
+          type="button"
+          onClick={onCancel}
+          className="shrink-0 rounded border border-border px-2 py-0.5 hover:bg-surface-hover"
+        >
+          {t("browser.operation.cancel")}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="shrink-0 rounded px-2 py-0.5 text-text-muted hover:bg-surface-hover"
+        >
+          {t("browser.operation.dismiss")}
+        </button>
+      )}
+      <span className="sr-only">{finished ? t("browser.operation.finished") : ""}</span>
+    </div>
+  );
+}

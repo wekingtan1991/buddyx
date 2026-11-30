@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
 import { FileList } from "./components/FileList";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
@@ -23,6 +24,12 @@ function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
   const browser = useDirectoryBrowser(client);
   const { onKeyDown } = browser;
+  const [dismissedOperation, setDismissedOperation] = useState<string | null>(null);
+
+  const visibleOperation =
+    browser.operation && browser.operation.operationId !== dismissedOperation
+      ? browser.operation
+      : null;
 
   // 键盘命令挂在 window 上：焦点在工具栏/驱动器选择器时，Alt+←/→ 也要生效；
   // 同时先于 WebView2 的内置后退处理 preventDefault。
@@ -57,6 +64,14 @@ function App({ client = ipcClient }: AppProps) {
         <ErrorBanner
           error={error}
           onAction={browser.state.bootError ? browser.reload : browser.retry}
+        />
+      ) : null}
+
+      {visibleOperation ? (
+        <OperationPanel
+          operation={visibleOperation}
+          onCancel={browser.cancelOperation}
+          onDismiss={() => setDismissedOperation(visibleOperation.operationId)}
         />
       ) : null}
 

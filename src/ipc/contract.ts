@@ -99,6 +99,66 @@ export interface DirListingPage {
   nextOffset: number | null;
 }
 
+/** 一次文件操作的类型，对应 Rust `contract::OperationKind`。 */
+export type OperationKind = "copy" | "move";
+
+/** 操作中的单个条目：只有不透明 id 与展示名片段，前端不传路径。 */
+export interface OperationEntry {
+  id: string;
+  name: string;
+}
+
+/** 文件操作请求：源/目标都是逻辑目标，后端负责拼路径与越界校验。 */
+export interface FileOperationRequest {
+  operationId: string;
+  kind: OperationKind;
+  source: DirTarget;
+  destination: DirTarget;
+  entries: OperationEntry[];
+}
+
+/** 提交回执：操作已在后台排队，用 operationId 订阅进度/取消。 */
+export interface OperationAccepted {
+  operationId: string;
+  total: number;
+}
+
+/** Transaction 状态；部分完成 = 有成功也有跳过（ADR-0003）。 */
+export type TransactionState =
+  "queued" | "running" | "partiallyCompleted" | "completed" | "cancelled" | "failed";
+
+/** 部分失败的分类，前端按它查 i18n key 对应的文案。 */
+export type FailureKind =
+  "PATH_TOO_LONG" | "FILE_LOCKED" | "ACCESS_DENIED" | "NAME_CONFLICT" | "IO_ERROR";
+
+/** 单条失败记录；holder 仅进程名，不含路径。 */
+export interface OperationFailure {
+  entryId: string;
+  name: string;
+  kind: FailureKind;
+  messageKey: string;
+  holder: string | null;
+}
+
+/** 操作进度快照：Tauri 事件与轮询共用同一形状。 */
+export interface OperationProgress {
+  operationId: string;
+  kind: OperationKind;
+  state: TransactionState;
+  completed: number;
+  failed: number;
+  total: number;
+  currentName: string;
+  failures: OperationFailure[];
+}
+
+/** 文件的剪贴板载荷：记住的是逻辑目标 + 条目 id，不是路径。 */
+export interface ClipboardPayload {
+  kind: OperationKind;
+  source: DirTarget;
+  entries: OperationEntry[];
+}
+
 export type IpcErrorCode =
   "CONTRACT_VIOLATION" | "NOT_IMPLEMENTED" | "NOT_FOUND" | "ACCESS_DENIED" | "IO_ERROR";
 

@@ -17,7 +17,7 @@ use crate::contract::{
     DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError, PageRequest,
     SortSpec,
 };
-use crate::fs::{order, roots};
+use crate::fs::{handles, order, roots};
 
 /// 缓存保留的目录数。单窗口导航下 4 个足够覆盖「上级/返回」的来回切换，
 /// 又不会让多个 10 万项目录的完整列表长期占住内存。
@@ -26,13 +26,26 @@ const CACHE_CAPACITY: usize = 4;
 /// 目录枚举服务，由 Tauri 的托管状态持有。
 pub struct ListingService {
     cache: Mutex<VecDeque<CachedListing>>,
+    /// 枚举时登记句柄，供后续文件操作按 id 反解逻辑位置。
+    handles: handles::SharedHandles,
 }
 
 impl ListingService {
     pub fn new() -> Self {
+        Self::with_handles(Arc::new(handles::HandleRegistry::new()))
+    }
+
+    /// 用外部共享的注册表构造服务，让命令层与枚举层看到同一份句柄。
+    pub fn with_handles(handles: handles::SharedHandles) -> Self {
         Self {
             cache: Mutex::new(VecDeque::with_capacity(CACHE_CAPACITY)),
+            handles,
         }
+    }
+
+    /// 供命令层共享的句柄注册表。
+    pub fn handles(&self) -> &handles::SharedHandles {
+        &self.handles
     }
 
     /// 按请求枚举一页。
@@ -58,7 +71,7 @@ impl ListingService {
             return Ok(page_from(&entries, request.page));
         }
 
-        let mut entries = scan_directory(&request.target, &path)?;
+        let mut entries = scan_directory(&request.target, &path, &self.handles)?;
         order::sort_entries(&mut entries, request.sort);
         let entries = Arc::new(entries);
 
@@ -133,7 +146,11 @@ impl CacheKey {
     }
 }
 
-fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, IpcError> {
+fn scan_directory(
+    target: &DirTarget,
+    path: &Path,
+    registry: &handles::HandleRegistry,
+) -> Result<Vec<EntrySummary>, IpcError> {
     let reader = std::fs::read_dir(path).map_err(map_io_error)?;
     let mut entries = Vec::new();
 
@@ -153,8 +170,10 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
             EntryKind::File
         };
 
+        let id = mint_entry_id(target, &name, kind);
+        registry.register(&id, target, &name, kind);
         entries.push(EntrySummary {
-            id: mint_entry_id(target, &name, kind),
+            id,
             name,
             kind,
             size_bytes: (kind == EntryKind::File).then_some(metadata.len()),
