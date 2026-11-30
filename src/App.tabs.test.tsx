@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import App from "./App";
+import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import { createBrowserStub } from "./test/browserStub";
+
+afterEach(async () => {
+  cleanup();
+  await i18n.changeLanguage(DEFAULT_LANGUAGE);
+});
+
+async function mount() {
+  render(<App client={createBrowserStub()} />);
+  await screen.findByText("共 3 项");
+}
+
+function tabs() {
+  return screen.getAllByRole("tab");
+}
+
+describe("多标签主窗口", () => {
+  it("Ctrl+T 新建标签，Ctrl+W 关闭当前标签并回到邻居", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    expect(tabs()).toHaveLength(2);
+    expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("点击标签切换后目录与选中集各自还原", async () => {
+    await mount();
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("共 1 项");
+    const firstTab = tabs()[0];
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    await screen.findByText("共 1 项");
+    // 新标签从当前目录起步，没有上一跳历史；用 Backspace 回上级。
+    fireEvent.keyDown(window, { key: "Backspace" });
+    await screen.findByText("共 3 项");
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+    const secondTab = tabs()[1];
+
+    fireEvent.click(firstTab);
+    expect(await screen.findByText("共 1 项")).toBeDefined();
+    expect(screen.getByText("已选中 0 项")).toBeDefined();
+
+    fireEvent.click(secondTab);
+    expect(await screen.findByText("共 3 项")).toBeDefined();
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+  });
+
+  it("标签名随当前目录更新", async () => {
+    await mount();
+    expect(tabs()[0].textContent).toContain("Users");
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    expect(tabs()[1].textContent).toContain("Users");
+    await screen.findByText("共 3 项");
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(await screen.findByText("共 1 项")).toBeDefined();
+    expect(tabs()[1].textContent).toContain("docs");
+    expect(tabs()[0].textContent).toContain("Users");
+  });
+
+  it("切换标签后前进历史互不串扰", async () => {
+    await mount();
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("共 1 项");
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+    await screen.findByText("共 3 项");
+    expect(screen.getByRole("button", { name: /前进/ }).hasAttribute("disabled")).toBe(false);
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    await screen.findByText("共 3 项");
+    // 新标签从当前目录起步，没有前进一步可走。
+    expect(screen.getByRole("button", { name: /前进/ }).hasAttribute("disabled")).toBe(true);
+
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    await screen.findByText("共 3 项");
+    expect(screen.getByRole("button", { name: /前进/ }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("切换标签时列表滚动位置各自保存与还原", async () => {
+    await mount();
+    const firstList = screen.getByRole("listbox");
+    firstList.scrollTop = 60;
+    fireEvent.scroll(firstList);
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    await screen.findByText("共 3 项");
+    await waitFor(() => {
+      expect(screen.getByRole("listbox").scrollTop).toBe(0);
+    });
+
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    expect(await screen.findByText("共 3 项")).toBeDefined();
+    await waitFor(() => {
+      expect(screen.getByRole("listbox").scrollTop).toBe(60);
+    });
+  });
+
+  it("Ctrl+Tab 与 Ctrl+Shift+Tab 全程键盘切换标签", async () => {
+    await mount();
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
+    expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+  });
+});

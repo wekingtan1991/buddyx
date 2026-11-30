@@ -24,7 +24,8 @@ export function FileList({ controller }: { controller: BrowserController }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { state } = controller;
+  const { state, activeTabId, scrollTop, trackScroll } = controller;
+  const previousTabId = useRef(activeTabId);
   const status = resolveStatus(state);
   const targetKey = controller.target
     ? `${controller.target.rootId}\u0000${controller.target.segments.join("\u0000")}`
@@ -57,8 +58,8 @@ export function FileList({ controller }: { controller: BrowserController }) {
     }
   }, [state.cursor, virtualizer]);
 
-  // 目录或排序变化：回到顶部。列表在加载态会短暂卸载，所以这一步必须等到
-  // 新的滚动容器就位（status 变回 null）再做，并同时重置虚拟器内部偏移。
+  // 目录或排序变化回到顶部；切换标签则还原该标签上次离开时的滚动位置。
+  // 列表在加载态会短暂卸载，所以必须等到新的滚动容器就位（status 为 null）。
   useEffect(() => {
     if (status !== null) {
       return;
@@ -67,9 +68,22 @@ export function FileList({ controller }: { controller: BrowserController }) {
     if (!node) {
       return;
     }
-    node.scrollTop = 0;
-    virtualizer.scrollToOffset(0);
-  }, [status, targetKey, state.sort.key, state.sort.direction, virtualizer]);
+    const switchedTab = previousTabId.current !== activeTabId;
+    previousTabId.current = activeTabId;
+    const offset = switchedTab ? scrollTop : 0;
+    node.scrollTop = offset;
+    virtualizer.scrollToOffset(offset);
+    trackScroll(offset);
+  }, [
+    activeTabId,
+    scrollTop,
+    trackScroll,
+    status,
+    targetKey,
+    state.sort.key,
+    state.sort.direction,
+    virtualizer,
+  ]);
 
   // 列表首次出现（加载完成）或切目录后把焦点交给它，键盘流不中断。
   useEffect(() => {
@@ -118,6 +132,7 @@ export function FileList({ controller }: { controller: BrowserController }) {
           aria-multiselectable="true"
           aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
           tabIndex={0}
+          onScroll={(event) => trackScroll(event.currentTarget.scrollTop)}
           className="min-h-0 flex-1 overflow-auto outline-none"
         >
           <div

@@ -8,6 +8,13 @@
     "enUS": "English"
   },
   "browser": {
+    "tabs": {
+      "group": "标签页",
+      "new": "新建标签（Ctrl+T）",
+      "close": "关闭 {{label}}（Ctrl+W）",
+      "switch": "切换到 {{label}}",
+      "empty": "新标签"
+    },
     "list": {
       "label": "目录内容"
     },
