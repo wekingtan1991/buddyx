@@ -11,15 +11,24 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
   const [address, dispatch] = useReducer(addressBarReducer, initialAddressBarState);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const lastFocusNonce = useRef(0);
   const { target, state } = controller;
   const root = state.roots.find((candidate) => candidate.id === target?.rootId);
 
   useEffect(() => {
     const request = controller.addressFocusRequest;
-    if (request) {
+    if (!request || request.nonce === lastFocusNonce.current) {
+      return;
+    }
+    lastFocusNonce.current = request.nonce;
+    if (address.mode === "editing") {
+      // 编辑态里重复按 Ctrl+L 只重新聚焦，不能用旧文本覆盖未提交草稿。
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    } else {
       dispatch({ type: "beginEdit", text: request.text });
     }
-  }, [controller.addressFocusRequest]);
+  }, [controller.addressFocusRequest, address.mode]);
 
   useEffect(() => {
     if (address.mode === "editing") {
@@ -42,7 +51,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
     }
     setSubmitting(true);
     try {
-      const result = await controller.resolveAddress(address.draft);
+      const result = await controller.navigateFromAddress(address.draft);
       if (result.ok) {
         dispatch({ type: "submitSucceeded", text: result.view.displayPath });
       } else {

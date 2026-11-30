@@ -25,6 +25,12 @@ export const MAX_CACHED_PAGES = 8;
 export type BootPhase = "loading" | "ready" | "failed";
 export type ListingPhase = "loading" | "ready" | "error";
 
+/** Ctrl+L 聚焦请求：nonce 变化触发地址栏进入编辑态，text 是当时的显示文本。 */
+export interface AddressFocusRequest {
+  nonce: number;
+  text: string;
+}
+
 /**
  * 主窗口浏览状态。
  *
@@ -43,7 +49,7 @@ export interface BrowserState {
   /** 地址栏显示文本，由后端从当前目标格式化；前端不拼路径。 */
   addressText: string;
   /** Ctrl+L 请求：nonce 变化触发地址栏进入编辑态并聚焦。 */
-  addressFocusRequest: { nonce: number; text: string } | null;
+  addressFocusRequest: AddressFocusRequest | null;
   sort: SortSpec;
   /** 每次导航/改排序自增，用来丢弃过期的在途分页结果。 */
   generation: number;

@@ -96,6 +96,35 @@ describe("面包屑与可编辑地址栏", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("点击面包屑空白处也能进入编辑态", async () => {
+    render(<Harness client={createBrowserStub()} />);
+    await screen.findByRole("button", { name: "Users" });
+    await waitFor(() => {
+      expect(screen.getByTestId("address-text").textContent).toBe("C:\\Users");
+    });
+
+    fireEvent.click(screen.getByRole("navigation", { name: "地址栏" }));
+
+    const input = await screen.findByLabelText<HTMLInputElement>("编辑地址（Ctrl+L）");
+    expect(input.value).toBe("C:\\Users");
+  });
+
+  it("编辑态重复按 Ctrl+L 只聚焦，不丢失未提交草稿", async () => {
+    render(<Harness client={createBrowserStub()} />);
+    await screen.findByRole("button", { name: "Users" });
+    await waitFor(() => {
+      expect(screen.getByTestId("address-text").textContent).toBe("C:\\Users");
+    });
+
+    await userEvent.click(screen.getByLabelText("编辑地址（Ctrl+L）"));
+    const input = screen.getByLabelText<HTMLInputElement>("编辑地址（Ctrl+L）");
+    await userEvent.clear(input);
+    await userEvent.type(input, "D:\\new");
+    fireEvent.keyDown(window, { key: "l", ctrlKey: true });
+
+    expect(screen.getByLabelText<HTMLInputElement>("编辑地址（Ctrl+L）").value).toBe("D:\\new");
+  });
+
   it("Ctrl+L 从列表焦点进入编辑态并全选当前文本", async () => {
     render(<Harness client={createBrowserStub()} />);
     await screen.findByRole("button", { name: "Users" });

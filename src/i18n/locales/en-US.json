@@ -15,7 +15,7 @@
       "group": "Navigation",
       "back": "Back (Alt+←)",
       "forward": "Forward (Alt+→)",
-      "up": "Up one level (Alt+↑)"
+      "up": "Up one level (Alt+↑ / Backspace)"
     },
     "address": {
       "label": "Address bar",
@@ -27,7 +27,7 @@
     "sidebar": {
       "label": "Navigation pane",
       "quickAccess": "Quick access",
-      "drives": "Drives",
+      "thisComputer": "This PC",
       "home": "Home",
       "desktop": "Desktop",
       "downloads": "Downloads",

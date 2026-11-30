@@ -15,7 +15,7 @@
       "group": "浏览导航",
       "back": "后退（Alt+←）",
       "forward": "前进（Alt+→）",
-      "up": "上一级（Alt+↑）"
+      "up": "上一级（Alt+↑ / Backspace）"
     },
     "address": {
       "label": "地址栏",
@@ -27,7 +27,7 @@
     "sidebar": {
       "label": "导航窗格",
       "quickAccess": "快速访问",
-      "drives": "驱动器",
+      "thisComputer": "此电脑",
       "home": "主目录",
       "desktop": "桌面",
       "downloads": "下载",

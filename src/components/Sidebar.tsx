@@ -30,7 +30,7 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
       )}
 
       <h2 className="px-2 pb-1 pt-4 text-[11px] font-semibold text-text-muted">
-        {t("browser.sidebar.drives")}
+        {t("browser.sidebar.thisComputer")}
       </h2>
       {state.roots.length === 0 ? (
         <p className="px-2 py-1 text-xs text-text-muted">{t("browser.roots.empty")}</p>
@@ -40,6 +40,7 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
             key={root.id}
             label={t("browser.root.drive", { label: root.label })}
             active={target?.rootId === root.id}
+            indented
             onClick={() => controller.openRoot(root.id)}
           />
         ))
@@ -51,10 +52,12 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
 function SidebarItem({
   label,
   active,
+  indented,
   onClick,
 }: {
   label: string;
   active: boolean;
+  indented?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -62,9 +65,9 @@ function SidebarItem({
       type="button"
       aria-current={active ? "location" : undefined}
       onClick={onClick}
-      className={`block w-full truncate rounded px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover ${
-        active ? "bg-selection font-medium text-accent-strong" : "text-text"
-      }`}
+      className={`block w-full truncate rounded py-1.5 text-left text-[13px] hover:bg-surface-hover ${
+        indented ? "pl-6 pr-2" : "px-2"
+      } ${active ? "bg-selection font-medium text-accent-strong" : "text-text"}`}
     >
       {label}
     </button>

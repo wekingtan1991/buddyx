@@ -11,6 +11,7 @@ import type {
 import { toIpcError } from "../../ipc/errors";
 import {
   browserReducer,
+  type AddressFocusRequest,
   canGoBack,
   canGoForward,
   canGoUp,
@@ -50,7 +51,7 @@ export interface BrowserController {
   /** 后端生成的当前位置文本；前端不自行拼路径。 */
   addressText: string;
   /** 每次 Ctrl+L 递增，地址栏据此进入编辑态并聚焦。 */
-  addressFocusRequest: { nonce: number; text: string } | null;
+  addressFocusRequest: AddressFocusRequest | null;
   selected: number;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -65,7 +66,8 @@ export interface BrowserController {
   /** 面包屑/侧栏跳转：只传逻辑目标。 */
   navigateTo: (target: DirTarget) => void;
   openRoot: (rootId: string) => void;
-  resolveAddress: (input: string) => Promise<AddressResolution>;
+  /** 提交地址栏输入：解析、导航并刷新显示文本。 */
+  navigateFromAddress: (input: string) => Promise<AddressResolution>;
   focusAddress: () => void;
   goBack: () => void;
   goForward: () => void;
@@ -206,7 +208,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   }, []);
 
   /** 地址栏提交：只把用户输入的文本交给后端解析，成功后再导航。 */
-  const resolveAddress = useCallback(
+  const navigateFromAddress = useCallback(
     async (input: string): Promise<AddressResolution> => {
       try {
         const view = await client.resolveNavigationTarget(input);
@@ -384,7 +386,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     sortBy,
     navigateTo,
     openRoot,
-    resolveAddress,
+    navigateFromAddress,
     focusAddress,
     goBack,
     goForward,

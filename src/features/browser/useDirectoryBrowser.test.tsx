@@ -196,7 +196,7 @@ describe("浏览控制器", () => {
     let displayPath = "";
 
     await act(async () => {
-      const resolution = await result.current.resolveAddress("C:\\Users\\docs");
+      const resolution = await result.current.navigateFromAddress("C:\\Users\\docs");
       if (resolution.ok) {
         displayPath = resolution.view.displayPath;
       }
@@ -212,7 +212,7 @@ describe("浏览控制器", () => {
     let error: IpcError | undefined;
 
     await act(async () => {
-      const resolution = await result.current.resolveAddress("Users\\docs");
+      const resolution = await result.current.navigateFromAddress("Users\\docs");
       if (!resolution.ok) {
         error = resolution.error;
       }

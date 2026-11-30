@@ -24,7 +24,7 @@ describe("侧栏导航", () => {
     render(<Harness client={createBrowserStub()} />);
 
     expect(screen.getByText("快速访问")).toBeDefined();
-    expect(screen.getByText("驱动器")).toBeDefined();
+    expect(screen.getByText("此电脑")).toBeDefined();
     const home = await screen.findByRole("button", { name: "主目录" });
     expect(home.getAttribute("aria-current")).toBe("location");
     expect(screen.getByRole("button", { name: "本地磁盘 (C:)" }).getAttribute("aria-current")).toBe(
