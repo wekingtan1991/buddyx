@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { AddressBar } from "./components/AddressBar";
 import { FileList } from "./components/FileList";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
@@ -37,9 +39,10 @@ function App({ client = ipcClient }: AppProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface text-text">
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-surface-raised px-3 py-2">
-        <span className="text-sm font-semibold tracking-tight">{t("app.name")}</span>
+      <header className="flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised px-3 py-2">
+        <span className="shrink-0 text-sm font-semibold tracking-tight">{t("app.name")}</span>
         <Toolbar controller={browser} />
+        <AddressBar controller={browser} />
         <LanguageSwitcher />
       </header>
 
@@ -50,8 +53,13 @@ function App({ client = ipcClient }: AppProps) {
         />
       ) : null}
 
-      <FileList controller={browser} />
-      <StatusBar controller={browser} />
+      <div className="flex min-h-0 flex-1">
+        <Sidebar controller={browser} />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <FileList controller={browser} />
+          <StatusBar controller={browser} />
+        </div>
+      </div>
     </div>
   );
 }

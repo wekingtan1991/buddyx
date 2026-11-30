@@ -15,5 +15,30 @@
       "Users",
       "示例 用户"
     ]
-  }
+  },
+  "quickAccess": [
+    {
+      "id": "quick-home",
+      "labelKey": "browser.sidebar.home",
+      "target": {
+        "rootId": "drive-c",
+        "segments": [
+          "Users",
+          "示例 用户"
+        ]
+      }
+    },
+    {
+      "id": "quick-desktop",
+      "labelKey": "browser.sidebar.desktop",
+      "target": {
+        "rootId": "drive-c",
+        "segments": [
+          "Users",
+          "示例 用户",
+          "Desktop"
+        ]
+      }
+    }
+  ]
 }

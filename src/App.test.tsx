@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -18,8 +18,32 @@ describe("主窗口", () => {
 
     expect(await screen.findByText("共 3 项")).toBeDefined();
     expect(screen.getByText("已选中 0 项")).toBeDefined();
-    expect(screen.getByText("本地磁盘 (C:) › Users")).toBeDefined();
+    expect(
+      within(screen.getByRole("navigation", { name: "地址栏" })).getByRole("button", {
+        name: "本地磁盘 (C:)",
+      }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe(
+      "location",
+    );
     expect(screen.getByRole("listbox").getAttribute("aria-label")).toBe("目录内容");
+  });
+
+  it("Alt+↑ 回上级后地址栏面包屑同步", async () => {
+    render(<App client={createBrowserStub()} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("共 1 项");
+
+    fireEvent.keyDown(window, { key: "ArrowUp", altKey: true });
+
+    expect(await screen.findByText("共 3 项")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe(
+      "location",
+    );
+    expect(screen.queryByRole("button", { name: "docs" })).toBeNull();
   });
 
   it("可切换到英文，状态栏与位置标签同步翻译", async () => {
@@ -30,7 +54,11 @@ describe("主窗口", () => {
 
     expect(await screen.findByText("3 items")).toBeDefined();
     expect(screen.getByText("0 selected")).toBeDefined();
-    expect(screen.getByText("Local Disk (C:) › Users")).toBeDefined();
+    expect(
+      within(screen.getByRole("navigation", { name: "Address bar" })).getByRole("button", {
+        name: "Local Disk (C:)",
+      }),
+    ).toBeDefined();
   });
 
   it("目录加载失败时给出可重试的错误横幅，且不渲染原始错误", async () => {

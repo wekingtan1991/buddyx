@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import type { IpcError } from "../../ipc/contract";
 import { createBrowserStub } from "../../test/browserStub";
 import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
 
@@ -171,6 +172,54 @@ describe("浏览控制器", () => {
         direction: "desc",
       });
     });
+  });
+
+  it("Alt+↑ 回上级，Ctrl+L 请求地址栏聚焦", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowUp", { altKey: true }));
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual([]);
+    });
+
+    const previousNonce = result.current.addressFocusRequest?.nonce ?? 0;
+    act(() => {
+      result.current.onKeyDown(key("l", { ctrlKey: true }));
+    });
+    expect(result.current.addressFocusRequest?.nonce).toBe(previousNonce + 1);
+  });
+
+  it("地址栏解析成功后按后端目标导航并使用后端显示文本", async () => {
+    const { result } = await mountBrowser();
+    let displayPath = "";
+
+    await act(async () => {
+      const resolution = await result.current.navigateFromAddress("C:\\Users\\docs");
+      if (resolution.ok) {
+        displayPath = resolution.view.displayPath;
+      }
+    });
+
+    expect(displayPath).toBe("C:\\Users\\docs");
+    expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    expect(result.current.state.addressText).toBe("C:\\Users\\docs");
+  });
+
+  it("地址栏解析失败时返回结构化错误且不导航", async () => {
+    const { result } = await mountBrowser();
+    let error: IpcError | undefined;
+
+    await act(async () => {
+      const resolution = await result.current.navigateFromAddress("Users\\docs");
+      if (!resolution.ok) {
+        error = resolution.error;
+      }
+    });
+
+    expect(error?.messageKey).toBe("ipc.error.addressInvalid");
+    expect(result.current.target?.segments).toEqual(["Users"]);
   });
 
   it("文本控件内的方向键不被列表劫持", async () => {

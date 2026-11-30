@@ -4,6 +4,7 @@ import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
 import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
+import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
 
 import {
   DEFAULT_PAGE_SIZE,
@@ -12,6 +13,7 @@ import {
   type BrowserHome,
   type DirListingPage,
   type DirListingRequest,
+  type NavigationTargetView,
 } from "./contract";
 
 const sampleRequest: DirListingRequest = {
@@ -52,6 +54,23 @@ const sampleHome: BrowserHome = {
     { id: "drive-d", label: "D:" },
   ],
   initialTarget: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+  quickAccess: [
+    {
+      id: "quick-home",
+      labelKey: "browser.sidebar.home",
+      target: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+    },
+    {
+      id: "quick-desktop",
+      labelKey: "browser.sidebar.desktop",
+      target: { rootId: "drive-c", segments: ["Users", "示例 用户", "Desktop"] },
+    },
+  ],
+};
+
+const sampleView: NavigationTargetView = {
+  target: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+  displayPath: "C:\\Users\\示例 用户",
 };
 
 describe("IPC 契约镜像", () => {
@@ -65,6 +84,10 @@ describe("IPC 契约镜像", () => {
 
   it("启动信息形状与 Rust 快照一致", () => {
     expect(sampleHome).toEqual(homeFixture);
+  });
+
+  it("地址栏结果形状与 Rust 快照一致", () => {
+    expect(sampleView).toEqual(viewFixture);
   });
 
   it("分页上限常量与 Rust 快照一致", () => {

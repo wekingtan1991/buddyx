@@ -17,6 +17,13 @@ import {
 const HOME: BrowserHome = {
   roots: [{ id: "drive-c", label: "C:" }],
   initialTarget: { rootId: "drive-c", segments: ["Users"] },
+  quickAccess: [
+    {
+      id: "quick-home",
+      labelKey: "browser.sidebar.home",
+      target: { rootId: "drive-c", segments: ["Users"] },
+    },
+  ],
 };
 
 const PAGE: DirListingPage = {

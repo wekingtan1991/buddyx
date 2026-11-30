@@ -1,0 +1,75 @@
+import { useTranslation } from "react-i18next";
+
+import { sameTarget } from "../features/browser/browserState";
+import type { BrowserController } from "../features/browser/useDirectoryBrowser";
+
+/** 快速访问 + 盘符根列表；点击只传逻辑目标，高亮由当前目标比较得出。 */
+export function Sidebar({ controller }: { controller: BrowserController }) {
+  const { t } = useTranslation();
+  const { state, target } = controller;
+
+  return (
+    <nav
+      aria-label={t("browser.sidebar.label")}
+      className="w-52 shrink-0 overflow-auto border-r border-border bg-surface-raised px-2 py-2"
+    >
+      <h2 className="px-2 pb-1 pt-2 text-[11px] font-semibold text-text-muted">
+        {t("browser.sidebar.quickAccess")}
+      </h2>
+      {state.quickAccess.length === 0 ? (
+        <p className="px-2 py-1 text-xs text-text-muted">{t("browser.sidebar.empty")}</p>
+      ) : (
+        state.quickAccess.map((entry) => (
+          <SidebarItem
+            key={entry.id}
+            label={t(entry.labelKey)}
+            active={sameTarget(target, entry.target)}
+            onClick={() => controller.navigateTo(entry.target)}
+          />
+        ))
+      )}
+
+      <h2 className="px-2 pb-1 pt-4 text-[11px] font-semibold text-text-muted">
+        {t("browser.sidebar.thisComputer")}
+      </h2>
+      {state.roots.length === 0 ? (
+        <p className="px-2 py-1 text-xs text-text-muted">{t("browser.roots.empty")}</p>
+      ) : (
+        state.roots.map((root) => (
+          <SidebarItem
+            key={root.id}
+            label={t("browser.root.drive", { label: root.label })}
+            active={target?.rootId === root.id}
+            indented
+            onClick={() => controller.openRoot(root.id)}
+          />
+        ))
+      )}
+    </nav>
+  );
+}
+
+function SidebarItem({
+  label,
+  active,
+  indented,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  indented?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-current={active ? "location" : undefined}
+      onClick={onClick}
+      className={`block w-full truncate rounded py-1.5 text-left text-[13px] hover:bg-surface-hover ${
+        indented ? "pl-6 pr-2" : "px-2"
+      } ${active ? "bg-selection font-medium text-accent-strong" : "text-text"}`}
+    >
+      {label}
+    </button>
+  );
+}

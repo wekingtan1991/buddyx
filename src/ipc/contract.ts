@@ -55,10 +55,28 @@ export interface RootDescriptor {
   label: string;
 }
 
-/** 启动信息：可用根 + 默认打开的目录；`initialTarget` 为 null 表示没有可浏览的根。 */
+/** 侧栏快速访问项：`labelKey` 由前端查 i18n 文案，目标仍是逻辑标识。 */
+export interface QuickAccessEntry {
+  id: string;
+  labelKey: string;
+  target: DirTarget;
+}
+
+/**
+ * 地址栏命令的返回值。
+ *
+ * `displayPath` 由 Rust 生成：前端不拼路径、不假设分隔符（coding-standards §7）。
+ */
+export interface NavigationTargetView {
+  target: DirTarget;
+  displayPath: string;
+}
+
+/** 启动信息：可用根 + 默认打开的目录 + 快速访问项。 */
 export interface BrowserHome {
   roots: RootDescriptor[];
   initialTarget: DirTarget | null;
+  quickAccess: QuickAccessEntry[];
 }
 
 /** 条目摘要：只有不透明 id 与展示字段，没有路径。 */

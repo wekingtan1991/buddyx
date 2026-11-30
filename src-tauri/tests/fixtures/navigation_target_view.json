@@ -1,0 +1,10 @@
+{
+  "target": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户"
+    ]
+  },
+  "displayPath": "C:\\Users\\示例 用户"
+}

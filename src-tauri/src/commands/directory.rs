@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::contract::{BrowserHome, DirListingPage, DirListingRequest, IpcError};
+use crate::contract::{
+    BrowserHome, DirListingPage, DirListingRequest, DirTarget, IpcError, NavigationTargetView,
+};
 use crate::fs::roots;
 use crate::state::AppState;
 
@@ -12,6 +14,24 @@ use crate::state::AppState;
 #[tauri::command]
 pub fn get_browser_home() -> BrowserHome {
     roots::browser_home()
+}
+
+/// 解析地址栏里用户原样输入的文本为逻辑目标。
+///
+/// 输入是用户敲进地址栏的字符串，不是前端拼好的路径：解析、盘符校验与
+/// 目录存在性检查全部留在后端（coding-standards §7）。`is_dir` 是磁盘 IO，
+/// 放在阻塞线程池，避免网络盘卡住异步运行时。
+#[tauri::command]
+pub async fn resolve_navigation_target(input: String) -> Result<NavigationTargetView, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || roots::resolve_input(&input))
+        .await
+        .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
+}
+
+/// 把逻辑目标格式化为地址栏显示文本，不访问磁盘。
+#[tauri::command]
+pub fn describe_navigation_target(target: DirTarget) -> Result<NavigationTargetView, IpcError> {
+    roots::navigation_target_view(&target)
 }
 
 /// 按页枚举目录条目。

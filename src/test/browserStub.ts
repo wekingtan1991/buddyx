@@ -1,4 +1,11 @@
-import type { BrowserHome, DirListingPage, DirListingRequest } from "../ipc/contract";
+import type {
+  BrowserHome,
+  DirListingPage,
+  DirListingRequest,
+  DirTarget,
+  IpcError,
+  NavigationTargetView,
+} from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
 
 /** 测试用键：把「根 + 片段」拼成查表键，仅存在于测试替身里。 */
@@ -29,6 +36,46 @@ export class StubIpcClient implements IpcClient {
     const page = this.pages.get(targetKey(request.target.rootId, request.target.segments));
     return page ? Promise.resolve(page) : Promise.reject(new Error("测试夹具缺少该目录的页面"));
   }
+
+  /**
+   * 测试替身里的地址解析：只识别夹具中的盘符路径。
+   * 真实的路径语义（UNC / 相对路径 / 中文片段 / 目录存在性）由
+   * `src-tauri/src/fs/roots.rs` 的 Rust 测试覆盖，这里模拟的是传输层往返。
+   */
+  resolveNavigationTarget(input: string): Promise<NavigationTargetView> {
+    const match = /^([A-Za-z]):[\\/](.*)$/.exec(input.trim());
+    if (!match) {
+      return Promise.reject(addressError("ipc.error.addressInvalid"));
+    }
+    const segments = match[2].split(/[\\/]/).filter(Boolean);
+    const target: DirTarget = {
+      rootId: `drive-${match[1].toLowerCase()}`,
+      segments,
+    };
+    if (!this.pages.has(targetKey(target.rootId, segments))) {
+      return Promise.reject(addressError("ipc.error.addressNotDirectory"));
+    }
+    return Promise.resolve({
+      target,
+      displayPath: `${match[1].toUpperCase()}:\\${segments.join("\\")}`,
+    });
+  }
+
+  describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView> {
+    const letter = target.rootId.replace(/^drive-/, "").toUpperCase();
+    return Promise.resolve({
+      target,
+      displayPath: `${letter}:\\${target.segments.join("\\")}`,
+    });
+  }
+}
+
+function addressError(messageKey: string): Error & IpcError {
+  return Object.assign(new Error(messageKey), {
+    code: "CONTRACT_VIOLATION" as const,
+    messageKey,
+    params: {},
+  });
 }
 
 const USERS_PAGE: DirListingPage = {
@@ -83,6 +130,18 @@ export function createBrowserStub(): StubIpcClient {
     {
       roots: [{ id: "drive-c", label: "C:" }],
       initialTarget: { rootId: "drive-c", segments: ["Users"] },
+      quickAccess: [
+        {
+          id: "quick-home",
+          labelKey: "browser.sidebar.home",
+          target: { rootId: "drive-c", segments: ["Users"] },
+        },
+        {
+          id: "quick-docs",
+          labelKey: "browser.sidebar.downloads",
+          target: { rootId: "drive-c", segments: ["Users", "docs"] },
+        },
+      ],
     },
     new Map([
       [targetKey("drive-c", ["Users"]), USERS_PAGE],
