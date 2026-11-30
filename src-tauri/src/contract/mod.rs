@@ -680,6 +680,28 @@ mod tests {
     }
 
     #[test]
+    fn delete_request_rejects_duplicate_entry_ids() {
+        // 撤销/进度的成功集合推导依赖 id 唯一，重复 id 在契约层直接拒绝。
+        let duplicate = DeleteRequest {
+            target: sample_target(),
+            entries: vec![
+                OperationEntry {
+                    id: "e-1".to_owned(),
+                    name: "a.txt".to_owned(),
+                },
+                OperationEntry {
+                    id: "e-1".to_owned(),
+                    name: "b.txt".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(
+            duplicate.validate().map_err(|err| err.code),
+            Err(IpcErrorCode::ContractViolation)
+        );
+    }
+
+    #[test]
     fn rename_request_requires_a_single_valid_name_segment() {
         let valid = RenameRequest {
             target: sample_target(),
