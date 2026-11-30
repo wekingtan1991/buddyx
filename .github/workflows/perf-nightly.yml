@@ -52,18 +52,19 @@ jobs:
 
       - run: pnpm tauri build --no-bundle
 
-      - name: 基准对比（回归 >30% 判失败）
+      - name: 基准对比（内存回退 >30% / 冷启动 >100% 判失败）
         shell: pwsh
         run: |
-          $perfArgs = @(
-            "-Mode", "nightly",
-            "-IdleSeconds", "10",
-            "-MaxRegressionPercent", "30",
-            "-MaxColdStartRegressionPercent", "100",
-            "-ResultJsonPath", "perf-nightly.json"
-          )
-          if ("${{ inputs.update_baseline }}" -eq "true") { $perfArgs += "-WriteBaseline" }
-          ./tools/perf/perf-check.ps1 @perfArgs
+          # 具名参数必须用 hashtable splatting；数组 splat 是位置参数，"-Mode" 会被当成 $Mode 的值
+          $perfParams = @{
+            Mode                        = "nightly"
+            IdleSeconds                 = 10
+            MaxRegressionPercent        = 30
+            MaxColdStartRegressionPercent = 100
+            ResultJsonPath              = "perf-nightly.json"
+          }
+          if ("${{ inputs.update_baseline }}" -eq "true") { $perfParams.WriteBaseline = $true }
+          ./tools/perf/perf-check.ps1 @perfParams
 
       - name: 结果写入 job summary
         if: always()
