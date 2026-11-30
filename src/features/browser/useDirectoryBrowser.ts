@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { ipcClient, type IpcClient } from "../../ipc/client";
 import type {
@@ -10,18 +10,25 @@ import type {
 } from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
 import {
-  browserReducer,
   type AddressFocusRequest,
+  type BrowserAction,
+  type BrowserState,
   canGoBack,
   canGoForward,
   canGoUp,
   currentTarget,
   entryAt,
-  initialBrowserState,
   PAGE_SIZE,
   selectedCount,
-  type BrowserState,
 } from "./browserState";
+import {
+  activeTab,
+  closingTabNeighbour,
+  createTabsState,
+  nextTabId,
+  tabTitle,
+  tabsReducer,
+} from "./tabState";
 
 /** PageUp/PageDown 的默认跳行数（M0 不按视口高度算）。 */
 const PAGE_JUMP = 10;
@@ -41,6 +48,13 @@ export interface KeyboardCommandEvent {
   preventDefault(): void;
 }
 
+/** 标签条展示用的最小投影，不把内部 reducer 结构漏给组件。 */
+export interface TabSummary {
+  id: string;
+  label: string;
+  active: boolean;
+}
+
 /** 地址栏提交结果：成功时带后端生成的显示文本，失败时带结构化错误。 */
 export type AddressResolution =
   { ok: true; view: NavigationTargetView } | { ok: false; error: IpcError };
@@ -58,6 +72,14 @@ export interface BrowserController {
   canGoUp: boolean;
   /** 重试计数：变化时让可见窗口重新触发分页请求。 */
   retryNonce: number;
+  tabs: TabSummary[];
+  activeTabId: string;
+  /** 活动标签上次记下的滚动位置，列表在切标签时还原。 */
+  scrollTop: number;
+  newTab: () => void;
+  closeTab: (id?: string) => void;
+  activateTab: (id: string) => void;
+  trackScroll: (offset: number) => void;
   ensurePages: (first: number, last: number) => void;
   onKeyDown: (event: KeyboardCommandEvent) => void;
   selectIndex: (index: number, extend: boolean) => void;
@@ -78,26 +100,41 @@ export interface BrowserController {
 }
 
 /**
- * 主窗口浏览控制器：导航历史、分页窗口、选区与键盘全部收敛在这里。
+ * 主窗口浏览控制器：每个标签各持一份浏览状态，导航历史、分页窗口、
+ * 选区与滚动位置随标签切换整体换入换出。
  *
- * 分页只按可见范围请求；每代导航各自持有一份在途/已加载/失败的页集合，
- * 过期响应由 reducer 的 generation 校验丢弃。
+ * 分页只按活动标签的可见范围请求；在途请求带标签身份校验，
+ * 切标签后旧请求的结果不会污染新标签。
  */
 export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserController {
-  const [state, dispatch] = useReducer(browserReducer, initialBrowserState);
+  const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, createTabsState);
   const [bootNonce, setBootNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const activeId = tabsState.activeId;
+  const active = activeTab(tabsState);
+  const state = active.browser;
   const target = currentTarget(state);
   const generation = state.generation;
   const sort = state.sort;
 
+  const activeIdRef = useRef(activeId);
+  const scrollTopRef = useRef(active.scrollTop);
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
+
+  const dispatch = useCallback((action: BrowserAction) => {
+    dispatchTabs({ type: "browser", action });
+  }, []);
+
   const bucket = useMemo(
     () => ({
       generation,
+      tabId: activeId,
       inFlight: new Set<number>(),
       failed: new Set<number>(),
     }),
-    [generation],
+    [activeId, generation],
   );
 
   useEffect(() => {
@@ -119,7 +156,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     return () => {
       cancelled = true;
     };
-  }, [client, bootNonce]);
+  }, [client, bootNonce, dispatch]);
 
   // 地址栏显示文本由后端从逻辑目标格式化；过期目标的结果由 reducer 丢弃。
   useEffect(() => {
@@ -143,12 +180,14 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     return () => {
       cancelled = true;
     };
-  }, [client, target]);
+  }, [client, dispatch, target]);
 
   const requestPage = useCallback(
     (pageIndex: number) => {
-      // 过期闭包（上一代导航的 effect）不许往新目录的页集合里写状态。
-      if (!target || bucket.generation !== generation) {
+      const tabId = activeId;
+      const pageGeneration = generation;
+      // 过期闭包（上一标签/上一代导航的 effect）不许往当前标签写状态。
+      if (!target || bucket.generation !== pageGeneration || bucket.tabId !== tabId) {
         return;
       }
       if (bucket.inFlight.has(pageIndex) || bucket.failed.has(pageIndex)) {
@@ -166,17 +205,21 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       void client
         .listDirectoryPage(request)
         .then((page) => {
-          dispatch({ type: "pageLoaded", generation, offset, page });
+          if (activeIdRef.current === tabId) {
+            dispatch({ type: "pageLoaded", generation: pageGeneration, offset, page });
+          }
         })
         .catch((error: unknown) => {
           bucket.failed.add(pageIndex);
-          dispatch({ type: "pageFailed", generation, error: toIpcError(error) });
+          if (activeIdRef.current === tabId) {
+            dispatch({ type: "pageFailed", generation: pageGeneration, error: toIpcError(error) });
+          }
         })
         .finally(() => {
           bucket.inFlight.delete(pageIndex);
         });
     },
-    [bucket, client, generation, sort, target],
+    [activeId, bucket, client, dispatch, generation, sort, target],
   );
 
   /** 保证 `[first, last]` 行覆盖的页都在缓存里；重复调用无副作用。 */
@@ -203,9 +246,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     }
   }, [requestPage, state.boot, state.phase, target]);
 
-  const navigateTo = useCallback((next: DirTarget) => {
-    dispatch({ type: "navigate", target: next });
-  }, []);
+  const navigateTo = useCallback(
+    (next: DirTarget) => {
+      dispatch({ type: "navigate", target: next });
+    },
+    [dispatch],
+  );
 
   /** 地址栏提交：只把用户输入的文本交给后端解析，成功后再导航。 */
   const navigateFromAddress = useCallback(
@@ -219,12 +265,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         return { ok: false, error: toIpcError(error) };
       }
     },
-    [client],
+    [client, dispatch],
   );
 
   const focusAddress = useCallback(() => {
     dispatch({ type: "focusAddress" });
-  }, []);
+  }, [dispatch]);
 
   const openIndex = useCallback(
     (index: number) => {
@@ -249,9 +295,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [navigateTo],
   );
 
-  const goBack = useCallback(() => dispatch({ type: "goBack" }), []);
-  const goForward = useCallback(() => dispatch({ type: "goForward" }), []);
-  const goUp = useCallback(() => dispatch({ type: "goUp" }), []);
+  const goBack = useCallback(() => dispatch({ type: "goBack" }), [dispatch]);
+  const goForward = useCallback(() => dispatch({ type: "goForward" }), [dispatch]);
+  const goUp = useCallback(() => dispatch({ type: "goUp" }), [dispatch]);
 
   const retry = useCallback(() => {
     bucket.failed.clear();
@@ -261,22 +307,114 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     }
     // 让可见窗口重新走一遍 ensurePages：失败的可能不是第 0 页。
     setRetryNonce((value) => value + 1);
-  }, [bucket, requestPage, state.pages]);
+  }, [bucket, dispatch, requestPage, state.pages]);
 
   const reload = useCallback(() => {
     setBootNonce((value) => value + 1);
   }, []);
 
-  const selectIndex = useCallback((index: number, extend: boolean) => {
-    dispatch({ type: "setCursor", index, extend });
+  const selectIndex = useCallback(
+    (index: number, extend: boolean) => {
+      dispatch({ type: "setCursor", index, extend });
+    },
+    [dispatch],
+  );
+
+  const sortBy = useCallback(
+    (key: SortKey) => {
+      dispatch({ type: "setSort", key });
+    },
+    [dispatch],
+  );
+
+  const trackScroll = useCallback((offset: number) => {
+    // 滚动每帧都触发，存 ref 不进 reducer，避免 10 万项滚动时整窗重渲染。
+    scrollTopRef.current = offset;
   }, []);
 
-  const sortBy = useCallback((key: SortKey) => {
-    dispatch({ type: "setSort", key });
-  }, []);
+  const newTab = useCallback(() => {
+    activeIdRef.current = nextTabId(tabsState);
+    dispatchTabs({ type: "tabOpened", scrollTop: scrollTopRef.current });
+    scrollTopRef.current = 0;
+  }, [tabsState]);
+
+  const activateTab = useCallback(
+    (id: string) => {
+      if (id === activeId) {
+        return;
+      }
+      const next = tabsState.tabs.find((tab) => tab.id === id);
+      if (!next) {
+        return;
+      }
+      activeIdRef.current = id;
+      dispatchTabs({ type: "tabActivated", id, scrollTop: scrollTopRef.current });
+      scrollTopRef.current = next.scrollTop;
+    },
+    [activeId, tabsState.tabs],
+  );
+
+  const closeTab = useCallback(
+    (id = activeId) => {
+      if (!tabsState.tabs.some((tab) => tab.id === id)) {
+        return;
+      }
+      const neighbour = closingTabNeighbour(tabsState, id);
+      dispatchTabs({ type: "tabClosed", id, scrollTop: scrollTopRef.current });
+      if (id === activeId) {
+        activeIdRef.current = neighbour?.id ?? nextTabId(tabsState);
+        scrollTopRef.current = neighbour?.scrollTop ?? 0;
+      }
+    },
+    [activeId, tabsState],
+  );
+
+  const cycleTab = useCallback(
+    (delta: number) => {
+      const index = tabsState.tabs.findIndex((tab) => tab.id === activeId);
+      if (index < 0) {
+        return;
+      }
+      const length = tabsState.tabs.length;
+      const next = tabsState.tabs[(index + delta + length) % length];
+      if (next) {
+        activateTab(next.id);
+      }
+    },
+    [activateTab, activeId, tabsState.tabs],
+  );
+
+  const tabs = useMemo<TabSummary[]>(
+    () =>
+      tabsState.tabs.map((tab) => ({
+        id: tab.id,
+        label: tabTitle(tabsState, tab.id),
+        active: tab.id === activeId,
+      })),
+    [activeId, tabsState],
+  );
 
   const onKeyDown = useCallback(
     (event: KeyboardCommandEvent) => {
+      if (event.ctrlKey && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (key === "t") {
+          event.preventDefault();
+          newTab();
+          return;
+        }
+        if (key === "w") {
+          event.preventDefault();
+          closeTab();
+          return;
+        }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          cycleTab(event.shiftKey ? -1 : 1);
+          return;
+        }
+      }
+
       // Alt+←/→ 必须最先拦：WebView2 自己会把它们当成网页前进后退。
       if (event.altKey && event.key === "ArrowLeft") {
         event.preventDefault();
@@ -366,7 +504,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           break;
       }
     },
-    [openIndex, state.cursor, state.total],
+    [closeTab, cycleTab, dispatch, newTab, openIndex, state.cursor, state.total],
   );
 
   return {
@@ -379,6 +517,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     canGoForward: canGoForward(state),
     canGoUp: canGoUp(state),
     retryNonce,
+    tabs,
+    activeTabId: activeId,
+    scrollTop: active.scrollTop,
+    newTab,
+    closeTab,
+    activateTab,
+    trackScroll,
     ensurePages,
     onKeyDown,
     selectIndex,

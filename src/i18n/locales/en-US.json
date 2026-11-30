@@ -8,6 +8,13 @@
     "enUS": "English"
   },
   "browser": {
+    "tabs": {
+      "group": "Tabs",
+      "new": "New tab (Ctrl+T)",
+      "close": "Close {{label}} (Ctrl+W)",
+      "switch": "Switch to {{label}}",
+      "empty": "New tab"
+    },
     "list": {
       "label": "Folder contents"
     },
