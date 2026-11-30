@@ -44,6 +44,14 @@ pub fn verbose_exists(path: &Path) -> bool {
     verbose_path(path).exists()
 }
 
+/// 大小写不敏感的路径字面比较（不访问文件系统）。
+///
+/// Windows 文件系统大小写不敏感：`A.txt` → `a.txt` 这类仅大小写改名会让
+/// 「目标是否存在」检查命中文件自身，调用方必须先用本函数排除同一路径。
+pub fn same_path_ignoring_case(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
 /// 读取符号链接级别的元数据（不跟随链接），自动处理长路径。
 pub fn verbose_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(verbose_path(path))

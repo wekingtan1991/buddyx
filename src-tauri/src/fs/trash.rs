@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::contract::FailureKind;
 
 use super::failures::{EntryFailure, holder_of};
-use super::paths::{verbose_exists, verbose_path};
+use super::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
 
 /// 回收站目录名：每个卷的根下同名目录（Windows Vista 起的固定布局）。
 const RECYCLE_BIN_DIR: &str = "$Recycle.Bin";
@@ -136,14 +136,44 @@ fn win32_code(code: i32) -> Option<u32> {
 /// 删除时间比记录值早多少秒仍视为同一次删除（时钟粒度与 FAT 时间戳容差）。
 const DELETE_TIME_TOLERANCE_SECONDS: i64 = 5;
 
+/// 判断两条路径是否指向同一位置。
+///
+/// 先按字面比较（大小写不敏感）；不相等时再比「父目录 canonicalize 后的形态 +
+/// 文件名」。差异通常只出现在目录部分：Shell 写进 `$I` 的是长名，而托管 CI
+/// runner 的 TEMP 会给调用方 8.3 短名（`RUNNER~1`），subst/软链同理。文件本体
+/// 已不在盘上无法 canonicalize，但两边文件名同源（同一次删除调用），字面比较
+/// 足够。canonicalize 有系统调用成本，放在文件名匹配之后再做。
+fn same_location(a: &Path, b: &Path) -> bool {
+    if same_path_ignoring_case(a, b) {
+        return true;
+    }
+    let (Some(a_name), Some(b_name)) = (a.file_name(), b.file_name()) else {
+        return false;
+    };
+    if a_name.to_string_lossy().to_lowercase() != b_name.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    let (Some(a_parent), Some(b_parent)) = (a.parent(), b.parent()) else {
+        return false;
+    };
+    let (Ok(a_form), Ok(b_form)) = (
+        std::fs::canonicalize(a_parent),
+        std::fs::canonicalize(b_parent),
+    ) else {
+        return false;
+    };
+    same_path_ignoring_case(&a_form, &b_form)
+}
+
 /// 按原路径与删除时间在回收站里找回条目。
 ///
 /// `deleted_at` 是发起删除前记录的时间；早于它（含容差）的条目视为
 /// 更早的同名删除，不参与匹配。同名多次删除时取最新的一条。
+/// 路径匹配用 [`same_location`]：字面形态不同但指向同一目录的路径（8.3 短名、
+/// verbatim 前缀）也算命中。
 pub fn locate(original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation> {
     let bin_root = recycle_bin_root(original)?;
     let cutoff = unix_seconds(deleted_at).saturating_sub(DELETE_TIME_TOLERANCE_SECONDS);
-    let wanted = original.to_string_lossy().to_lowercase();
 
     let mut best: Option<TrashedLocation> = None;
     for entry in std::fs::read_dir(verbose_path(&bin_root)).ok()?.flatten() {
@@ -166,7 +196,7 @@ pub fn locate(original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation
             let Some((original_path, deleted)) = read_info(&info_path) else {
                 continue;
             };
-            if deleted < cutoff || original_path.to_string_lossy().to_lowercase() != wanted {
+            if deleted < cutoff || !same_location(&original_path, original) {
                 continue;
             }
             let candidate = TrashedLocation {
@@ -192,11 +222,45 @@ pub fn locate(original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation
 /// 空壳记录，不应把已经成功的还原报成失败。
 pub fn restore(location: &TrashedLocation, desired: &Path) -> std::io::Result<()> {
     std::fs::rename(verbose_path(&location.data_path), verbose_path(desired))?;
+    clear_recycle_bin_attributes(desired);
     if let Err(error) = std::fs::remove_file(verbose_path(&location.info_path)) {
         eprintln!("[buddyx][trash] remove metadata failed: {error:?}");
     }
     Ok(())
 }
+
+/// 清掉 Explorer 给回收站 `$R` 数据文件附加的 HIDDEN|SYSTEM 属性。
+///
+/// `rename` 还原时属性原样带出；不清掉的话文件已经回去了，却在资源管理器
+/// 默认视图里不可见——用户会误以为还原失败丢了数据。只清这两个位，保留
+/// 只读等其他属性；清理失败只留诊断，不把已经成功的还原报成失败。
+#[cfg(windows)]
+fn clear_recycle_bin_attributes(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, GetFileAttributesW, SetFileAttributesW,
+    };
+
+    let wide: Vec<u16> = verbose_path(path)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: 宽字符串以 NUL 结尾且在本调用期间存活；两个 API 都只读路径。
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attributes == u32::MAX {
+        // INVALID_FILE_ATTRIBUTES：文件刚被还原却读不到属性，别让清理掩盖成功。
+        return;
+    }
+    let cleaned = attributes & !(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+    if cleaned != attributes {
+        // SAFETY: 同上。
+        unsafe { SetFileAttributesW(wide.as_ptr(), cleaned) };
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_recycle_bin_attributes(_path: &Path) {}
 
 /// 回收站根目录：与原路径同卷，即「卷根 + 回收站目录名」。
 fn recycle_bin_root(original: &Path) -> Option<PathBuf> {
@@ -313,5 +377,31 @@ mod tests {
             Some(PathBuf::from("C:\\$Recycle.Bin"))
         );
         assert_eq!(recycle_bin_root(Path::new("/home/a.txt")), None);
+    }
+
+    #[test]
+    fn same_location_matches_different_literal_forms_of_the_same_directory() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let file = dir.path().join("形态匹配.txt");
+        std::fs::write(&file, b"x").expect("写入夹具");
+
+        // verbatim（`\\?\`）与普通形态字面不同但指向同一目录，必须算命中——
+        // 这是托管 runner 上「调用方持短名、$I 记长名」失败模式的机制等价物。
+        let verbatim = PathBuf::from(format!(r"\\?\{}", file.display()));
+        assert!(
+            same_location(&file, &verbatim),
+            "verbatim 形态必须算同一位置"
+        );
+        assert!(same_location(&verbatim, &file));
+
+        // 文件名不同 → 不是同一位置，即使目录相同。
+        assert!(!same_location(&file, &dir.path().join("另一个.txt")));
+
+        // 父目录不存在（无法 canonicalize）→ 退化为字面比较，不误报。
+        assert!(!same_location(
+            &file,
+            Path::new(r"C:\不存在的目录\形态匹配.txt")
+        ));
+        assert!(!same_location(&file, Path::new("形态完全不同的路径")));
     }
 }

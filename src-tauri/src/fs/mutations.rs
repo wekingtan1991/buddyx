@@ -16,7 +16,7 @@ use crate::contract::{
 };
 use crate::fs::failures::{EntryFailure, classify};
 use crate::fs::handles::HandleRegistry;
-use crate::fs::paths::{verbose_exists, verbose_path};
+use crate::fs::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
 use crate::fs::roots;
 use crate::fs::{names, trash};
 
@@ -161,7 +161,9 @@ pub fn rename(
             renamed: None,
         });
     }
-    if verbose_exists(&destination) {
+    // Windows 文件系统大小写不敏感：`A.txt` → `a.txt` 时 destination 命中的是
+    // 文件自身，不算冲突，直接放行给 rename（资源管理器同款行为）。
+    if verbose_exists(&destination) && !same_path_ignoring_case(&entry.path, &destination) {
         return Ok(RenameReport {
             outcome: failed(
                 MutationKind::Rename,

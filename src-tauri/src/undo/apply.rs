@@ -13,7 +13,8 @@ use super::stack::{MoveBackItem, RemoveCreatedItem, RenameBackItem, UndoAction, 
 use crate::fs::failures::{EntryFailure, classify};
 use crate::fs::mutations::directory_is_empty;
 use crate::fs::names;
-use crate::fs::paths::{verbose_exists, verbose_path};
+use crate::fs::operations;
+use crate::fs::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
 use crate::fs::trash;
 
 /// 一步撤销的执行结果（栈状态由调用方补充）。
@@ -72,6 +73,10 @@ pub fn apply(step: UndoStep) -> UndoReport {
 
 fn restore_deleted(items: Vec<super::stack::DeletedItem>) -> UndoReport {
     let mut report = UndoReport::new();
+    // 同一批可能同时含「子文件与其父目录」：先还原父目录，子项的落点才存在。
+    // 按路径深度升序，稳定排序保持同深度内的原始顺序。
+    let mut items = items;
+    items.sort_by_key(|item| item.path.components().count());
     for (index, item) in items.into_iter().enumerate() {
         let Some(parent) = item.path.parent() else {
             report.record_failure(index, &item.name, EntryFailure::source_missing());
@@ -123,18 +128,21 @@ fn move_back(items: Vec<MoveBackItem>) -> UndoReport {
             continue;
         }
 
-        let desired = if verbose_exists(&item.to) {
+        // Windows 文件系统大小写不敏感：目标命中 undo 条目自身（仅大小写差异）
+        // 不算冲突；跨盘还原走与正向移动一致的「复制 + 删除」回退。
+        let desired = if verbose_exists(&item.to) && !same_path_ignoring_case(&item.from, &item.to)
+        {
             names::conflict_path(parent, &item.name)
         } else {
             item.to.clone()
         };
 
-        match std::fs::rename(verbose_path(&item.from), verbose_path(&desired)) {
+        match operations::move_entry_unattended(&item.from, &desired) {
             Ok(()) => {
                 report.completed += 1;
                 report.record_rename(&item.name, &desired);
             }
-            Err(error) => report.record_failure(index, &item.name, classify(&error, &item.from)),
+            Err(failure) => report.record_failure(index, &item.name, failure),
         }
     }
     report
@@ -154,7 +162,8 @@ fn rename_back(item: RenameBackItem) -> UndoReport {
     }
 
     let wanted = item.parent.join(&item.to);
-    let desired = if verbose_exists(&wanted) {
+    // 仅大小写改名（`DRAFT.TXT` → `draft.txt`）时 wanted 命中的是文件自身，不算冲突。
+    let desired = if verbose_exists(&wanted) && !same_path_ignoring_case(&current, &wanted) {
         names::conflict_path(&item.parent, &item.to)
     } else {
         wanted

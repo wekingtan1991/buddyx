@@ -281,6 +281,13 @@ fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<
     }
 }
 
+/// 无取消通道的条目移动，供撤销路径（`undo::apply`）复用：同盘 rename（原子），
+/// 跨盘回退为复制 + 删除，与正向移动语义一致——否则跨盘移动的撤销一步就会
+/// 整条失败且不可重试（v1 无 redo）。
+pub fn move_entry_unattended(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
+    move_entry(source, destination, &AtomicBool::new(false))
+}
+
 fn remove_entry(path: &Path) -> Result<(), EntryFailure> {
     let meta = verbose_metadata(path).map_err(|error| classify(&error, path))?;
     let result = if meta.is_dir() {

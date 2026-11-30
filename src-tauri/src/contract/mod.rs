@@ -435,10 +435,14 @@ impl CreateFolderRequest {
     }
 }
 
-/// 校验一组操作条目：id 非空、名称是单个合法片段。
+/// 校验一组操作条目：id 非空且不重复、名称是单个合法片段。
+///
+/// 重复 id 会让撤销/进度按「前 N 个非失败条目」推断成功集合时漏项或错位
+/// （commands/operations 的 completed 集合推导依赖 id 唯一），契约层直接拒绝。
 fn validate_entries(entries: &[OperationEntry]) -> Result<(), IpcError> {
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
-        if entry.id.is_empty() {
+        if entry.id.is_empty() || !seen.insert(entry.id.as_str()) {
             return Err(IpcError::contract_violation("ipc.error.entryIdInvalid")
                 .with_param("index", index.to_string()));
         }
