@@ -1,0 +1,29 @@
+# Node / 前端
+node_modules/
+dist/
+dist-ssr/
+*.local
+logs/
+*.log
+npm-debug.log*
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# 技能流水线的临时区
+.scratch/
+
+# 编辑器
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# 操作系统
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# 环境变量
+.env
+.env.*
