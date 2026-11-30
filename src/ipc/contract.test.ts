@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
+import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 
@@ -8,6 +9,7 @@ import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   MAX_SEGMENT_DEPTH,
+  type BrowserHome,
   type DirListingPage,
   type DirListingRequest,
 } from "./contract";
@@ -44,6 +46,14 @@ const samplePage: DirListingPage = {
   nextOffset: 2,
 };
 
+const sampleHome: BrowserHome = {
+  roots: [
+    { id: "drive-c", label: "C:" },
+    { id: "drive-d", label: "D:" },
+  ],
+  initialTarget: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+};
+
 describe("IPC 契约镜像", () => {
   it("请求形状与 Rust 快照一致", () => {
     expect(sampleRequest).toEqual(requestFixture);
@@ -51,6 +61,10 @@ describe("IPC 契约镜像", () => {
 
   it("结果页形状与 Rust 快照一致", () => {
     expect(samplePage).toEqual(pageFixture);
+  });
+
+  it("启动信息形状与 Rust 快照一致", () => {
+    expect(sampleHome).toEqual(homeFixture);
   });
 
   it("分页上限常量与 Rust 快照一致", () => {

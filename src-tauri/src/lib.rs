@@ -2,11 +2,15 @@
 
 pub mod commands;
 pub mod contract;
+pub mod fs;
+pub mod state;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(state::AppState::new())
         .invoke_handler(tauri::generate_handler![
+            commands::directory::get_browser_home,
             commands::directory::list_directory_page
         ])
         .run(tauri::generate_context!())

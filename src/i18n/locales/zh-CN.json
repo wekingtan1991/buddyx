@@ -1,18 +1,59 @@
 {
   "app": {
-    "name": "BuddyX",
-    "tagline": "为十万级目录打造的 Windows 文件管理器"
+    "name": "BuddyX"
   },
   "language": {
     "label": "界面语言",
     "zhCN": "简体中文",
     "enUS": "English"
   },
-  "scaffold": {
-    "title": "脚手架已就绪",
-    "contract": "IPC 契约骨架已锁定：请求只带根标识与相对片段，路径由后端拼装。",
-    "i18n": "界面文案全部走 i18n key，简体中文默认，可切换英文。",
-    "nextTicket": "下一步：票 #{{issue}} 接上真实目录枚举。"
+  "browser": {
+    "list": {
+      "label": "目录内容"
+    },
+    "nav": {
+      "group": "浏览导航",
+      "back": "后退（Alt+←）",
+      "forward": "前进（Alt+→）",
+      "up": "上一级（Backspace）"
+    },
+    "roots": {
+      "label": "驱动器",
+      "empty": "无可用驱动器"
+    },
+    "root": {
+      "drive": "本地磁盘 ({{label}})"
+    },
+    "columns": {
+      "name": "名称",
+      "modified": "修改日期",
+      "kind": "类型",
+      "size": "大小"
+    },
+    "sort": {
+      "by": "按{{column}}排序"
+    },
+    "status": {
+      "total": "共 {{total}} 项",
+      "selected": "已选中 {{selected}} 项",
+      "mode": "虚拟列表 · 后端分页"
+    },
+    "state": {
+      "loading": "正在读取目录…",
+      "empty": "此文件夹为空",
+      "bootFailed": "无法读取驱动器列表",
+      "loadFailed": "无法读取此文件夹",
+      "noRoots": "当前没有可浏览的驱动器"
+    },
+    "error": {
+      "retry": "重试"
+    },
+    "kind": {
+      "directory": "文件夹",
+      "file": "{{ext}} 文件",
+      "unknownFile": "文件"
+    },
+    "placeholderBadge": "联机可用"
   },
   "ipc": {
     "error": {
@@ -24,7 +65,8 @@
       "rootIdInvalid": "目录来源无效。",
       "segmentInvalid": "路径片段不合法。",
       "pageLimitInvalid": "分页参数超出允许范围。",
-      "depthExceeded": "目录层级过深。"
+      "depthExceeded": "目录层级过深。",
+      "notDirectory": "目标不是文件夹。"
     }
   }
 }

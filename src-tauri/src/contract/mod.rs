@@ -44,6 +44,28 @@ pub struct DirTarget {
     pub segments: Vec<String>,
 }
 
+/// 后端发放的浏览根（M0 为盘符根，后续可扩展映射盘与 UNC）。
+///
+/// `label` 是语言无关的技术标签（如 `C:`），界面文案由前端按 i18n 模板包装。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RootDescriptor {
+    /// 根标识，形如 `drive-c`，是请求里唯一允许出现的根引用。
+    pub id: String,
+    pub label: String,
+}
+
+/// 启动信息：可用根 + 默认打开的目录。
+///
+/// `initial_target` 为 `None` 表示系统没有可浏览的根（例如盘符探测失败），
+/// 前端据此展示空状态而不是猜一个不存在的目录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserHome {
+    pub roots: Vec<RootDescriptor>,
+    pub initial_target: Option<DirTarget>,
+}
+
 /// 请求第几页、每页多少条。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -159,6 +181,21 @@ impl IpcError {
     /// 构造未实现错误。
     pub fn not_implemented(message_key: &str) -> Self {
         Self::new(IpcErrorCode::NotImplemented, message_key)
+    }
+
+    /// 构造「目标不存在」错误（目录或根）。
+    pub fn not_found(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::NotFound, message_key)
+    }
+
+    /// 构造「无权限」错误。
+    pub fn access_denied(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::AccessDenied, message_key)
+    }
+
+    /// 构造通用 IO 错误。
+    pub fn io_error(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::IoError, message_key)
     }
 
     /// 附加一个插值参数后返回自身，便于链式构造。

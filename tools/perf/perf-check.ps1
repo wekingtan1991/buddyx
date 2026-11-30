@@ -15,7 +15,7 @@
     退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到）/ 3 场景未支持。
 
 .PARAMETER Scenario
-    idle（默认）= 当前脚手架窗口；large = 10 万项目录，需等票 #6 落地后实现。
+    idle（默认）= 当前窗口的典型目录；large = 10 万项目录（尚未实现，需应用支持启动参数打开指定目录）。
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local
@@ -52,8 +52,8 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $identifier = "com.buddyx.app"
 
 if ($Scenario -eq "large") {
-    Write-Output "SKIP: large 场景（10 万项目录，≤150MB 硬上限）需要应用能打开目录，依赖票 #6。"
-    Write-Output "      票 #6 落地后在此实现 Get-LargeDirMetrics，并用 tools/perf/new-fixture.ps1 造数据。"
+    Write-Output "SKIP: large 场景尚未实现——票 #6 已落地目录枚举，但应用还没有「启动参数打开指定目录」的入口。"
+    Write-Output "      实现时先用 tools/perf/new-fixture.ps1 造 10 万项数据，再在此处实现 Get-LargeDirMetrics。"
     exit 3
 }
 

@@ -1,6 +1,18 @@
-//! 目录枚举相关命令。
+//! 目录浏览相关命令。
 
-use crate::contract::{DirListingPage, DirListingRequest, IpcError};
+use std::sync::Arc;
+
+use tauri::State;
+
+use crate::contract::{BrowserHome, DirListingPage, DirListingRequest, IpcError};
+use crate::fs::roots;
+use crate::state::AppState;
+
+/// 返回可用浏览根与默认打开的目录。
+#[tauri::command]
+pub fn get_browser_home() -> BrowserHome {
+    roots::browser_home()
+}
 
 /// 按页枚举目录条目。
 ///
@@ -9,52 +21,18 @@ use crate::contract::{DirListingPage, DirListingRequest, IpcError};
 /// 前端不传、也不该传路径字符串（coding-standards §7）。
 ///
 /// # 错误
-/// 契约校验失败返回 `CONTRACT_VIOLATION`；真实枚举尚未落地，先返回
-/// `NOT_IMPLEMENTED`，让前端与测试在实现之前就钉死形状。
+/// 契约校验失败返回 `CONTRACT_VIOLATION`；目标不存在 / 无权限 / IO 失败分别
+/// 映射到对应错误码，错误里不带路径。
+///
+/// # 线程
+/// 扫描 10 万项目录是阻塞 IO，放到阻塞线程池执行，避免卡住异步运行时。
 #[tauri::command]
-pub fn list_directory_page(request: DirListingRequest) -> Result<DirListingPage, IpcError> {
-    request.validate()?;
-
-    // TODO(#6): 接入后端分页枚举——排序在后端做，前端只持可见窗口。
-    Err(IpcError::not_implemented("ipc.error.notImplemented"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::contract::{
-        DEFAULT_PAGE_SIZE, DirTarget, IpcErrorCode, PageRequest, SortDirection, SortKey, SortSpec,
-    };
-
-    fn valid_request() -> DirListingRequest {
-        DirListingRequest {
-            target: DirTarget {
-                root_id: "drive-local".to_owned(),
-                segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
-            },
-            page: PageRequest {
-                offset: 0,
-                limit: DEFAULT_PAGE_SIZE,
-            },
-            sort: SortSpec {
-                key: SortKey::Name,
-                direction: SortDirection::Asc,
-            },
-        }
-    }
-
-    #[test]
-    fn valid_intent_reaches_unimplemented_seam() {
-        let err = list_directory_page(valid_request()).expect_err("票 #6 前枚举尚未实现");
-        assert_eq!(err.code, IpcErrorCode::NotImplemented);
-    }
-
-    #[test]
-    fn smuggled_path_is_rejected_before_enumeration() {
-        let mut request = valid_request();
-        request.target.segments = vec!["Users/Public".to_owned()];
-
-        let err = list_directory_page(request).expect_err("夹带分隔符的请求必须被拒");
-        assert_eq!(err.code, IpcErrorCode::ContractViolation);
-    }
+pub async fn list_directory_page(
+    state: State<'_, AppState>,
+    request: DirListingRequest,
+) -> Result<DirListingPage, IpcError> {
+    let listings = Arc::clone(&state.listings);
+    tauri::async_runtime::spawn_blocking(move || listings.page(&request))
+        .await
+        .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
 }

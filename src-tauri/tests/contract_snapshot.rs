@@ -5,13 +5,15 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary,
-    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, PageRequest, SortDirection, SortKey, SortSpec,
+    BrowserHome, DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind,
+    EntrySummary, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, PageRequest, RootDescriptor, SortDirection,
+    SortKey, SortSpec,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
 const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
+const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -59,8 +61,26 @@ fn sample_page() -> DirListingPage {
     }
 }
 
+fn sample_home() -> BrowserHome {
+    BrowserHome {
+        roots: vec![
+            RootDescriptor {
+                id: "drive-c".to_owned(),
+                label: "C:".to_owned(),
+            },
+            RootDescriptor {
+                id: "drive-d".to_owned(),
+                label: "D:".to_owned(),
+            },
+        ],
+        initial_target: Some(DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        }),
+    }
+}
+
 /// 快照按 JSON 语义比较，不把检出时的换行符差异算成契约变更。
-///
 /// Windows 上 `core.autocrlf=true` 会把 fixture 检出成 CRLF，而 `serde_json::to_string_pretty`
 /// 只会产出 LF——不归一化的话，同一份代码在本机能过、在另一个 checkout 就红。
 fn normalize_eol(text: &str) -> String {
@@ -91,6 +111,12 @@ fn request_serialization_matches_snapshot() {
 fn page_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_page()).expect("结果页必须可序列化");
     assert_snapshot(&format!("{json}\n"), PAGE_FIXTURE, "dir_listing_page.json");
+}
+
+#[test]
+fn browser_home_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_home()).expect("启动信息必须可序列化");
+    assert_snapshot(&format!("{json}\n"), HOME_FIXTURE, "browser_home.json");
 }
 
 #[test]

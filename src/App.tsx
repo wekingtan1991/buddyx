@@ -1,30 +1,81 @@
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FileList } from "./components/FileList";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { StatusBar } from "./components/StatusBar";
+import { Toolbar } from "./components/Toolbar";
+import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
+import { ipcClient, type IpcClient } from "./ipc/client";
+import type { IpcError } from "./ipc/contract";
+import { fallbackMessageKey } from "./ipc/errors";
 import "./App.css";
 
-function App() {
+interface AppProps {
+  /** 测试注入的内存实现；生产走 Tauri IPC。 */
+  client?: IpcClient;
+}
+
+function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
+  const browser = useDirectoryBrowser(client);
+  const { onKeyDown } = browser;
+
+  // 键盘命令挂在 window 上：焦点在工具栏/驱动器选择器时，Alt+←/→ 也要生效；
+  // 同时先于 WebView2 的内置后退处理 preventDefault。
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      onKeyDown(event);
+    };
+    window.addEventListener("keydown", handler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+    };
+  }, [onKeyDown]);
+
+  const error = browser.state.bootError ?? browser.state.error;
 
   return (
-    <main className="app-shell">
-      <header className="app-header">
-        <div className="app-identity">
-          <h1>{t("app.name")}</h1>
-          <p className="app-tagline">{t("app.tagline")}</p>
-        </div>
+    <div className="flex h-full min-h-0 flex-col bg-surface text-text">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-surface-raised px-3 py-2">
+        <span className="text-sm font-semibold tracking-tight">{t("app.name")}</span>
+        <Toolbar controller={browser} />
         <LanguageSwitcher />
       </header>
 
-      <section className="scaffold-card">
-        <h2>{t("scaffold.title")}</h2>
-        <ul>
-          <li>{t("scaffold.contract")}</li>
-          <li>{t("scaffold.i18n")}</li>
-          <li>{t("scaffold.nextTicket", { issue: 6 })}</li>
-        </ul>
-      </section>
-    </main>
+      {error ? (
+        <ErrorBanner
+          error={error}
+          onAction={browser.state.bootError ? browser.reload : browser.retry}
+        />
+      ) : null}
+
+      <FileList controller={browser} />
+      <StatusBar controller={browser} />
+    </div>
+  );
+}
+
+function ErrorBanner({ error, onAction }: { error: IpcError; onAction: () => void }) {
+  const { t } = useTranslation();
+  const fallback = t(fallbackMessageKey(error.code));
+
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 items-center gap-3 border-b border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+    >
+      <span className="min-w-0 truncate font-medium">
+        {t(error.messageKey, { defaultValue: fallback })}
+      </span>
+      <button
+        type="button"
+        onClick={onAction}
+        className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
+      >
+        {t("browser.error.retry")}
+      </button>
+    </div>
   );
 }
 

@@ -49,6 +49,18 @@ export interface DirListingRequest {
   sort: SortSpec;
 }
 
+/** 后端发放的浏览根（M0 为盘符根）。`label` 是语言无关标签，如 `C:`。 */
+export interface RootDescriptor {
+  id: string;
+  label: string;
+}
+
+/** 启动信息：可用根 + 默认打开的目录；`initialTarget` 为 null 表示没有可浏览的根。 */
+export interface BrowserHome {
+  roots: RootDescriptor[];
+  initialTarget: DirTarget | null;
+}
+
 /** 条目摘要：只有不透明 id 与展示字段，没有路径。 */
 export interface EntrySummary {
   id: string;
