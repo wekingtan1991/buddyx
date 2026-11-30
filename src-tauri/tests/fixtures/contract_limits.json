@@ -1,0 +1,5 @@
+{
+  "defaultPageSize": 200,
+  "maxPageSize": 500,
+  "maxSegmentDepth": 64
+}

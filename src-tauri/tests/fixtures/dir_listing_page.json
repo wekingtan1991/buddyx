@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "e-01",
+      "name": "项目资料",
+      "kind": "directory",
+      "sizeBytes": null,
+      "modifiedAtMs": 1796112000000,
+      "isPlaceholder": false
+    },
+    {
+      "id": "e-02",
+      "name": "report 2026-Q4.pdf",
+      "kind": "file",
+      "sizeBytes": 2483921,
+      "modifiedAtMs": 1796025600000,
+      "isPlaceholder": true
+    }
+  ],
+  "total": 137,
+  "nextOffset": 2
+}

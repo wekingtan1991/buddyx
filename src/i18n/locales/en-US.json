@@ -1,0 +1,30 @@
+{
+  "app": {
+    "name": "BuddyX",
+    "tagline": "A Windows file manager built for hundred-thousand-entry folders"
+  },
+  "language": {
+    "label": "Language",
+    "zhCN": "简体中文",
+    "enUS": "English"
+  },
+  "scaffold": {
+    "title": "Scaffold ready",
+    "contract": "IPC contract skeleton is locked: requests carry a root id plus relative segments — paths are assembled in the backend.",
+    "i18n": "All UI copy goes through i18n keys, Simplified Chinese by default and English on demand.",
+    "nextTicket": "Next up: issue #{{issue}} wires in real directory enumeration."
+  },
+  "ipc": {
+    "error": {
+      "contractViolation": "The request was rejected as malformed.",
+      "notImplemented": "This operation is not implemented yet.",
+      "notFound": "The target could not be found.",
+      "accessDenied": "Access denied.",
+      "ioError": "The disk operation failed. Try again in a moment.",
+      "rootIdInvalid": "Unknown directory source.",
+      "segmentInvalid": "Invalid path segment.",
+      "pageLimitInvalid": "Paging parameters are out of range.",
+      "depthExceeded": "The directory hierarchy is too deep."
+    }
+  }
+}

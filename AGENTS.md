@@ -2,7 +2,7 @@
 
 Windows 文件管理器（BuddyX）——类 Explorer，卖点是 **10 万文件的大目录打开即渲染、滚动 60fps**，内存占用品类第一梯队。Tauri 2 + React 19 + Rust。
 
-**当前状态：阶段 0 · M0 前置**。仓库只有文档，应用代码由票 #4（脚手架）落地——此时看不到 `src/`、`src-tauri/`、`package.json` 是预期状态，不要据此外推「项目缺失」。
+**当前状态：阶段 0 · M0 实现期**。脚手架（票 #4）已落地：`src/`（React + i18n + IPC 契约镜像）、`src-tauri/`（Rust 契约与命令骨架）可跑通 `pnpm tauri dev`。M0 功能从票 #6 起，lint / CI 门禁由票 #5 补齐——在 #5 落地前不要假设仓库里有 ESLint / Prettier 配置。
 
 ## 导航：按此顺序取上下文
 
@@ -16,10 +16,24 @@ Windows 文件管理器（BuddyX）——类 Explorer，卖点是 **10 万文件
 
 **写代码前读 `docs/coding-standards.md`**——它是 code-review「Standards 轴」的唯一依据：§1–§2 通用、§3 Rust、§4 TS/React、§5 机器已覆盖项免人工评审、§6 安全红线、§7 路径红线、§8 架构红线。
 
+**碰 IPC 前读 `docs/ipc-contract.md`**——契约归属（Rust 权威、TS 镜像）、快照测试流程、禁止夹带路径的红线。
+
 ## 常用命令
 
-> **占位**：脚手架（票 #4）落地后回填 `pnpm` / `cargo` / 测试命令，lint 与 CI 门禁由票 #5 补齐。此刻不要凭空发明命令去跑。
+```bash
+pnpm install        # 装前端依赖（pnpm 12，包管理只用 pnpm）
+pnpm tauri dev      # 起桌面应用：Vite 1420 + Rust 自动重编译
+pnpm tauri build    # 出安装包（打包策略见 ADR-0004）
+pnpm dev            # 只起 Vite，调前端样式用
+pnpm build          # tsc --noEmit + vite build
+pnpm typecheck      # 仅类型检查
+pnpm test           # Vitest：IPC 契约镜像 vs Rust 快照
+pnpm test:rust      # cargo test：契约快照 + 契约校验单测
+pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
+```
 
+- **改 IPC 契约要同时改两处**：Rust 权威定义 `src-tauri/src/contract/`，TS 镜像 `src/ipc/contract.ts`，快照在 `src-tauri/tests/fixtures/`。只改一边两侧测试都会红，流程见 `docs/ipc-contract.md`。
+- ESLint / Prettier / lefthook / PR CI 由票 #5 落地；在那之前 `pnpm lint:rust` 是唯一 lint 入口，别自己发明命令。
 - `gh` 可能不在本机 shell 的 PATH：用完整路径 `C:\Program Files\GitHub CLI\gh.exe`。
 - `.scratch/` 是发布票图用的一次性脚本与 payload（已 gitignore），可弃，不要拿它当事实来源。
 

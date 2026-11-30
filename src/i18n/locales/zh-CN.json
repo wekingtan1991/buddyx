@@ -1,0 +1,30 @@
+{
+  "app": {
+    "name": "BuddyX",
+    "tagline": "为十万级目录打造的 Windows 文件管理器"
+  },
+  "language": {
+    "label": "界面语言",
+    "zhCN": "简体中文",
+    "enUS": "English"
+  },
+  "scaffold": {
+    "title": "脚手架已就绪",
+    "contract": "IPC 契约骨架已锁定：请求只带根标识与相对片段，路径由后端拼装。",
+    "i18n": "界面文案全部走 i18n key，简体中文默认，可切换英文。",
+    "nextTicket": "下一步：票 #{{issue}} 接上真实目录枚举。"
+  },
+  "ipc": {
+    "error": {
+      "contractViolation": "请求格式不合法，已被拒绝。",
+      "notImplemented": "该操作尚未实现。",
+      "notFound": "找不到目标。",
+      "accessDenied": "没有访问权限。",
+      "ioError": "磁盘操作失败，请稍后重试。",
+      "rootIdInvalid": "目录来源无效。",
+      "segmentInvalid": "路径片段不合法。",
+      "pageLimitInvalid": "分页参数超出允许范围。",
+      "depthExceeded": "目录层级过深。"
+    }
+  }
+}

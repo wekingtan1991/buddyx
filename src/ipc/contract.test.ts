@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+
+import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
+import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
+import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
+
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  MAX_SEGMENT_DEPTH,
+  type DirListingPage,
+  type DirListingRequest,
+} from "./contract";
+
+const sampleRequest: DirListingRequest = {
+  target: {
+    rootId: "drive-local",
+    segments: ["Users", "示例 用户", "Documents"],
+  },
+  page: { offset: 0, limit: DEFAULT_PAGE_SIZE },
+  sort: { key: "name", direction: "asc" },
+};
+
+const samplePage: DirListingPage = {
+  entries: [
+    {
+      id: "e-01",
+      name: "项目资料",
+      kind: "directory",
+      sizeBytes: null,
+      modifiedAtMs: 1_796_112_000_000,
+      isPlaceholder: false,
+    },
+    {
+      id: "e-02",
+      name: "report 2026-Q4.pdf",
+      kind: "file",
+      sizeBytes: 2_483_921,
+      modifiedAtMs: 1_796_025_600_000,
+      isPlaceholder: true,
+    },
+  ],
+  total: 137,
+  nextOffset: 2,
+};
+
+describe("IPC 契约镜像", () => {
+  it("请求形状与 Rust 快照一致", () => {
+    expect(sampleRequest).toEqual(requestFixture);
+  });
+
+  it("结果页形状与 Rust 快照一致", () => {
+    expect(samplePage).toEqual(pageFixture);
+  });
+
+  it("分页上限常量与 Rust 快照一致", () => {
+    expect({
+      maxPageSize: MAX_PAGE_SIZE,
+      defaultPageSize: DEFAULT_PAGE_SIZE,
+      maxSegmentDepth: MAX_SEGMENT_DEPTH,
+    }).toEqual(limitsFixture);
+  });
+});
