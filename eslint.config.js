@@ -29,6 +29,13 @@ export default tseslint.config(
   js.configs.recommended,
 
   {
+    // 警告不修就永远是警告——和 clippy -D warnings 保持同一套态度
+    linterOptions: {
+      reportUnusedDisableDirectives: "error",
+    },
+  },
+
+  {
     files: ["**/*.{ts,tsx}"],
     extends: [tseslint.configs.recommendedTypeChecked, tseslint.configs.stylisticTypeChecked],
     languageOptions: {
