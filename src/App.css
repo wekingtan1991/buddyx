@@ -1,121 +1,90 @@
-:root {
-  color-scheme: light dark;
+@import "tailwindcss";
 
-  --surface: #f6f5f2;
-  --surface-raised: #ffffff;
-  --border: #e2e0da;
-  --text: #1c1c1a;
-  --text-muted: #6a6862;
-  --accent: #b4532a;
+/*
+ * 设计令牌：暖灰底 + 陶土色强调，和原型（变体 A）同一套气质。
+ * 深色模式跟随系统，不额外做主题切换（M0 不引入主题设置）。
+ */
+@theme {
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans SC",
+    "Microsoft YaHei UI", sans-serif;
 
-  font-family:
-    "Segoe UI Variable Text",
-    "Segoe UI",
-    system-ui,
-    -apple-system,
-    "Noto Sans SC",
-    "Microsoft YaHei UI",
-    sans-serif;
-  font-size: 15px;
-  line-height: 1.55;
-
-  color: var(--text);
-  background-color: var(--surface);
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
+  --color-surface: #f6f5f2;
+  --color-surface-raised: #ffffff;
+  --color-surface-hover: #ecebe6;
+  --color-border: #e2e0da;
+  --color-text: #1c1c1a;
+  --color-text-muted: #6a6862;
+  --color-accent: #b4532a;
+  --color-accent-strong: #8f3f1f;
+  --color-selection: #f0ddd2;
+  --color-danger: #a32a1c;
+  --color-danger-soft: #fbebe8;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: #1b1b19;
-    --surface-raised: #23231f;
-    --border: #33322d;
-    --text: #f0eee8;
-    --text-muted: #a3a098;
-    --accent: #e28a5c;
+    --color-surface: #1b1b19;
+    --color-surface-raised: #23231f;
+    --color-surface-hover: #2a2a25;
+    --color-border: #33322d;
+    --color-text: #f0eee8;
+    --color-text-muted: #a3a098;
+    --color-accent: #e28a5c;
+    --color-accent-strong: #f2bb9d;
+    --color-selection: #3c2a20;
+    --color-danger: #f0a294;
+    --color-danger-soft: #2f1c19;
   }
 }
 
-* {
-  box-sizing: border-box;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    overflow: hidden;
+    background-color: var(--color-surface);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border) transparent;
+  }
 }
 
-body {
-  margin: 0;
-  min-height: 100vh;
+@keyframes buddyx-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.7;
+  }
 }
 
-.app-shell {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 56px 32px 40px;
+.skeleton {
+  background-color: var(--color-border);
+  animation: buddyx-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
-.app-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
-}
-
-.app-identity h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.app-tagline {
-  margin: 6px 0 0;
-  color: var(--text-muted);
-}
-
-.language-switcher {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.language-switcher select {
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background-color: var(--surface-raised);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-}
-
-.scaffold-card {
-  padding: 22px 24px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background-color: var(--surface-raised);
-}
-
-.scaffold-card h2 {
-  margin: 0 0 12px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--accent);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-
-.scaffold-card ul {
-  margin: 0;
-  padding-left: 20px;
-  color: var(--text-muted);
-}
-
-.scaffold-card li + li {
-  margin-top: 8px;
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+    opacity: 0.5;
+  }
 }

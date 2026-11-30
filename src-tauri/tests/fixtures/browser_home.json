@@ -1,0 +1,19 @@
+{
+  "roots": [
+    {
+      "id": "drive-c",
+      "label": "C:"
+    },
+    {
+      "id": "drive-d",
+      "label": "D:"
+    }
+  ],
+  "initialTarget": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户"
+    ]
+  }
+}

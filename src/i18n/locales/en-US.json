@@ -1,18 +1,59 @@
 {
   "app": {
-    "name": "BuddyX",
-    "tagline": "A Windows file manager built for hundred-thousand-entry folders"
+    "name": "BuddyX"
   },
   "language": {
     "label": "Language",
     "zhCN": "简体中文",
     "enUS": "English"
   },
-  "scaffold": {
-    "title": "Scaffold ready",
-    "contract": "IPC contract skeleton is locked: requests carry a root id plus relative segments — paths are assembled in the backend.",
-    "i18n": "All UI copy goes through i18n keys, Simplified Chinese by default and English on demand.",
-    "nextTicket": "Next up: issue #{{issue}} wires in real directory enumeration."
+  "browser": {
+    "list": {
+      "label": "Folder contents"
+    },
+    "nav": {
+      "group": "Navigation",
+      "back": "Back (Alt+←)",
+      "forward": "Forward (Alt+→)",
+      "up": "Up one level (Backspace)"
+    },
+    "roots": {
+      "label": "Drive",
+      "empty": "No drives available"
+    },
+    "root": {
+      "drive": "Local Disk ({{label}})"
+    },
+    "columns": {
+      "name": "Name",
+      "modified": "Date modified",
+      "kind": "Type",
+      "size": "Size"
+    },
+    "sort": {
+      "by": "Sort by {{column}}"
+    },
+    "status": {
+      "total": "{{total}} items",
+      "selected": "{{selected}} selected",
+      "mode": "Virtualized list · paged backend"
+    },
+    "state": {
+      "loading": "Reading folder…",
+      "empty": "This folder is empty",
+      "bootFailed": "Could not load the drive list",
+      "loadFailed": "Could not read this folder",
+      "noRoots": "No drives to browse"
+    },
+    "error": {
+      "retry": "Retry"
+    },
+    "kind": {
+      "directory": "Folder",
+      "file": "{{ext}} File",
+      "unknownFile": "File"
+    },
+    "placeholderBadge": "Online only"
   },
   "ipc": {
     "error": {
@@ -24,7 +65,8 @@
       "rootIdInvalid": "Unknown directory source.",
       "segmentInvalid": "Invalid path segment.",
       "pageLimitInvalid": "Paging parameters are out of range.",
-      "depthExceeded": "The directory hierarchy is too deep."
+      "depthExceeded": "The directory hierarchy is too deep.",
+      "notDirectory": "The target is not a folder."
     }
   }
 }

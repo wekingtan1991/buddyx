@@ -1,5 +1,6 @@
 import process from "node:process";
 
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
@@ -7,7 +8,7 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
 
   // Vite 选项只为 Tauri 开发/构建服务：
   // 1. 不清屏，避免 Rust 编译错误被覆盖

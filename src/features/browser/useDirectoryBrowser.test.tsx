@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { createBrowserStub } from "../../test/browserStub";
+import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
+
+function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardCommandEvent {
+  return {
+    key: value,
+    altKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    target: null,
+    preventDefault: () => undefined,
+    ...init,
+  };
+}
+
+async function mountBrowser() {
+  const client = createBrowserStub();
+  const view = renderHook(() => useDirectoryBrowser(client));
+  await waitFor(() => {
+    expect(view.result.current.state.total).toBe(3);
+  });
+  return { client, ...view };
+}
+
+describe("浏览控制器", () => {
+  it("启动后打开默认目录并全选状态为空", async () => {
+    const { result } = await mountBrowser();
+
+    expect(result.current.state.boot).toBe("ready");
+    expect(result.current.target).toEqual({
+      rootId: "drive-c",
+      segments: ["Users"],
+    });
+    expect(result.current.selected).toBe(0);
+    expect(result.current.canGoUp).toBe(true);
+  });
+
+  it("方向键移动选中行，Shift 扩选，Ctrl+A 全选，Esc 清空", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    expect(result.current.state.cursor).toBe(0);
+    expect(result.current.selected).toBe(1);
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown", { shiftKey: true }));
+    });
+    expect(result.current.state.cursor).toBe(1);
+    expect(result.current.selected).toBe(2);
+
+    act(() => {
+      result.current.onKeyDown(key("End"));
+    });
+    expect(result.current.state.cursor).toBe(2);
+    expect(result.current.selected).toBe(1);
+
+    act(() => {
+      result.current.onKeyDown(key("a", { ctrlKey: true }));
+    });
+    expect(result.current.selected).toBe(3);
+
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+    expect(result.current.selected).toBe(0);
+  });
+
+  it("Enter 进入目录，Backspace 返回上级", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("Enter"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+    await waitFor(() => {
+      expect(result.current.state.total).toBe(1);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("Backspace"));
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users"]);
+    });
+    await waitFor(() => {
+      expect(result.current.state.total).toBe(3);
+    });
+  });
+
+  it("Enter 落在文件上不导航", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("Enter"));
+    });
+
+    expect(result.current.target?.segments).toEqual(["Users"]);
+  });
+
+  it("Alt+←/→ 走历史栈", async () => {
+    const { result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("Enter"));
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowLeft", { altKey: true }));
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users"]);
+    });
+    expect(result.current.canGoForward).toBe(true);
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowRight", { altKey: true }));
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+  });
+
+  it("排序切换把排序意图交给后端，并清空选区", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    expect(result.current.selected).toBe(1);
+
+    act(() => {
+      result.current.sortBy("size");
+    });
+    expect(result.current.selected).toBe(0);
+    await waitFor(() => {
+      expect(result.current.state.total).toBe(3);
+    });
+    expect(client.calls[client.calls.length - 1]?.sort).toEqual({
+      key: "size",
+      direction: "asc",
+    });
+
+    act(() => {
+      result.current.sortBy("size");
+    });
+    await waitFor(() => {
+      expect(client.calls[client.calls.length - 1]?.sort).toEqual({
+        key: "size",
+        direction: "desc",
+      });
+    });
+  });
+
+  it("文本控件内的方向键不被列表劫持", async () => {
+    const { result } = await mountBrowser();
+    const select = document.createElement("select");
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown", { target: select }));
+    });
+
+    expect(result.current.state.cursor).toBeNull();
+  });
+});
