@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { BrowserHome, DirListingPage, DirListingRequest } from "./contract";
+import type {
+  BrowserHome,
+  DirListingPage,
+  DirListingRequest,
+  DirTarget,
+  NavigationTargetView,
+} from "./contract";
 
 /**
  * 前端依赖的 IPC 端口。
@@ -11,6 +17,10 @@ import type { BrowserHome, DirListingPage, DirListingRequest } from "./contract"
 export interface IpcClient {
   getBrowserHome(): Promise<BrowserHome>;
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage>;
+  /** 解析用户原样输入的地址栏文本；路径解析由 Rust 完成。 */
+  resolveNavigationTarget(input: string): Promise<NavigationTargetView>;
+  /** 把逻辑目标格式化为地址栏显示文本；不访问磁盘。 */
+  describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -27,5 +37,14 @@ export const ipcClient: IpcClient = {
    */
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
     return invoke<DirListingPage>("list_directory_page", { request });
+  },
+
+  resolveNavigationTarget(input: string): Promise<NavigationTargetView> {
+    // `input` 是用户输入，不是前端拼接的路径；后端负责解析与校验。
+    return invoke<NavigationTargetView>("resolve_navigation_target", { input });
+  },
+
+  describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView> {
+    return invoke<NavigationTargetView>("describe_navigation_target", { target });
   },
 };

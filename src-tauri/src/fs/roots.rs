@@ -5,7 +5,10 @@
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use crate::contract::{BrowserHome, DirTarget, IpcError, RootDescriptor};
+use crate::contract::{
+    BrowserHome, DirTarget, IpcError, NavigationTargetView, QuickAccessEntry, RootDescriptor,
+    validate_target,
+};
 
 /// 盘符根标识前缀，例如 `drive-c` 表示 `C:\`。
 const DRIVE_ROOT_PREFIX: &str = "drive-";
@@ -17,10 +20,50 @@ const DRIVE_ROOT_PREFIX: &str = "drive-";
 pub fn browser_home() -> BrowserHome {
     let roots = list_roots();
     let initial_target = initial_target(&roots);
+    let quick_access = quick_access_entries(&roots);
     BrowserHome {
         roots,
         initial_target,
+        quick_access,
     }
+}
+
+/// 把「根 + 片段」格式化为地址栏可读文本，不做磁盘访问。
+///
+/// 前端拿到的是后端生成的显示串，不需要也不允许自己拼路径。
+pub fn navigation_target_view(target: &DirTarget) -> Result<NavigationTargetView, IpcError> {
+    validate_target(target)?;
+    let path = resolve_target(target)?;
+    Ok(NavigationTargetView {
+        target: target.clone(),
+        display_path: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// 解析用户在地址栏原样输入的文本。
+///
+/// 只接受指向现有目录的绝对路径：UNC 与相对路径在 M0 无对应根标识，
+/// 不存在或不是目录的目标直接报错，避免导航到一个注定加载失败的页面。
+/// 错误对象不带用户输入的路径文本。
+pub fn resolve_input(input: &str) -> Result<NavigationTargetView, IpcError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::contract_violation("ipc.error.addressEmpty"));
+    }
+
+    let target = target_from_path(Path::new(trimmed))
+        .ok_or_else(|| IpcError::contract_violation("ipc.error.addressInvalid"))?;
+    validate_target(&target)?;
+
+    let path = resolve_target(&target)?;
+    if !path.is_dir() {
+        return Err(IpcError::not_found("ipc.error.addressNotDirectory"));
+    }
+
+    Ok(NavigationTargetView {
+        target,
+        display_path: path.to_string_lossy().into_owned(),
+    })
 }
 
 /// 列出当前可浏览的盘符根。
@@ -96,6 +139,45 @@ pub fn resolve_target(target: &DirTarget) -> Result<PathBuf, IpcError> {
         path.push(segment);
     }
     Ok(path)
+}
+
+/// 从用户配置目录构造侧栏快速访问项；只保留真实存在且落在已知根下的目录。
+fn quick_access_entries(roots: &[RootDescriptor]) -> Vec<QuickAccessEntry> {
+    let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return Vec::new();
+    };
+
+    let candidates = [
+        ("quick-home", "browser.sidebar.home", None),
+        ("quick-desktop", "browser.sidebar.desktop", Some("Desktop")),
+        (
+            "quick-downloads",
+            "browser.sidebar.downloads",
+            Some("Downloads"),
+        ),
+    ];
+
+    let mut entries = Vec::new();
+    for (id, label_key, folder) in candidates {
+        let path = match folder {
+            Some(name) => profile.join(name),
+            None => profile.clone(),
+        };
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(target) = target_from_path(&path) else {
+            continue;
+        };
+        if roots.iter().any(|root| root.id == target.root_id) {
+            entries.push(QuickAccessEntry {
+                id: id.to_owned(),
+                label_key: label_key.to_owned(),
+                target,
+            });
+        }
+    }
+    entries
 }
 
 fn initial_target(roots: &[RootDescriptor]) -> Option<DirTarget> {
@@ -219,5 +301,88 @@ mod tests {
                 .all(|root| root.id.starts_with(DRIVE_ROOT_PREFIX))
         );
         assert!(roots.iter().all(|root| root.label.ends_with(':')));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_address_input_with_cjk_segments_to_a_logical_target() {
+        let dir = std::env::temp_dir().join("BuddyX 地址栏 测试");
+        std::fs::create_dir_all(&dir).expect("临时目录必须可创建");
+        let input = dir.to_string_lossy().into_owned();
+
+        let view = resolve_input(&input).expect("真实目录的绝对路径必须可解析");
+
+        assert_eq!(view.target, target_from_path(&dir).expect("路径可解析"));
+        assert_eq!(view.display_path, input);
+        std::fs::remove_dir(&dir).expect("清理临时目录");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_relative_and_unc_address_input() {
+        assert_eq!(
+            resolve_input("Users\\Documents")
+                .expect_err("相对路径必须被拒")
+                .message_key,
+            "ipc.error.addressInvalid"
+        );
+        assert_eq!(
+            resolve_input("\\\\nas\\share")
+                .expect_err("UNC 在 M0 没有对应根标识")
+                .message_key,
+            "ipc.error.addressInvalid"
+        );
+        assert_eq!(
+            resolve_input("   ")
+                .expect_err("空输入必须被拒")
+                .message_key,
+            "ipc.error.addressEmpty"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_address_input_that_is_not_an_existing_directory() {
+        let missing = std::env::temp_dir().join(format!("buddyx-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir(&missing);
+        let input = missing.to_string_lossy().into_owned();
+
+        assert_eq!(
+            resolve_input(&input)
+                .expect_err("不存在的目录必须被拒")
+                .message_key,
+            "ipc.error.addressNotDirectory"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn describes_target_without_touching_the_filesystem() {
+        let target = DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        };
+
+        let view = navigation_target_view(&target).expect("合法目标必须可格式化");
+
+        assert_eq!(view.target, target);
+        assert_eq!(view.display_path, "C:\\Users\\示例 用户");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quick_access_entries_only_point_to_existing_directories() {
+        let home = browser_home();
+        assert!(
+            !home.quick_access.is_empty(),
+            "用户配置目录应产生快速访问项"
+        );
+        for entry in &home.quick_access {
+            assert!(!entry.label_key.is_empty());
+            assert!(
+                resolve_target(&entry.target).expect("根标识合法").is_dir(),
+                "快速访问项必须指向真实目录"
+            );
+        }
     }
 }

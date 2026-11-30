@@ -4,6 +4,7 @@ import type {
   DirTarget,
   EntrySummary,
   IpcError,
+  QuickAccessEntry,
   RootDescriptor,
   SortKey,
   SortSpec,
@@ -34,9 +35,15 @@ export interface BrowserState {
   boot: BootPhase;
   bootError: IpcError | null;
   roots: RootDescriptor[];
+  /** 侧栏快速访问项，由后端在启动时下发。 */
+  quickAccess: QuickAccessEntry[];
   /** 前进/后退历史：始终是已经打开过的目录意图。 */
   history: DirTarget[];
   historyIndex: number;
+  /** 地址栏显示文本，由后端从当前目标格式化；前端不拼路径。 */
+  addressText: string;
+  /** Ctrl+L 请求：nonce 变化触发地址栏进入编辑态并聚焦。 */
+  addressFocusRequest: { nonce: number; text: string } | null;
   sort: SortSpec;
   /** 每次导航/改排序自增，用来丢弃过期的在途分页结果。 */
   generation: number;
@@ -55,6 +62,8 @@ export type BrowserAction =
   | { type: "homeLoaded"; home: BrowserHome }
   | { type: "homeFailed"; error: IpcError }
   | { type: "navigate"; target: DirTarget }
+  | { type: "addressTextLoaded"; target: DirTarget; text: string }
+  | { type: "focusAddress" }
   | { type: "goBack" }
   | { type: "goForward" }
   | { type: "goUp" }
@@ -71,8 +80,11 @@ export const initialBrowserState: BrowserState = {
   boot: "loading",
   bootError: null,
   roots: [],
+  quickAccess: [],
   history: [],
   historyIndex: -1,
+  addressText: "",
+  addressFocusRequest: null,
   sort: { key: "name", direction: "asc" },
   generation: 0,
   total: 0,
@@ -92,6 +104,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         boot: "ready",
         bootError: null,
         roots: action.home.roots,
+        quickAccess: action.home.quickAccess,
         history: target ? [target] : [],
         historyIndex: target ? 0 : -1,
         phase: target ? "loading" : "ready",
@@ -103,6 +116,22 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "navigate":
       return navigateTo(state, action.target);
+
+    case "addressTextLoaded":
+      // 过期请求不许把上一目录的文本写进当前地址栏。
+      return sameTarget(currentTarget(state), action.target)
+        ? { ...state, addressText: action.text }
+        : state;
+
+    case "focusAddress":
+      return {
+        ...state,
+        // 从 reducer 当前状态取文本，避免键盘回调闭包拿到尚未格式化的旧值。
+        addressFocusRequest: {
+          nonce: (state.addressFocusRequest?.nonce ?? 0) + 1,
+          text: state.addressText,
+        },
+      };
 
     case "goBack":
       return state.historyIndex > 0

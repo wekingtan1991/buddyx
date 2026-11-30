@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 
 import { ipcClient, type IpcClient } from "../../ipc/client";
-import type { DirListingRequest, DirTarget, SortKey } from "../../ipc/contract";
+import type {
+  DirListingRequest,
+  DirTarget,
+  IpcError,
+  NavigationTargetView,
+  SortKey,
+} from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
 import {
   browserReducer,
@@ -34,9 +40,17 @@ export interface KeyboardCommandEvent {
   preventDefault(): void;
 }
 
+/** 地址栏提交结果：成功时带后端生成的显示文本，失败时带结构化错误。 */
+export type AddressResolution =
+  { ok: true; view: NavigationTargetView } | { ok: false; error: IpcError };
+
 export interface BrowserController {
   state: BrowserState;
   target: DirTarget | null;
+  /** 后端生成的当前位置文本；前端不自行拼路径。 */
+  addressText: string;
+  /** 每次 Ctrl+L 递增，地址栏据此进入编辑态并聚焦。 */
+  addressFocusRequest: { nonce: number; text: string } | null;
   selected: number;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -48,7 +62,11 @@ export interface BrowserController {
   selectIndex: (index: number, extend: boolean) => void;
   openIndex: (index: number) => void;
   sortBy: (key: SortKey) => void;
+  /** 面包屑/侧栏跳转：只传逻辑目标。 */
+  navigateTo: (target: DirTarget) => void;
   openRoot: (rootId: string) => void;
+  resolveAddress: (input: string) => Promise<AddressResolution>;
+  focusAddress: () => void;
   goBack: () => void;
   goForward: () => void;
   goUp: () => void;
@@ -100,6 +118,30 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       cancelled = true;
     };
   }, [client, bootNonce]);
+
+  // 地址栏显示文本由后端从逻辑目标格式化；过期目标的结果由 reducer 丢弃。
+  useEffect(() => {
+    if (!target) {
+      return;
+    }
+    let cancelled = false;
+    void client
+      .describeNavigationTarget(target)
+      .then((view) => {
+        if (!cancelled) {
+          dispatch({ type: "addressTextLoaded", target, text: view.displayPath });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          dispatch({ type: "addressTextLoaded", target, text: "" });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, target]);
 
   const requestPage = useCallback(
     (pageIndex: number) => {
@@ -159,8 +201,27 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     }
   }, [requestPage, state.boot, state.phase, target]);
 
-  const navigate = useCallback((next: DirTarget) => {
+  const navigateTo = useCallback((next: DirTarget) => {
     dispatch({ type: "navigate", target: next });
+  }, []);
+
+  /** 地址栏提交：只把用户输入的文本交给后端解析，成功后再导航。 */
+  const resolveAddress = useCallback(
+    async (input: string): Promise<AddressResolution> => {
+      try {
+        const view = await client.resolveNavigationTarget(input);
+        dispatch({ type: "navigate", target: view.target });
+        dispatch({ type: "addressTextLoaded", target: view.target, text: view.displayPath });
+        return { ok: true, view };
+      } catch (error: unknown) {
+        return { ok: false, error: toIpcError(error) };
+      }
+    },
+    [client],
+  );
+
+  const focusAddress = useCallback(() => {
+    dispatch({ type: "focusAddress" });
   }, []);
 
   const openIndex = useCallback(
@@ -171,19 +232,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       }
       // EntrySummary.name 在 M0 就是磁盘上的名称（无 .lnk 显示名分离），
       // 可以直接作为下一级片段；将来做显示名分离时必须改用独立 segment 字段。
-      navigate({
+      navigateTo({
         rootId: target.rootId,
         segments: [...target.segments, entry.name],
       });
     },
-    [navigate, state.pages, target],
+    [navigateTo, state.pages, target],
   );
 
   const openRoot = useCallback(
     (rootId: string) => {
-      navigate({ rootId, segments: [] });
+      navigateTo({ rootId, segments: [] });
     },
-    [navigate],
+    [navigateTo],
   );
 
   const goBack = useCallback(() => dispatch({ type: "goBack" }), []);
@@ -223,6 +284,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       if (event.altKey && event.key === "ArrowRight") {
         event.preventDefault();
         dispatch({ type: "goForward" });
+        return;
+      }
+      if (event.altKey && event.key === "ArrowUp") {
+        event.preventDefault();
+        dispatch({ type: "goUp" });
+        return;
+      }
+
+      // Ctrl+L 在输入框里也要能重新聚焦地址栏，因此先于文本控件判断。
+      if (event.ctrlKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        dispatch({ type: "focusAddress" });
         return;
       }
 
@@ -297,6 +370,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   return {
     state,
     target,
+    addressText: state.addressText,
+    addressFocusRequest: state.addressFocusRequest,
     selected: selectedCount(state),
     canGoBack: canGoBack(state),
     canGoForward: canGoForward(state),
@@ -307,7 +382,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     selectIndex,
     openIndex,
     sortBy,
+    navigateTo,
     openRoot,
+    resolveAddress,
+    focusAddress,
     goBack,
     goForward,
     goUp,

@@ -55,7 +55,7 @@ pub struct RootDescriptor {
     pub label: String,
 }
 
-/// 启动信息：可用根 + 默认打开的目录。
+/// 启动信息：可用根 + 默认打开的目录 + 侧栏快速访问项。
 ///
 /// `initial_target` 为 `None` 表示系统没有可浏览的根（例如盘符探测失败），
 /// 前端据此展示空状态而不是猜一个不存在的目录。
@@ -64,6 +64,30 @@ pub struct RootDescriptor {
 pub struct BrowserHome {
     pub roots: Vec<RootDescriptor>,
     pub initial_target: Option<DirTarget>,
+    pub quick_access: Vec<QuickAccessEntry>,
+}
+
+/// 侧栏快速访问项：后端给出展示文案 key 与逻辑目标，前端只负责翻译与点击。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuickAccessEntry {
+    /// 稳定标识，供前端列表键与高亮比较使用。
+    pub id: String,
+    /// i18n key（如 `browser.sidebar.desktop`），文案由前端查表。
+    pub label_key: String,
+    pub target: DirTarget,
+}
+
+/// 地址栏命令的返回值：逻辑目标 + 后端生成的显示文本。
+///
+/// 显示路径必须由后端生成（coding-standards §7）：前端不假设分隔符，
+/// 也不得从片段自行拼出完整路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationTargetView {
+    pub target: DirTarget,
+    /// 供地址栏展示的规范化文本，如 `C:\Users\示例 用户`。
+    pub display_path: String,
 }
 
 /// 请求第几页、每页多少条。
@@ -219,16 +243,7 @@ impl DirListingRequest {
     ///
     /// 通过即代表后端可以安全地把根标识与片段交给路径层解析。
     pub fn validate(&self) -> Result<(), IpcError> {
-        validate_root_id(&self.target.root_id)?;
-
-        if self.target.segments.len() > MAX_SEGMENT_DEPTH {
-            return Err(IpcError::contract_violation("ipc.error.depthExceeded")
-                .with_param("max", MAX_SEGMENT_DEPTH.to_string()));
-        }
-
-        for (index, segment) in self.target.segments.iter().enumerate() {
-            validate_segment(segment).map_err(|err| err.with_param("index", index.to_string()))?;
-        }
+        validate_target(&self.target)?;
 
         if self.page.limit == 0 || self.page.limit > MAX_PAGE_SIZE {
             return Err(IpcError::contract_violation("ipc.error.pageLimitInvalid")
@@ -237,6 +252,24 @@ impl DirListingRequest {
 
         Ok(())
     }
+}
+
+/// 校验导航目标只含后端发放的根标识与合法名称片段。
+///
+/// 地址栏解析命令与分页枚举共用这道闸：两条路径走同一套契约规则。
+pub fn validate_target(target: &DirTarget) -> Result<(), IpcError> {
+    validate_root_id(&target.root_id)?;
+
+    if target.segments.len() > MAX_SEGMENT_DEPTH {
+        return Err(IpcError::contract_violation("ipc.error.depthExceeded")
+            .with_param("max", MAX_SEGMENT_DEPTH.to_string()));
+    }
+
+    for (index, segment) in target.segments.iter().enumerate() {
+        validate_segment(segment).map_err(|err| err.with_param("index", index.to_string()))?;
+    }
+
+    Ok(())
 }
 
 /// 根标识只允许后端注册表风格的标识符，任何分隔符或 `..` 都视为夹带路径。

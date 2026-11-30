@@ -15,7 +15,23 @@
       "group": "Navigation",
       "back": "Back (Alt+←)",
       "forward": "Forward (Alt+→)",
-      "up": "Up one level (Backspace)"
+      "up": "Up one level (Alt+↑)"
+    },
+    "address": {
+      "label": "Address bar",
+      "edit": "Edit address (Ctrl+L)",
+      "submit": "Go to address",
+      "cancel": "Cancel editing (Esc)",
+      "jump": "Go to {{label}}"
+    },
+    "sidebar": {
+      "label": "Navigation pane",
+      "quickAccess": "Quick access",
+      "drives": "Drives",
+      "home": "Home",
+      "desktop": "Desktop",
+      "downloads": "Downloads",
+      "empty": "No quick access items"
     },
     "roots": {
       "label": "Drive",
@@ -66,7 +82,10 @@
       "segmentInvalid": "Invalid path segment.",
       "pageLimitInvalid": "Paging parameters are out of range.",
       "depthExceeded": "The directory hierarchy is too deep.",
-      "notDirectory": "The target is not a folder."
+      "notDirectory": "The target is not a folder.",
+      "addressEmpty": "Enter an address to open.",
+      "addressInvalid": "This address format is not supported.",
+      "addressNotDirectory": "This address is not a browsable folder."
     }
   }
 }

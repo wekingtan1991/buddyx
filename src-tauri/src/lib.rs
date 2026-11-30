@@ -11,6 +11,8 @@ pub fn run() {
         .manage(state::AppState::new())
         .invoke_handler(tauri::generate_handler![
             commands::directory::get_browser_home,
+            commands::directory::resolve_navigation_target,
+            commands::directory::describe_navigation_target,
             commands::directory::list_directory_page
         ])
         .run(tauri::generate_context!())

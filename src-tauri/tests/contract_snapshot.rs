@@ -6,14 +6,15 @@
 
 use buddyx_lib::contract::{
     BrowserHome, DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind,
-    EntrySummary, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, PageRequest, RootDescriptor, SortDirection,
-    SortKey, SortSpec,
+    EntrySummary, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, NavigationTargetView, PageRequest,
+    QuickAccessEntry, RootDescriptor, SortDirection, SortKey, SortSpec,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
 const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
+const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -77,6 +78,38 @@ fn sample_home() -> BrowserHome {
             root_id: "drive-c".to_owned(),
             segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
         }),
+        quick_access: vec![
+            QuickAccessEntry {
+                id: "quick-home".to_owned(),
+                label_key: "browser.sidebar.home".to_owned(),
+                target: DirTarget {
+                    root_id: "drive-c".to_owned(),
+                    segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+                },
+            },
+            QuickAccessEntry {
+                id: "quick-desktop".to_owned(),
+                label_key: "browser.sidebar.desktop".to_owned(),
+                target: DirTarget {
+                    root_id: "drive-c".to_owned(),
+                    segments: vec![
+                        "Users".to_owned(),
+                        "示例 用户".to_owned(),
+                        "Desktop".to_owned(),
+                    ],
+                },
+            },
+        ],
+    }
+}
+
+fn sample_view() -> NavigationTargetView {
+    NavigationTargetView {
+        target: DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        },
+        display_path: "C:\\Users\\示例 用户".to_owned(),
     }
 }
 
@@ -117,6 +150,16 @@ fn page_serialization_matches_snapshot() {
 fn browser_home_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_home()).expect("启动信息必须可序列化");
     assert_snapshot(&format!("{json}\n"), HOME_FIXTURE, "browser_home.json");
+}
+
+#[test]
+fn navigation_target_view_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_view()).expect("地址栏结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        VIEW_FIXTURE,
+        "navigation_target_view.json",
+    );
 }
 
 #[test]

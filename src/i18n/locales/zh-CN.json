@@ -15,7 +15,23 @@
       "group": "浏览导航",
       "back": "后退（Alt+←）",
       "forward": "前进（Alt+→）",
-      "up": "上一级（Backspace）"
+      "up": "上一级（Alt+↑）"
+    },
+    "address": {
+      "label": "地址栏",
+      "edit": "编辑地址（Ctrl+L）",
+      "submit": "前往该地址",
+      "cancel": "取消编辑（Esc）",
+      "jump": "跳转到 {{label}}"
+    },
+    "sidebar": {
+      "label": "导航窗格",
+      "quickAccess": "快速访问",
+      "drives": "驱动器",
+      "home": "主目录",
+      "desktop": "桌面",
+      "downloads": "下载",
+      "empty": "暂无快速访问项"
     },
     "roots": {
       "label": "驱动器",
@@ -66,7 +82,10 @@
       "segmentInvalid": "路径片段不合法。",
       "pageLimitInvalid": "分页参数超出允许范围。",
       "depthExceeded": "目录层级过深。",
-      "notDirectory": "目标不是文件夹。"
+      "notDirectory": "目标不是文件夹。",
+      "addressEmpty": "请输入要打开的地址。",
+      "addressInvalid": "地址格式不受支持。",
+      "addressNotDirectory": "该地址不是可浏览的文件夹。"
     }
   }
 }
