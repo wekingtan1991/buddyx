@@ -1,0 +1,15 @@
+//! BuddyX 库入口：桌面 bin 与移动端入口共用同一份装配逻辑。
+
+pub mod commands;
+pub mod contract;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            commands::directory::list_directory_page
+        ])
+        .run(tauri::generate_context!())
+        // 启动期失败不可恢复（窗口或 WebView 初始化失败）：带消息退出便于本地诊断。
+        .expect("BuddyX 启动失败：窗口或 WebView 初始化不可恢复");
+}

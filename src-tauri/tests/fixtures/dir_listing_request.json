@@ -1,0 +1,18 @@
+{
+  "target": {
+    "rootId": "drive-local",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  },
+  "page": {
+    "offset": 0,
+    "limit": 200
+  },
+  "sort": {
+    "key": "name",
+    "direction": "asc"
+  }
+}

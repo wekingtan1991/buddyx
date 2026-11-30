@@ -1,0 +1,326 @@
+//! IPC 契约：前端与本机后端之间唯一的类型边界。
+//!
+//! 权威定义在本模块，`src/ipc/contract.ts` 只是镜像。任何字段增删改都必须
+//! 同步三处：本模块、TS 镜像、`tests/fixtures/` 下的契约快照。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// 单页最多下发的条目数。分页是架构红线（ADR-0005）：不允许一次拉全目录。
+pub const MAX_PAGE_SIZE: u16 = 500;
+
+/// 前端不带页大小时的缺省值。
+pub const DEFAULT_PAGE_SIZE: u16 = 200;
+
+/// 相对层级深度上限，防御异常请求构造超长链。
+pub const MAX_SEGMENT_DEPTH: usize = 64;
+
+/// 单个名称片段的字符上限（Windows 单路径组件上限 255）。
+const MAX_SEGMENT_LEN: usize = 255;
+
+/// 根标识的长度上限，仅为防御性约束（正常标识形如 `drive-local`）。
+const MAX_ROOT_ID_LEN: usize = 64;
+
+/// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排」。
+///
+/// 契约红线（coding-standards §7）：这里没有、也不允许出现完整路径字段。
+/// 前端只描述意图；拼路径、判盘符与 UNC 全由后端完成。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirListingRequest {
+    pub target: DirTarget,
+    pub page: PageRequest,
+    pub sort: SortSpec,
+}
+
+/// 枚举目标：后端发放的根标识 + 相对片段，永远不是拼接好的路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirTarget {
+    /// 根标识（如 `drive-local`），由后端根注册表解释。
+    pub root_id: String,
+    /// 相对根的名称片段；逐段拼接由后端完成，前端不假设分隔符。
+    pub segments: Vec<String>,
+}
+
+/// 请求第几页、每页多少条。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageRequest {
+    /// 从 0 开始的条目偏移。
+    pub offset: u32,
+    /// 本页最多条目数，取值 `1..=MAX_PAGE_SIZE`。
+    pub limit: u16,
+}
+
+/// 排序意图：排序在后端完成，前端不做全量排序（票 #6）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SortSpec {
+    pub key: SortKey,
+    pub direction: SortDirection,
+}
+
+/// 排序键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortKey {
+    Name,
+    Modified,
+    Kind,
+    Size,
+}
+
+/// 排序方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+/// 条目种类。Windows 的 junction / 符号链接在 v1 归入目录处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryKind {
+    Directory,
+    File,
+}
+
+/// 单页结果中的条目摘要。刻意只有不透明 id 与展示字段，没有路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntrySummary {
+    /// 后端铸造的不透明条目 id；后续操作前端只回传它。
+    pub id: String,
+    /// 展示用名称（可靠展示名由后端解析，如 `.lnk` 的目标分离）。
+    pub name: String,
+    pub kind: EntryKind,
+    /// 目录为 `None`。
+    pub size_bytes: Option<u64>,
+    /// Unix 毫秒时间戳；取不到时为 `None`。
+    pub modified_at_ms: Option<i64>,
+    /// 云盘占位文件（GLOSSARY：内容仍在云端、本地只有元数据）。
+    pub is_placeholder: bool,
+}
+
+/// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirListingPage {
+    pub entries: Vec<EntrySummary>,
+    /// 当前目录条目总数（后端计数，前端不自行累加）。
+    pub total: u64,
+    pub next_offset: Option<u32>,
+}
+
+/// 错误分类：前端据此决定交互分支，文案一律走 i18n key。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum IpcErrorCode {
+    /// 请求不符合契约（夹带路径、越界片段、页大小非法等）。
+    ContractViolation,
+    /// 命令尚未实现（票 #6 之前的占位行为）。
+    NotImplemented,
+    NotFound,
+    AccessDenied,
+    IoError,
+}
+
+/// 跨 IPC 边界的结构化错误。
+///
+/// 红线：不带绝对路径、不带原始系统错误文本、不进遥测（coding-standards §3.3 / §6）。
+/// 后端内部诊断信息只留在本地日志里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcError {
+    pub code: IpcErrorCode,
+    /// 前端用它查 i18n 文案，例如 `ipc.error.notImplemented`。
+    pub message_key: String,
+    /// 文案插值参数，只允许序号、数量这类非路径信息。
+    pub params: BTreeMap<String, String>,
+}
+
+impl IpcError {
+    fn new(code: IpcErrorCode, message_key: &str) -> Self {
+        Self {
+            code,
+            message_key: message_key.to_owned(),
+            params: BTreeMap::new(),
+        }
+    }
+
+    /// 构造契约违规错误。
+    pub fn contract_violation(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::ContractViolation, message_key)
+    }
+
+    /// 构造未实现错误。
+    pub fn not_implemented(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::NotImplemented, message_key)
+    }
+
+    /// 附加一个插值参数后返回自身，便于链式构造。
+    #[must_use]
+    pub fn with_param(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.params.insert(key.to_owned(), value.into());
+        self
+    }
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message_key)
+    }
+}
+
+impl std::error::Error for IpcError {}
+
+impl DirListingRequest {
+    /// 校验请求确实只是「意图」，没有夹带前端拼接的路径。
+    ///
+    /// 通过即代表后端可以安全地把根标识与片段交给路径层解析。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_root_id(&self.target.root_id)?;
+
+        if self.target.segments.len() > MAX_SEGMENT_DEPTH {
+            return Err(IpcError::contract_violation("ipc.error.depthExceeded")
+                .with_param("max", MAX_SEGMENT_DEPTH.to_string()));
+        }
+
+        for (index, segment) in self.target.segments.iter().enumerate() {
+            validate_segment(segment).map_err(|err| err.with_param("index", index.to_string()))?;
+        }
+
+        if self.page.limit == 0 || self.page.limit > MAX_PAGE_SIZE {
+            return Err(IpcError::contract_violation("ipc.error.pageLimitInvalid")
+                .with_param("max", MAX_PAGE_SIZE.to_string()));
+        }
+
+        Ok(())
+    }
+}
+
+/// 根标识只允许后端注册表风格的标识符，任何分隔符或 `..` 都视为夹带路径。
+fn validate_root_id(root_id: &str) -> Result<(), IpcError> {
+    let invalid = root_id.is_empty()
+        || root_id.len() > MAX_ROOT_ID_LEN
+        || !root_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'));
+
+    if invalid {
+        return Err(IpcError::contract_violation("ipc.error.rootIdInvalid"));
+    }
+
+    Ok(())
+}
+
+/// 名称片段必须是单个路径组件：无分隔符、非 `.` / `..`、不含盘符冒号。
+fn validate_segment(segment: &str) -> Result<(), IpcError> {
+    let invalid = segment.is_empty()
+        || segment.chars().count() > MAX_SEGMENT_LEN
+        || segment == "."
+        || segment == ".."
+        || segment.contains('\0')
+        || segment.contains(['/', '\\', ':']);
+
+    if invalid {
+        return Err(IpcError::contract_violation("ipc.error.segmentInvalid"));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request_with_segments(segments: &[&str]) -> DirListingRequest {
+        DirListingRequest {
+            target: DirTarget {
+                root_id: "drive-local".to_owned(),
+                segments: segments.iter().map(|s| (*s).to_owned()).collect(),
+            },
+            page: PageRequest {
+                offset: 0,
+                limit: DEFAULT_PAGE_SIZE,
+            },
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+        }
+    }
+
+    #[test]
+    fn accepts_plain_names_including_cjk_and_spaces() {
+        let request = request_with_segments(&["Users", "示例 用户", "Documents"]);
+        assert_eq!(request.validate(), Ok(()));
+    }
+
+    #[test]
+    fn rejects_segment_containing_forward_slash() {
+        let request = request_with_segments(&["Users/etc"]);
+        assert_eq!(
+            request.validate().map_err(|err| err.code),
+            Err(IpcErrorCode::ContractViolation)
+        );
+    }
+
+    #[test]
+    fn rejects_segment_containing_backslash() {
+        let request = request_with_segments(&["Users\\Public"]);
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_parent_directory_segment() {
+        let request = request_with_segments(&["Users", "..", "Windows"]);
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_drive_letter_smuggled_into_segment() {
+        let request = request_with_segments(&["C:"]);
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_absolute_path_as_root_id() {
+        let mut request = request_with_segments(&["Users"]);
+        request.target.root_id = "C:\\Users".to_owned();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_page_limit_above_maximum() {
+        let mut request = request_with_segments(&["Users"]);
+        request.page.limit = MAX_PAGE_SIZE + 1;
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_zero_page_limit() {
+        let mut request = request_with_segments(&["Users"]);
+        request.page.limit = 0;
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_too_deep_segment_chain() {
+        let deep: Vec<String> = (0..=MAX_SEGMENT_DEPTH).map(|i| format!("d{i}")).collect();
+        let mut request = request_with_segments(&[]);
+        request.target.segments = deep;
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn violation_params_carry_index_not_path() {
+        let err = request_with_segments(&["Users", "a/b"])
+            .validate()
+            .expect_err("含分隔符的片段必须被拒");
+        assert_eq!(err.params.get("index").map(String::as_str), Some("1"));
+    }
+}
