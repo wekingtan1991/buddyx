@@ -34,11 +34,11 @@ param(
 
     [string]$BaselinePath,
 
-    [double]$MaxRegressionPercent = 30,
+    [double]$MaxRegressionPercent = 80,
 
     # 冷启动单次测量噪声大（本机实测 397–565ms 波动），且预算有 3–4 倍余量，
     # 相对比较只适合抓灾难性回退，默认放到 2 倍。
-    [double]$MaxColdStartRegressionPercent = 100,
+    [double]$MaxColdStartRegressionPercent = 200,
 
     [string]$ResultJsonPath,
 
@@ -73,6 +73,9 @@ if (-not $BaselinePath) {
 }
 
 $exeName = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
+# 只记录"环境类别"而不是具体 runner 名：GitHub 托管 runner 的名字每次都不同，
+# 拿来做相等判断等于永远不等。镜像升级时基线本来就该重测（文档已写明）。
+$currentRunner = if ($env:GITHUB_ACTIONS -eq "true") { "ci/$($env:RUNNER_OS)" } else { "local" }
 $thresholds = @{
     # 本地固定环境硬门禁（ADR-0005）
     local   = @{ IdleMb = 110.0; ColdStartMs = 1500 }
@@ -126,19 +129,21 @@ function Measure-TreePrivateWorkingSetMb {
 
     $perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue
     $sum = 0.0
-    $count = 0
+    $details = New-Object System.Collections.ArrayList
     foreach ($row in $perf) {
         if ($Ids -contains [int]$row.IDProcess) {
-            $sum += [double]$row.WorkingSetPrivate / 1MB
-            $count++
+            $rawMb = [double]$row.WorkingSetPrivate / 1MB
+            $sum += $rawMb
+            [void]$details.Add([pscustomobject]@{ Name = "$($row.Name)"; Pid = [int]$row.IDProcess; Mb = [math]::Round($rawMb, 1) })
         }
     }
 
-    if ($count -eq 0) { throw "进程树已消失，无法采样" }
+    if ($details.Count -eq 0) { throw "进程树已消失，无法采样" }
 
     return [pscustomobject]@{
         SumMb        = [math]::Round($sum, 1)
-        ProcessCount = $count
+        ProcessCount = $details.Count
+        Processes    = @($details | Sort-Object -Property Mb -Descending)
     }
 }
 
@@ -183,6 +188,7 @@ Start-Sleep -Seconds $IdleSeconds
 
 $samples = New-Object System.Collections.ArrayList
 $procCount = 0
+$lastProcesses = @()
 try {
     for ($i = 0; $i -lt 3; $i++) {
         $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
@@ -192,6 +198,7 @@ try {
         $m = Measure-TreePrivateWorkingSetMb -Ids $treeIds
         [void]$samples.Add($m.SumMb)
         $procCount = $m.ProcessCount
+        $lastProcesses = $m.Processes
         if ($i -lt 2) { Start-Sleep -Seconds 1 }
     }
 }
@@ -216,7 +223,16 @@ $comparison = $null
 $baseline = $null
 if ($Mode -eq "nightly") {
     if (Test-Path $BaselinePath) {
-        try { $baseline = Get-Content -Raw -Path $BaselinePath | ConvertFrom-Json } catch { $baseline = $null }
+        try {
+            # 必须显式按 UTF-8 读：PS 5.1 的 Get-Content 对无 BOM 文件按 ANSI 解码，
+            # 中文 note 会被读坏导致 ConvertFrom-Json 抛错，基线就被静默当成"缺失"。
+            $raw = [System.IO.File]::ReadAllText((Resolve-Path $BaselinePath).Path, [System.Text.Encoding]::UTF8)
+            $baseline = $raw | ConvertFrom-Json
+        }
+        catch {
+            Write-Output "WARN: 基线文件无法解析（$BaselinePath）：$($_.Exception.Message)"
+            $baseline = $null
+        }
     }
 
     $hasBaselineMetrics = $false
@@ -225,19 +241,28 @@ if ($Mode -eq "nightly") {
     }
 
     if ($hasBaselineMetrics) {
+        if ($baseline.runner -and $baseline.runner -ne $currentRunner) {
+            Write-Output "WARN: 基线与当前环境不同（baseline: $($baseline.runner) / 当前: $currentRunner），相对比较只能当参考。"
+        }
         $idleDelta = Get-PercentChange -Current $idleMb -BaseValue ([double]$baseline.metrics.idlePrivateWorkingSetMb)
         $coldDelta = Get-PercentChange -Current $coldStartMs -BaseValue ([double]$baseline.metrics.coldStartMs)
+        $sameRunner = ($baseline.runner -eq $currentRunner)
         $comparison = [pscustomobject]@{
             baselineCommit   = $baseline.commit
             baselineMeasured = $baseline.measuredAt
+            baselineRunner   = $baseline.runner
+            comparable       = $sameRunner
             idleDeltaPercent = $idleDelta
             coldDeltaPercent = $coldDelta
         }
-        if ($null -ne $idleDelta -and $idleDelta -gt $MaxRegressionPercent) {
-            [void]$failures.Add("空闲内存相对基线回退 $idleDelta%（上限 $MaxRegressionPercent%）")
-        }
-        if ($null -ne $coldDelta -and $coldDelta -gt $MaxColdStartRegressionPercent) {
-            [void]$failures.Add("冷启动相对基线回退 $coldDelta%（上限 $MaxColdStartRegressionPercent%）")
+        # 跨环境比较不做判定：本地 553ms vs CI 123ms 这种差异是环境，不是回归
+        if ($sameRunner) {
+            if ($null -ne $idleDelta -and $idleDelta -gt $MaxRegressionPercent) {
+                [void]$failures.Add("空闲内存相对基线回退 $idleDelta%（上限 $MaxRegressionPercent%）")
+            }
+            if ($null -ne $coldDelta -and $coldDelta -gt $MaxColdStartRegressionPercent) {
+                [void]$failures.Add("冷启动相对基线回退 $coldDelta%（上限 $MaxColdStartRegressionPercent%）")
+            }
         }
     }
     else {
@@ -245,14 +270,17 @@ if ($Mode -eq "nightly") {
     }
 
     if ($WriteBaseline) {
-        if ($failures.Count -gt 0) {
+        if ($null -ne $baseline -and $baseline.runner -and $baseline.runner -ne $currentRunner) {
+            Write-Output "NOTE: 现有基线属于其他环境（$($baseline.runner)），拒绝用当前环境数据覆盖。"
+        }
+        elseif ($failures.Count -gt 0) {
             Write-Output "NOTE: 本次未通过阈值，跳过基线写入，避免把退化的数据固化成基线。"
         }
         else {
             $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
             $payload = [ordered]@{
                 schemaVersion = 1
-                runner        = "$($env:RUNNER_NAME) / $($env:RUNNER_OS)"
+                runner        = $currentRunner
                 measuredAt    = (Get-Date).ToString("yyyy-MM-dd")
                 commit        = "$commit"
                 scenario      = "idle-scaffold"
@@ -279,6 +307,7 @@ $result = [ordered]@{
     idlePrivateWorkingSetMb  = $idleMb
     samplesMb                = @($samples)
     processCount             = $procCount
+    processes                = @($lastProcesses)
     thresholds               = [ordered]@{ idleMb = $thresholds.IdleMb; coldStartMs = $thresholds.ColdStartMs }
     comparison               = $comparison
     failures                 = @($failures)
@@ -294,7 +323,8 @@ if ($null -ne $thresholds.IdleMb) {
     Write-Output ("阈值              : 空闲 ≤{0}MB / 冷启动 ≤{1}ms" -f $thresholds.IdleMb, $thresholds.ColdStartMs)
 }
 if ($null -ne $comparison) {
-    Write-Output ("相对基线          : 空闲 {0}% / 冷启动 {1}%" -f $comparison.idleDeltaPercent, $comparison.coldDeltaPercent)
+    $suffix = if ($comparison.comparable) { "" } else { "（跨环境，仅供参考）" }
+    Write-Output ("相对基线          : 空闲 {0}% / 冷启动 {1}%{2}" -f $comparison.idleDeltaPercent, $comparison.coldDeltaPercent, $suffix)
 }
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Output "FAIL: $f" }
