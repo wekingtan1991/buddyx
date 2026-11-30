@@ -88,6 +88,8 @@
       },
       "skipped": "跳过 {{count}} 项",
       "cancel": "取消操作",
+      "cancelHint": "取消操作（Esc）",
+      "heldBy": "被 {{holder}} 占用",
       "dismiss": "关闭",
       "finished": "操作已结束"
     }

@@ -1,8 +1,9 @@
 //! 文件操作执行器：复制 / 移动的后台队列、进度、取消与错误矩阵第一批。
 //!
-//! 本模块是 GLOSSARY 里 `Operation → Transaction` 执行器的第一刀：一次
-//! `FileOperationRequest` 是一个 Transaction，条目级失败跳过并汇总，整体标记
-//! 「部分完成」；撤销栈由后续票实现（ADR-0003），这里只产出可回滚所需的状态。
+//! 本模块是 GLOSSARY 里 `Operation → Transaction` 执行器的第一刀：前端提交一个
+//! `FileOperationRequest`（一个 Operation 意图），后端为它启动一个 Transaction
+//! 执行单元；条目级失败跳过并汇总，整体标记「部分完成」。撤销栈由后续票实现
+//! （ADR-0003），这里只产出可回滚所需的状态。
 //!
 //! 执行逻辑刻意不依赖 Tauri：进度通过回调闭包上报，取消通过 `AtomicBool`
 //! 传入。这样 cargo 集成测试能用真实临时目录覆盖重试、锁、权限与部分失败。
@@ -24,6 +25,19 @@ const LOCK_RETRY_ATTEMPTS: u32 = 3;
 const LOCK_RETRY_BACKOFF_MS: u64 = 40;
 /// Windows 传统 MAX_PATH；超过它就尝试 `\\?\` 前缀。
 const LEGACY_MAX_PATH: usize = 260;
+
+/// Windows 路径长度以 UTF-16 code unit 计（emoji 占 2 个单元），
+/// 不能用 `chars().count()`——那会把超长路径误判为未超限。
+#[cfg(windows)]
+fn path_units(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().count()
+}
+
+#[cfg(not(windows))]
+fn path_units(path: &Path) -> usize {
+    path.to_string_lossy().chars().count()
+}
 
 /// 已解析的单个条目：源与目标都是后端拼好的真实路径，前端从未见过。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,9 +96,22 @@ where
         on_progress(&progress);
 
         let attempted = match kind {
-            OperationKind::Copy => copy_entry(&entry.source, &entry.destination),
-            OperationKind::Move => move_entry(&entry.source, &entry.destination),
+            OperationKind::Copy => {
+                copy_entry(&entry.source, &entry.destination, cancel, &mut |child| {
+                    progress.current_name = child.to_owned();
+                    on_progress(&progress);
+                })
+            }
+            OperationKind::Move => move_entry(&entry.source, &entry.destination, cancel),
         };
+
+        // 取消导致的中断不计为失败：Transaction 状态已是 Cancelled。
+        if cancel.load(Ordering::Relaxed) {
+            progress.state = TransactionState::Cancelled;
+            progress.current_name.clear();
+            on_progress(&progress);
+            return progress;
+        }
 
         match attempted {
             Ok(()) => progress.completed += 1,
@@ -159,7 +186,7 @@ pub fn is_same_location(request: &FileOperationRequest) -> bool {
     request.source == request.destination
 }
 
-/// 把逻辑目标转成展示用句柄摘要，供提交回执使用（不含路径）。
+/// 返回本次 Transaction 的条目总数，用于提交回执与进度分母。
 pub fn total_of(request: &FileOperationRequest) -> u32 {
     u32::try_from(request.entries.len()).unwrap_or(u32::MAX)
 }
@@ -182,43 +209,63 @@ impl EntryFailure {
     }
 }
 
-/// 复制一个条目；目录递归复制。
-fn copy_entry(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
-    if destination.exists() {
+/// 复制一个条目；目录递归复制。`on_child` 在每个子条目边界上报活动名，
+/// 让单个巨大目录复制时 UI 仍能显示进展（分母仍是顶层条目数）。
+fn copy_entry(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    on_child: &mut dyn FnMut(&str),
+) -> Result<(), EntryFailure> {
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled();
+    }
+    if verbose_path(destination).exists() {
         return Err(EntryFailure::new(
             FailureKind::NameConflict,
             "ipc.error.operation.nameConflict",
         ));
     }
 
-    let meta = std::fs::symlink_metadata(source).map_err(|error| classify(&error, source))?;
+    let meta = std::fs::symlink_metadata(verbose_path(source))
+        .map_err(|error| classify(&error, source))?;
     if meta.is_dir() {
-        copy_directory(source, destination)
+        copy_directory(source, destination, cancel, on_child)
     } else {
-        copy_file(source, destination)
+        copy_file(source, destination, cancel)
     }
 }
 
-fn copy_directory(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
+fn copy_directory(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    on_child: &mut dyn FnMut(&str),
+) -> Result<(), EntryFailure> {
     verbose_create_dir(destination).map_err(|error| classify(&error, destination))?;
 
-    let reader = std::fs::read_dir(source).map_err(|error| classify(&error, source))?;
+    let reader =
+        std::fs::read_dir(verbose_path(source)).map_err(|error| classify(&error, source))?;
     for item in reader {
         // 目录枚举与属性读取之间条目可能被外部改删：跳过这一项而不是让整批失败。
         let Ok(item) = item else {
             continue;
         };
+        if cancel.load(Ordering::Relaxed) {
+            return cancelled();
+        }
         let name = item.file_name();
         let child_source = item.path();
         let child_destination = destination.join(&name);
-        let meta = match std::fs::symlink_metadata(&child_source) {
+        let meta = match std::fs::symlink_metadata(verbose_path(&child_source)) {
             Ok(meta) => meta,
             Err(_) => continue,
         };
+        on_child(&name.to_string_lossy());
         let result = if meta.is_dir() {
-            copy_directory(&child_source, &child_destination)
+            copy_directory(&child_source, &child_destination, cancel, on_child)
         } else {
-            copy_file(&child_source, &child_destination)
+            copy_file(&child_source, &child_destination, cancel)
         };
         // 目录内部失败也按条目级跳过处理：汇总一条即可，不中断整批。
         result?;
@@ -226,26 +273,40 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), EntryFailure>
     Ok(())
 }
 
-fn copy_file(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
-    with_lock_retries(|| std::fs::copy(verbose_path(source), verbose_path(destination)).map(|_| ()))
-        .map_err(|error| classify(&error, source))
+fn copy_file(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), EntryFailure> {
+    with_lock_retries(cancel, || {
+        std::fs::copy(verbose_path(source), verbose_path(destination)).map(|_| ())
+    })
+    .map_err(|error| classify(&error, source))
+}
+
+/// 取消在递归内部的表现：记一条失败并让外层循环停下。
+fn cancelled() -> Result<(), EntryFailure> {
+    Err(EntryFailure::new(
+        FailureKind::IoError,
+        "ipc.error.operation.ioError",
+    ))
 }
 
 /// 移动条目：同盘用 `rename`（原子），跨盘回退为复制 + 删除。
-fn move_entry(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
-    if destination.exists() {
+fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), EntryFailure> {
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled();
+    }
+    if verbose_path(destination).exists() {
         return Err(EntryFailure::new(
             FailureKind::NameConflict,
             "ipc.error.operation.nameConflict",
         ));
     }
 
-    let result =
-        with_lock_retries(|| std::fs::rename(verbose_path(source), verbose_path(destination)));
+    let result = with_lock_retries(cancel, || {
+        std::fs::rename(verbose_path(source), verbose_path(destination))
+    });
     match result {
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => {
-            copy_entry(source, destination)?;
+            copy_entry(source, destination, cancel, &mut |_| {})?;
             remove_entry(source)
         }
         Err(error) => Err(classify(&error, source)),
@@ -253,7 +314,8 @@ fn move_entry(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
 }
 
 fn remove_entry(path: &Path) -> Result<(), EntryFailure> {
-    let meta = std::fs::symlink_metadata(path).map_err(|error| classify(&error, path))?;
+    let meta =
+        std::fs::symlink_metadata(verbose_path(path)).map_err(|error| classify(&error, path))?;
     let result = if meta.is_dir() {
         std::fs::remove_dir_all(verbose_path(path))
     } else {
@@ -263,16 +325,28 @@ fn remove_entry(path: &Path) -> Result<(), EntryFailure> {
 }
 
 /// 对可重试的「文件被锁」错误做指数退避；其他错误立即返回。
-fn with_lock_retries<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+fn with_lock_retries<T>(
+    cancel: &AtomicBool,
+    mut operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let mut attempt = 0;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "operation cancelled",
+            ));
+        }
         match operation() {
             Ok(value) => return Ok(value),
             Err(error) if is_locked(&error) && attempt < LOCK_RETRY_ATTEMPTS => {
                 attempt += 1;
-                thread::sleep(Duration::from_millis(
-                    LOCK_RETRY_BACKOFF_MS.saturating_mul(1 << attempt),
-                ));
+                // 退避期间也轮询取消标志：用户取消不该等满 40/80/160ms。
+                let delay = Duration::from_millis(LOCK_RETRY_BACKOFF_MS << attempt);
+                let deadline = std::time::Instant::now() + delay;
+                while !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
             }
             Err(error) => return Err(error),
         }
@@ -287,7 +361,7 @@ fn with_lock_retries<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> st
 #[cfg(windows)]
 fn verbose_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if text.chars().count() <= LEGACY_MAX_PATH || text.starts_with(r"\\?\") {
+    if path_units(path) <= LEGACY_MAX_PATH || text.starts_with(r"\\?\") {
         return path.to_path_buf();
     }
     PathBuf::from(format!(r"\\?\{text}"))
@@ -329,6 +403,13 @@ fn is_cross_device(_error: &std::io::Error) -> bool {
 fn classify(error: &std::io::Error, path: &Path) -> EntryFailure {
     use std::io::ErrorKind;
 
+    // §3.3：后端内部保留路径 + 操作名 + 错误源供本地诊断；只写 stderr，
+    // 不回传前端、不进遥测。返回给前端的仍然只有分类与 i18n key。
+    eprintln!(
+        "[buddyx][file-operation] path={} error={error:?}",
+        path.to_string_lossy()
+    );
+
     if is_locked(error) {
         return EntryFailure {
             kind: FailureKind::FileLocked,
@@ -337,16 +418,19 @@ fn classify(error: &std::io::Error, path: &Path) -> EntryFailure {
         };
     }
 
-    let (kind, message_key) = match error.kind() {
-        ErrorKind::PermissionDenied => (
-            FailureKind::AccessDenied,
-            "ipc.error.operation.accessDenied",
-        ),
-        ErrorKind::NotFound => (FailureKind::IoError, "ipc.error.operation.sourceMissing"),
-        _ if path.to_string_lossy().chars().count() > LEGACY_MAX_PATH => {
-            (FailureKind::PathTooLong, "ipc.error.operation.pathTooLong")
+    // 长路径优先于 NotFound：Windows 上超限路径常返回 InvalidFilename/NotFound，
+    // 先判长度才能给出「路径过长」而不是误导性的「源文件不存在」。
+    let (kind, message_key) = if path_units(path) > LEGACY_MAX_PATH {
+        (FailureKind::PathTooLong, "ipc.error.operation.pathTooLong")
+    } else {
+        match error.kind() {
+            ErrorKind::PermissionDenied => (
+                FailureKind::AccessDenied,
+                "ipc.error.operation.accessDenied",
+            ),
+            ErrorKind::NotFound => (FailureKind::IoError, "ipc.error.operation.sourceMissing"),
+            _ => (FailureKind::IoError, "ipc.error.operation.ioError"),
         }
-        _ => (FailureKind::IoError, "ipc.error.operation.ioError"),
     };
     EntryFailure::new(kind, message_key)
 }
@@ -370,7 +454,12 @@ fn locked_by(path: &Path) -> Option<String> {
             return None;
         }
 
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // Restart Manager 同样受 MAX_PATH 限制，长路径要用 verbatim 形式注册。
+        let wide: Vec<u16> = verbose_path(path)
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
         let files = [wide.as_ptr()];
         let registered = RmRegisterResources(
             session,
@@ -443,11 +532,6 @@ fn locked_by(path: &Path) -> Option<String> {
 #[cfg(not(windows))]
 fn locked_by(_path: &Path) -> Option<String> {
     None
-}
-
-/// 判空辅助：测试夹具与命令层共用。
-pub fn is_empty_request(request: &FileOperationRequest) -> bool {
-    request.entries.is_empty()
 }
 
 #[cfg(test)]

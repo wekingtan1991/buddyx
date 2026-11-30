@@ -26,6 +26,10 @@ export function targetKey(rootId: string, segments: string[]): string {
  */
 export class StubIpcClient implements IpcClient {
   readonly calls: DirListingRequest[] = [];
+  /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
+  progressListener: ((progress: OperationProgress) => void) | null = null;
+  /** 设为 true 时 startOperation 失败，用于验证错误可见性。 */
+  failOperations = false;
 
   constructor(
     private readonly home: BrowserHome,
@@ -79,11 +83,22 @@ export class StubIpcClient implements IpcClient {
 
   startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
     this.operations.push(request);
+    if (this.failOperations) {
+      return Promise.reject(
+        Object.assign(new Error("stub failure"), {
+          code: "IO_ERROR" as const,
+          messageKey: "ipc.error.ioError",
+          params: {},
+        }),
+      );
+    }
     return Promise.resolve({ operationId: request.operationId, total: request.entries.length });
   }
 
+  readonly cancelledOperations: string[] = [];
+
   cancelOperation(operationId: string): Promise<void> {
-    void operationId;
+    this.cancelledOperations.push(operationId);
     return Promise.resolve();
   }
 
@@ -93,7 +108,7 @@ export class StubIpcClient implements IpcClient {
   }
 
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
-    void listener;
+    this.progressListener = listener;
     return Promise.resolve(noopUnlisten);
   }
 }

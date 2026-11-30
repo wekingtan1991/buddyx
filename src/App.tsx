@@ -67,6 +67,14 @@ function App({ client = ipcClient }: AppProps) {
         />
       ) : null}
 
+      {browser.operationError ? (
+        <ErrorBanner
+          error={browser.operationError}
+          onAction={browser.dismissOperationError}
+          actionLabel={t("browser.operation.dismiss")}
+        />
+      ) : null}
+
       {visibleOperation ? (
         <OperationPanel
           operation={visibleOperation}
@@ -86,7 +94,15 @@ function App({ client = ipcClient }: AppProps) {
   );
 }
 
-function ErrorBanner({ error, onAction }: { error: IpcError; onAction: () => void }) {
+function ErrorBanner({
+  error,
+  onAction,
+  actionLabel,
+}: {
+  error: IpcError;
+  onAction: () => void;
+  actionLabel?: string;
+}) {
   const { t } = useTranslation();
   const fallback = t(fallbackMessageKey(error.code));
 
@@ -103,7 +119,7 @@ function ErrorBanner({ error, onAction }: { error: IpcError; onAction: () => voi
         onClick={onAction}
         className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
       >
-        {t("browser.error.retry")}
+        {actionLabel ?? t("browser.error.retry")}
       </button>
     </div>
   );

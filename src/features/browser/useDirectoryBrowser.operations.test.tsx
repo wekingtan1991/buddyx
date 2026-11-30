@@ -133,7 +133,90 @@ describe("浏览控制器的文件操作", () => {
     expect(client.operations[0]?.kind).toBe("move");
   });
 
-  it("粘贴后进度面板收到 queued 快照", async () => {
+  it("操作进行中按 Esc 取消，空闲时 Esc 仍清空选区", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    expect(result.current.selected).toBe(1);
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+    expect(result.current.selected).toBe(0);
+
+    // 复制并导航，粘贴后推送 running 事件，再按 Esc 应调用取消。
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+    await act(async () => {
+      await result.current.pasteIntoCurrent();
+    });
+    await waitFor(() => {
+      expect(client.progressListener).not.toBeNull();
+    });
+
+    act(() => {
+      client.progressListener?.({
+        operationId: client.operations[0]?.operationId ?? "",
+        kind: "copy",
+        state: "running",
+        completed: 0,
+        failed: 0,
+        total: 1,
+        currentName: "a.txt",
+        failures: [],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.operation?.state).toBe("running");
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+    await waitFor(() => {
+      expect(client.cancelledOperations).toHaveLength(1);
+    });
+  });
+
+  it("提交失败时错误对用户可见", async () => {
+    const { client, result } = await mountBrowser();
+    client.failOperations = true;
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    await act(async () => {
+      await result.current.pasteIntoCurrent().catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      expect(result.current.operationError?.messageKey).toBe("ipc.error.ioError");
+    });
+    expect(result.current.operation).toBeNull();
+  });
+
+  it("粘贴后进度面板收到 queued 快照且可取消", async () => {
     const { result } = await mountBrowser();
 
     act(() => {

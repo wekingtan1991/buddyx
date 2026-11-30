@@ -88,6 +88,8 @@
       },
       "skipped": "{{count}} skipped",
       "cancel": "Cancel operation",
+      "cancelHint": "Cancel operation (Esc)",
+      "heldBy": "held by {{holder}}",
       "dismiss": "Dismiss",
       "finished": "Operation finished"
     }

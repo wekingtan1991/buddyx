@@ -30,6 +30,7 @@ pub struct HandleRegistry {
 }
 
 impl HandleRegistry {
+    /// 创建空的句柄注册表。
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),

@@ -29,6 +29,7 @@ struct OperationRecord {
 }
 
 impl OperationRegistry {
+    /// 创建空的操作登记表。
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
@@ -139,8 +140,11 @@ pub async fn start_file_operation(
         let final_progress =
             operations::execute(&operation_id, kind, &entries, &cancel, |snapshot| {
                 registry.update(&operation_id, snapshot);
-                // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作。
-                let _ = app.emit(OPERATION_PROGRESS_EVENT, snapshot);
+                // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作；
+                // 但要留下诊断痕迹，不能静默吞错（§3.3）。
+                if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, snapshot) {
+                    eprintln!("[buddyx][operation-progress] emit failed: {error}");
+                }
             });
         registry.update(&operation_id, &final_progress);
         registry.forget(&operation_id);

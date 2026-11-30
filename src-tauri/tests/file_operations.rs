@@ -74,6 +74,53 @@ fn chinese_emoji_and_oversized_names_copy_exactly() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn path_beyond_legacy_max_path_is_handled_with_verbatim_prefix() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+
+    // 单层文件名受 255 限制，靠嵌套目录累积到 >260 字符。
+    let mut nested = source.clone();
+    for index in 0..22 {
+        let segment = format!("d{index}-{}", "长".repeat(6));
+        nested.push(&segment);
+        std::fs::create_dir_all(verbose(&nested)).expect("深层目录需要 verbatim 前缀");
+    }
+    let full = nested.join("目标.txt");
+    let depth = full.to_string_lossy().chars().count();
+    assert!(depth > 260, "夹具必须真的超过 MAX_PATH（实际 {depth}）");
+    std::fs::write(verbose(&full), b"deep").expect("超长路径写入需要 verbatim 前缀");
+
+    // 目标放在浅层，避免目标路径同样超长带来的干扰。
+    let item = ResolvedEntry {
+        id: "long-path-handle".to_owned(),
+        name: "目标.txt".to_owned(),
+        kind: EntryKind::File,
+        source: full,
+        destination: destination.join("目标.txt"),
+    };
+    let progress = operations::execute(
+        "op-long-path",
+        OperationKind::Copy,
+        &[item],
+        &AtomicBool::new(false),
+        |_| {},
+    );
+
+    assert_eq!(progress.state, TransactionState::Completed);
+    assert_eq!(
+        std::fs::read(destination.join("目标.txt")).unwrap(),
+        b"deep"
+    );
+}
+
+#[cfg(windows)]
+fn verbose(path: &std::path::Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    std::path::PathBuf::from(format!(r"\\?\{text}"))
+}
+
 #[test]
 fn skipped_name_conflicts_do_not_overwrite_existing_data() {
     let dir = temp_dir();
@@ -156,6 +203,41 @@ fn moving_a_directory_preserves_nested_files() {
         std::fs::read(destination.join("项目 😀").join("深层.txt")).expect("移动后文件仍在"),
         b"deep"
     );
+}
+
+#[test]
+fn cancelling_mid_directory_does_not_finish_the_batch() {
+    use std::sync::atomic::Ordering;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let nested = source.join("大目录");
+    std::fs::create_dir_all(&nested).expect("嵌套目录");
+    for index in 0..8 {
+        std::fs::write(nested.join(format!("file-{index}.txt")), b"x").expect("子文件");
+    }
+
+    let cancel = AtomicBool::new(false);
+    let mut item = entry("大目录", EntryKind::Directory, &source, &destination);
+    item.id = "big-dir".to_owned();
+    // 递归处理到一半就取消：目录内部必须检查取消标志。
+    let progress = operations::execute(
+        "op-cancel-mid",
+        OperationKind::Copy,
+        &[item],
+        &cancel,
+        |snapshot| {
+            if snapshot.current_name.starts_with("file-") {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+
+    assert_eq!(progress.state, TransactionState::Cancelled);
+    let copied = std::fs::read_dir(destination.join("大目录"))
+        .expect("目标目录")
+        .count();
+    assert!(copied < 8, "取消后不该复制完整棵子树（实际 {copied}）");
 }
 
 #[test]
