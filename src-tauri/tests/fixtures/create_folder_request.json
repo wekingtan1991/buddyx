@@ -1,0 +1,11 @@
+{
+  "target": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  },
+  "name": "新建文件夹"
+}

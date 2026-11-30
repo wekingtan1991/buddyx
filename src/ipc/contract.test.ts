@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
 import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
+import createFolderRequestFixture from "../../src-tauri/tests/fixtures/create_folder_request.json";
+import deleteRequestFixture from "../../src-tauri/tests/fixtures/delete_request.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
+import ipcErrorFixture from "../../src-tauri/tests/fixtures/ipc_error.json";
+import renameRequestFixture from "../../src-tauri/tests/fixtures/rename_request.json";
 import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
 import acceptedFixture from "../../src-tauri/tests/fixtures/operation_accepted.json";
 import progressFixture from "../../src-tauri/tests/fixtures/operation_progress.json";
@@ -17,13 +21,17 @@ import {
   MAX_PAGE_SIZE,
   MAX_SEGMENT_DEPTH,
   type BrowserHome,
+  type CreateFolderRequest,
+  type DeleteRequest,
   type DirListingPage,
   type DirListingRequest,
   type FileOperationRequest,
+  type IpcError,
   type MutationOutcome,
   type NavigationTargetView,
   type OperationAccepted,
   type OperationProgress,
+  type RenameRequest,
   type UndoOutcome,
   type UndoState,
 } from "./contract";
@@ -155,6 +163,40 @@ const sampleUndoOutcome: UndoOutcome = {
   },
 };
 
+const sampleDeleteRequest: DeleteRequest = {
+  target: {
+    rootId: "drive-c",
+    segments: ["Users", "示例 用户", "Documents"],
+  },
+  entries: [
+    { id: "a1b2c3d4e5f60718", name: "项目资料" },
+    { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
+  ],
+};
+
+const sampleRenameRequest: RenameRequest = {
+  target: {
+    rootId: "drive-c",
+    segments: ["Users", "示例 用户", "Documents"],
+  },
+  entry: { id: "a1b2c3d4e5f60718", name: "draft.txt" },
+  newName: "final.txt",
+};
+
+const sampleCreateFolderRequest: CreateFolderRequest = {
+  target: {
+    rootId: "drive-c",
+    segments: ["Users", "示例 用户", "Documents"],
+  },
+  name: "新建文件夹",
+};
+
+const sampleIpcError: IpcError = {
+  code: "CONTRACT_VIOLATION",
+  messageKey: "ipc.error.operationEmpty",
+  params: { index: "1" },
+};
+
 describe("IPC 契约镜像", () => {
   it("请求形状与 Rust 快照一致", () => {
     expect(sampleRequest).toEqual(requestFixture);
@@ -194,6 +236,22 @@ describe("IPC 契约镜像", () => {
 
   it("撤销结果形状与 Rust 快照一致", () => {
     expect(sampleUndoOutcome).toEqual(undoOutcomeFixture);
+  });
+
+  it("删除请求形状与 Rust 快照一致", () => {
+    expect(sampleDeleteRequest).toEqual(deleteRequestFixture);
+  });
+
+  it("重命名请求形状与 Rust 快照一致", () => {
+    expect(sampleRenameRequest).toEqual(renameRequestFixture);
+  });
+
+  it("新建文件夹请求形状与 Rust 快照一致", () => {
+    expect(sampleCreateFolderRequest).toEqual(createFolderRequestFixture);
+  });
+
+  it("IPC 错误形状与 Rust 快照一致", () => {
+    expect(sampleIpcError).toEqual(ipcErrorFixture);
   });
 
   it("分页上限常量与 Rust 快照一致", () => {
