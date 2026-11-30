@@ -155,7 +155,12 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $proc = Start-Process -FilePath $ExePath -PassThru
 $coldStartMs = $null
 while ($sw.ElapsedMilliseconds -lt 20000) {
-    $proc.Refresh()
+    try { $proc.Refresh() } catch { break }
+    if ($proc.HasExited) {
+        Stop-BuddyX
+        Write-Output "ERROR: 应用启动后立即退出（缺少 WebView2 运行时或崩溃），无法测量"
+        exit 2
+    }
     if ($proc.MainWindowHandle -ne 0) { $coldStartMs = [int]$sw.ElapsedMilliseconds; break }
     Start-Sleep -Milliseconds 50
 }

@@ -1,2 +1,6 @@
 allowBuilds:
   lefthook: true
+
+# 依赖漏洞判定线（pnpm 12 从这里读，命令行 --audit-level 只是等价覆盖）
+audit:
+  level: high

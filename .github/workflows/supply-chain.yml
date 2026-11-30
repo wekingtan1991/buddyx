@@ -37,8 +37,8 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: pnpm audit（high 及以上失败）
-        run: pnpm audit --audit-level=high
+      - name: pnpm audit（high 及以上失败，级别见 pnpm-workspace.yaml）
+        run: pnpm audit
 
       - uses: taiki-e/install-action@v2
         with:

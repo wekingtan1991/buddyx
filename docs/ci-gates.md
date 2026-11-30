@@ -96,7 +96,7 @@ Actions → Perf Nightly → Run workflow → update_baseline = true
 
 `.github/workflows/supply-chain.yml`（每周一 + 依赖锁文件变更时）：
 
-- `pnpm audit --audit-level=high`
+- `pnpm audit`（判定线 `audit.level: high` 写在 `pnpm-workspace.yaml`，本地与 CI 同一套）
 - `cargo audit --file src-tauri/Cargo.lock`
 - Dependabot（`.github/dependabot.yml`）：npm / cargo / actions 三路，每周一提 PR，只提不合。
 

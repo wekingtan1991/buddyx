@@ -11,6 +11,9 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/icons/
 
+# 契约快照按字节比对，格式由 serde_json::to_string_pretty 决定，禁止 Prettier 改写
+src-tauri/tests/fixtures/
+
 # 一次性脚本与发布 payload
 .scratch/
 
