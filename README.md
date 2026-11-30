@@ -4,7 +4,7 @@
 
 Windows 文件管理器 —— 类 Explorer，但**内存占用低、使用流畅**。目标是可持续迭代的生产级产品，不是 demo。
 
-> 状态：🚧 阶段 0 · M0 实现期。脚手架（票 #4）、CI 门禁（票 #5）、主窗口真实目录枚举（票 #6）已落地；下一票 #7 面包屑 / 地址栏。
+> 状态：🚧 阶段 0 · M0 私测包准备期。票 #4~#8 已落地；票 #9 制作 NSIS 私测包，闸门 B 判定前不进 M1。分发说明见 [docs/private-test/README.md](docs/private-test/README.md)。
 
 ## 技术栈（[ADR-0001](docs/adr/0001-技术栈选择-tauri-react-rust.md)）
 

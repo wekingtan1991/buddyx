@@ -1,0 +1,61 @@
+name: 🧪 私测反馈（M0 安装包）
+description: 私测专用：记录真实使用行为与卡点；功能异常请另用 🐛 Bug 报告
+title: "[私测] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        私测阶段不接遥测，行为数据只能靠你如实填写。请用完几天再回来填，而不是收到安装包当天就交卷。
+  - type: input
+    id: build
+    attributes:
+      label: 安装包版本 / SHA-256 前 8 位
+      description: 见随包《私测分发说明与已知问题》
+      placeholder: "0.1.0-private.1 / abcdef12"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options:
+        - Windows 11
+        - Windows 10
+        - 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: revisit
+    attributes:
+      label: 后续是否主动再用
+      description: 这一项比任何「挺好用的」都重要，请按真实行为选
+      options:
+        - 当天用了，之后没再打开
+        - 第 2 天又主动打开
+        - 一周后还在用
+        - 两周后还在用
+        - 一直没能打开
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 实际拿它做了什么
+      description: 目录规模、用了多久、做完有没有切回资源管理器
+      placeholder: '例：打开 D:\photos（约 3 万张），滚动浏览了 10 分钟，之后切回资源管理器复制文件'
+    validations:
+      required: true
+  - type: textarea
+    id: blockers
+    attributes:
+      label: 卡点 / 最希望先补的能力
+      description: 请勿写「都要」，写最卡住你的那一件事
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图（可选）
+    validations:
+      required: false
