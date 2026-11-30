@@ -1,11 +1,7 @@
 {
   "target": {
     "rootId": "drive-local",
-    "segments": [
-      "Users",
-      "示例 用户",
-      "Documents"
-    ]
+    "segments": ["Users", "示例 用户", "Documents"]
   },
   "page": {
     "offset": 0,

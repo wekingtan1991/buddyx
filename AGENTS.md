@@ -2,7 +2,9 @@
 
 Windows 文件管理器（BuddyX）——类 Explorer，卖点是 **10 万文件的大目录打开即渲染、滚动 60fps**，内存占用品类第一梯队。Tauri 2 + React 19 + Rust。
 
-**当前状态：阶段 0 · M0 实现期**。脚手架（票 #4）已落地：`src/`（React + i18n + IPC 契约镜像）、`src-tauri/`（Rust 契约与命令骨架）可跑通 `pnpm tauri dev`。M0 功能从票 #6 起，lint / CI 门禁由票 #5 补齐——在 #5 落地前不要假设仓库里有 ESLint / Prettier 配置。
+**当前状态：阶段 0 · M0 实现期**。脚手架（票 #4）与 lint / CI 门禁（票 #5）均已落地：
+`src/`（React + i18n + IPC 契约镜像）、`src-tauri/`（Rust 契约与命令骨架）可跑通 `pnpm tauri dev`。
+M0 功能从票 #6 起；门禁规则见 `docs/ci-gates.md`。
 
 ## 导航：按此顺序取上下文
 
@@ -12,7 +14,8 @@ Windows 文件管理器（BuddyX）——类 Explorer，卖点是 **10 万文件
    - `0001` 技术栈与版本 —— `0002` 裸文件系统路线（右键菜单全自绘、永不接第三方 Shell 扩展）—— `0003` 撤销与事务语义 —— `0004` 打包更新（NSIS + updater，代码签名暂缓）—— `0005` 性能预算 v2（**度量口径即验收线**）
 4. **`docs/specs/0001-阶段2访谈结论.md`**——产品决策一览 + 非目标清单 + 原型定案。做功能票前读它，免得实现一个「v1 明确不做」的东西。
 5. **`docs/reports/M(-1)技术栈验证实验报告.md`**——只在碰性能度量、预算校准、CI perf 脚本时读（§6 记着度量脚本与 WMI/CI 噪声的坑）。
-6. **`prototype/main-ui/index.html`**——仅作 UI 布局参考（变体 A = 默认形态基线，D 的跨栏操作已并入）。**原型在 `prototype/main-ui` 分支，main 里没有这个目录**：`git show prototype/main-ui:prototype/main-ui/index.html`。代码不复用，正式实现是 React + Tailwind 重写。
+6. **`docs/ci-gates.md`**——门禁与 CI 的唯一说明：钩子跑什么、四道 required checks 是什么、性能硬门禁怎么跑、夜间基线怎么刷新。
+7. **`prototype/main-ui/index.html`**——仅作 UI 布局参考（变体 A = 默认形态基线，D 的跨栏操作已并入）。**原型在 `prototype/main-ui` 分支，main 里没有这个目录**：`git show prototype/main-ui:prototype/main-ui/index.html`。代码不复用，正式实现是 React + Tailwind 重写。
 
 **写代码前读 `docs/coding-standards.md`**——它是 code-review「Standards 轴」的唯一依据：§1–§2 通用、§3 Rust、§4 TS/React、§5 机器已覆盖项免人工评审、§6 安全红线、§7 路径红线、§8 架构红线。
 
@@ -29,12 +32,15 @@ pnpm build          # tsc --noEmit + vite build
 pnpm typecheck      # 仅类型检查
 pnpm test           # Vitest：IPC 契约镜像 vs Rust 快照
 pnpm test:rust      # cargo test：契约快照 + 契约校验单测
+pnpm lint           # ESLint（含 react-hooks / React Compiler 规则）
+pnpm format:check   # Prettier 排版检查（写回用 pnpm format）
 pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
+pnpm perf:check     # 本地性能硬门禁（release 构建后跑；≤110MB / ≤1.5s）
 ```
 
 - **改 IPC 契约要同时改两处**：Rust 权威定义 `src-tauri/src/contract/`，TS 镜像 `src/ipc/contract.ts`，快照在 `src-tauri/tests/fixtures/`。只改一边两侧测试都会红，流程见 `docs/ipc-contract.md`。
-- ESLint / Prettier / lefthook / PR CI 由票 #5 落地；在那之前 `pnpm lint:rust` 是唯一 lint 入口，别自己发明命令。
-- `gh` 可能不在本机 shell 的 PATH：用完整路径 `C:\Program Files\GitHub CLI\gh.exe`。
+- **提交钩子**由 `pnpm install` 自动安装（lefthook）：pre-commit 只跑 staged 文件的 prettier/eslint/rustfmt，pre-push 跑 typecheck + clippy。全量测试留给 CI。钩子规则见 `docs/ci-gates.md`。
+- **`gh` 可能不在本机 shell 的 PATH**：用完整路径 `C:\Program Files\GitHub CLI\gh.exe`。
 - `.scratch/` 是发布票图用的一次性脚本与 payload（已 gitignore），可弃，不要拿它当事实来源。
 
 ## 禁区（硬红线）
@@ -50,6 +56,7 @@ pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
 ## 工作纪律
 
 - **一票一会话**：一张票一个会话；中断或会话变长先 `/handoff` 写交接文档再走。**M0/M1 的票串行推进**，不并行实现多张。
+- **main 禁直推**：全部改动走 PR，四道 required checks（`lint` / `test` / `build` / `perf-smoke`）全绿才合。紧急豁免流程见 `docs/ci-gates.md` §6，别用 `--force` 掩盖问题。
 - **一票一 PR**，squash merge；Conventional Commits `type(scope): 描述`，scope 用 `ipc` / `ui` / `fs` / `undo` / `ci` / `docs`。CHANGELOG 由 git-cliff 生成，不手写。
 - **三盏红灯**：① M(-1) 超预算——已按 ADR-0005 重校准关闭；② **私测 2 周无留存 → 改 wedge、不堆功能**（闸门 B，未过）；③ alpha 依赖——未触碰。撞灯即停，不改路线硬推。
 - **性能硬门禁只在本地固定环境度量**，CI 只跑宽松冒烟（ADR-0005「CI 度量可靠性」）。预算按「场景 + p95」定义，不用均值——均值掩盖卡顿。

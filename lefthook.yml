@@ -1,0 +1,33 @@
+# lefthook —— 提交前守门（路线图 §8）
+#
+# 原则：pre-commit 只碰 staged 文件，目标是秒级；全量测试与构建留给 CI。
+# 规则来源：coding-standards §5（lint 已覆盖项免人工评审）。改这里要同步 §5 工具表。
+
+min_version: 2.2.4
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: prettier
+      glob: "*.{ts,tsx,js,jsx,mjs,json,css,md}"
+      run: pnpm exec prettier --write --ignore-unknown {staged_files}
+      stage_fixed: true
+
+    - name: eslint
+      glob: "*.{ts,tsx,js,jsx,mjs}"
+      run: pnpm exec eslint --max-warnings=0 --no-warn-ignored {staged_files}
+
+    - name: rustfmt
+      glob: "*.rs"
+      run: rustfmt --edition 2024 --check {staged_files}
+
+# 推送前补两道「整仓级」检查：它们需要完整类型/依赖图，不适合放 pre-commit。
+# 全量测试（vitest / cargo test）只在 CI 跑，见 .github/workflows/ci.yml。
+pre-push:
+  parallel: true
+  jobs:
+    - name: typecheck
+      run: pnpm typecheck
+
+    - name: clippy
+      run: pnpm lint:rust

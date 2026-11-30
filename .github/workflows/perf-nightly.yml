@@ -1,0 +1,87 @@
+# 夜间性能基准 —— 同 runner 相对基线比较，不用绝对阈值（ADR-0005）
+#
+# 为什么不用绝对阈值：GitHub 共享 runner 的 CPU/内存/磁盘噪声大，绝对数字会假红。
+# 这里只回答一个问题：同一类 runner 上，今晚比基线慢/胖了多少？
+#
+# 基线文件 tools/perf/baseline.ci.json 由本工作流 -WriteBaseline 产出后人工提交，
+# 保证「基线」与「当前」来自同类 runner；跨 runner 的数字不可比。
+name: Perf Nightly
+
+on:
+  schedule:
+    # 18:00 UTC = 02:00 Asia/Shanghai
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      update_baseline:
+        description: "把本次结果写成新基线（下载 artifact 后人工提交）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: perf-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  perf-nightly:
+    name: perf-nightly
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: pnpm tauri build --no-bundle
+
+      - name: 基准对比（回归 >30% 判失败）
+        shell: pwsh
+        run: |
+          $perfArgs = @(
+            "-Mode", "nightly",
+            "-IdleSeconds", "10",
+            "-MaxRegressionPercent", "30",
+            "-MaxColdStartRegressionPercent", "100",
+            "-ResultJsonPath", "perf-nightly.json"
+          )
+          if ("${{ inputs.update_baseline }}" -eq "true") { $perfArgs += "-WriteBaseline" }
+          ./tools/perf/perf-check.ps1 @perfArgs
+
+      - name: 结果写入 job summary
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path perf-nightly.json) {
+            "## Perf nightly" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content perf-nightly.json | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-nightly-${{ github.run_number }}
+          path: |
+            perf-nightly.json
+            tools/perf/baseline.ci.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -9,8 +9,13 @@
   --accent: #b4532a;
 
   font-family:
-    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
-    "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    "Noto Sans SC",
+    "Microsoft YaHei UI",
+    sans-serif;
   font-size: 15px;
   line-height: 1.55;
 

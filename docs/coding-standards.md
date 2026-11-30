@@ -22,12 +22,12 @@
 
 ### 3.1 命名
 
-| 条目 | 约定 | 示例 |
-|---|---|---|
-| 类型 / 枚举变体 | `UpperCamelCase` | `FileEntry`, `UndoScope` |
-| 结构体字段 / 函数 / 方法 / 局部变量 / 宏 | `snake_case` | `entry_id`, `read_dir_entries()` |
-| 常量 / 不可变 static | `SCREAMING_SNAKE_CASE` | `MAX_PAGE_SIZE` |
-| 模块文件名 | `snake_case` | `file_ops.rs` |
+| 条目                                     | 约定                   | 示例                             |
+| ---------------------------------------- | ---------------------- | -------------------------------- |
+| 类型 / 枚举变体                          | `UpperCamelCase`       | `FileEntry`, `UndoScope`         |
+| 结构体字段 / 函数 / 方法 / 局部变量 / 宏 | `snake_case`           | `entry_id`, `read_dir_entries()` |
+| 常量 / 不可变 static                     | `SCREAMING_SNAKE_CASE` | `MAX_PAGE_SIZE`                  |
+| 模块文件名                               | `snake_case`           | `file_ops.rs`                    |
 
 - 保留字冲突用原始标识符 `r#type` 或尾随下划线 `type_`，**禁止拼错绕过**（如 `krate`）。
 - 避免 `#[path]` 注解，按模块自然布局组织。
@@ -66,12 +66,12 @@
 
 ### 4.1 命名与类型
 
-| 条目 | 约定 | 示例 |
-|---|---|---|
-| 变量 / 函数 | `camelCase` | `entryList`, `openEntry()` |
-| 组件 / 类型 / 接口 / 枚举 | `PascalCase` | `BreadcrumbBar`, `EntryKind` |
-| 常量 | `UPPER_SNAKE_CASE` | `DEFAULT_PAGE_SIZE` |
-| 文件 | 组件 `PascalCase.tsx`，hooks `useXxx.ts`，工具 `camelCase.ts` | `TabStrip.tsx`, `useDaemonWs.ts` |
+| 条目                      | 约定                                                          | 示例                             |
+| ------------------------- | ------------------------------------------------------------- | -------------------------------- |
+| 变量 / 函数               | `camelCase`                                                   | `entryList`, `openEntry()`       |
+| 组件 / 类型 / 接口 / 枚举 | `PascalCase`                                                  | `BreadcrumbBar`, `EntryKind`     |
+| 常量                      | `UPPER_SNAKE_CASE`                                            | `DEFAULT_PAGE_SIZE`              |
+| 文件                      | 组件 `PascalCase.tsx`，hooks `useXxx.ts`，工具 `camelCase.ts` | `TabStrip.tsx`, `useDaemonWs.ts` |
 
 - 使用 `number` / `string` / `boolean` / `symbol` / `object`，**禁用包装类型** `Number` / `String` / `Boolean` / `Symbol` / `Object`。
 - **禁用 `any`**（迁移期除外），未知类型用 `unknown` 并收窄；回调忽略返回值用 `() => void`；能用联合类型就不写重载堆叠。
@@ -104,13 +104,14 @@
 
 **人工评审只看机器管不了的**：语义正确性、架构与 ADR 一致性、边界条件、命名意图、注释密度（§3.4）、安全红线（§6/§7）、依赖选择（`unwrap` 等 restriction lint）、测试是否覆盖真实行为。
 
-| 工具 | 覆盖项（人工免审） | 门禁 |
-|---|---|---|
-| `cargo fmt` | Rust 缩进 / 列宽 / 换行 / trailing comma / 属性格式 | `cargo fmt --check` |
-| `cargo clippy` | Rust 惯用法 / 常见逻辑错误 / 性能陷阱 | `cargo clippy --all-targets -- -D warnings` |
-| ESLint 9 flat config | TS/React 代码规则、react-hooks、react-compiler | PR CI lint job |
-| Prettier | TS/TSX/CSS/JSON/MD 排版 | pre-commit（staged）+ CI |
-| `tsc --noEmit` | 类型错误 | PR CI lint job |
+| 工具                 | 覆盖项（人工免审）                                                                                                                                     | 门禁                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `cargo fmt`          | Rust 缩进 / 列宽 / 换行 / trailing comma / 属性格式                                                                                                    | `cargo fmt --check`                               |
+| `cargo clippy`       | Rust 惯用法 / 常见逻辑错误 / 性能陷阱                                                                                                                  | `cargo clippy --all-targets -- -D warnings`       |
+| ESLint 9 flat config | TS/React 代码规则、react-hooks、React Compiler 规则（`eslint-plugin-react-hooks` v7 内置；`eslint-plugin-react-compiler` 仍是 RC，按 ADR-0001 不引入） | pre-commit（staged）+ PR CI lint job              |
+| Prettier             | TS/TSX/JS/JSON/CSS/MD 排版                                                                                                                             | pre-commit（staged，自动写回）+ CI `format:check` |
+| `tsc --noEmit`       | 类型错误                                                                                                                                               | pre-push + PR CI lint job                         |
+| `perf-check.ps1`     | 空闲内存 ≤110MB / 冷启动 ≤1.5s（ADR-0005 口径）                                                                                                        | 本地 `pnpm perf:check`；CI 只跑宽松冒烟           |
 
 - 上表覆盖项由票 #5（0d，lint/CI 基线）统一维护；**表中条目即人工免审边界**，§3.2 / §4.2 的格式条款只是对同一规则的意图说明，不构成第二套标准。
 - 明确不在机器覆盖内的条款（如 §3.3 的 restriction lint、§3.4 的注释密度）才进入人工评审，不存在「既非机器判、又不人工判」的悬空规则。

@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+
+# 锁文件由包管理器维护，不做格式化
+pnpm-lock.yaml
+
+# Rust / Tauri 生成物
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/
+
+# 一次性脚本与发布 payload
+.scratch/
+
+# 本机 agent 状态
+.workbuddy/

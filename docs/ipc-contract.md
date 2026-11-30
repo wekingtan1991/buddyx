@@ -4,15 +4,15 @@
 
 ## 谁在哪里
 
-| 位置 | 角色 |
-|---|---|
-| `src-tauri/src/contract/mod.rs` | 权威定义：DTO、错误码、分页上限、请求校验 |
-| `src-tauri/src/commands/` | 命令层：把契约请求转成后端行为，错误一律用 `IpcError` |
-| `src/ipc/contract.ts` | TS 镜像：类型 + 常量，不引入独立语义 |
-| `src/ipc/client.ts` | 前端调用封装（typed `invoke`） |
-| `src-tauri/tests/fixtures/*.json` | 契约快照：Rust 序列化结果与 TS 样例共用的唯一对照物 |
-| `src-tauri/tests/contract_snapshot.rs` | Rust 侧：序列化结果 == 快照 |
-| `src/ipc/contract.test.ts` | TS 侧：镜像样例 == 同一份快照 |
+| 位置                                   | 角色                                                  |
+| -------------------------------------- | ----------------------------------------------------- |
+| `src-tauri/src/contract/mod.rs`        | 权威定义：DTO、错误码、分页上限、请求校验             |
+| `src-tauri/src/commands/`              | 命令层：把契约请求转成后端行为，错误一律用 `IpcError` |
+| `src/ipc/contract.ts`                  | TS 镜像：类型 + 常量，不引入独立语义                  |
+| `src/ipc/client.ts`                    | 前端调用封装（typed `invoke`）                        |
+| `src-tauri/tests/fixtures/*.json`      | 契约快照：Rust 序列化结果与 TS 样例共用的唯一对照物   |
+| `src-tauri/tests/contract_snapshot.rs` | Rust 侧：序列化结果 == 快照                           |
+| `src/ipc/contract.test.ts`             | TS 侧：镜像样例 == 同一份快照                         |
 
 ## 改契约的流程
 
