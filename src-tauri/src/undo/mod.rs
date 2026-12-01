@@ -9,6 +9,6 @@ pub mod stack;
 
 pub use apply::{UndoReport, apply};
 pub use stack::{
-    DeletedItem, MoveBackItem, RemoveCreatedItem, RenameBackItem, UNDO_CAPACITY, UndoAction,
-    UndoService, UndoStack, UndoStep,
+    DeletedItem, MoveBackItem, OverwrittenItem, RemoveCreatedItem, RenameBackItem, UNDO_CAPACITY,
+    UndoAction, UndoService, UndoStack, UndoStep,
 };

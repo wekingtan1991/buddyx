@@ -14,12 +14,14 @@ use std::thread;
 use std::time::Duration;
 
 use crate::contract::{
-    EntryKind, FailureKind, FileOperationRequest, IpcError, OperationFailure, OperationKind,
-    OperationProgress, TransactionState,
+    ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, EntryKind, FailureKind,
+    FileOperationRequest, IpcError, OperationFailure, OperationKind, OperationProgress,
+    TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
-use crate::fs::{listing, mutations, roots};
+use crate::fs::staging::{StagedBackup, StagingArea};
+use crate::fs::{listing, media, mutations, names, roots};
 
 /// 文件被锁时的重试次数（不含首次尝试）。
 const LOCK_RETRY_ATTEMPTS: u32 = 3;
@@ -38,23 +40,45 @@ pub struct ResolvedEntry {
     pub destination: PathBuf,
 }
 
-/// 对一组已解析条目执行复制或移动。
+/// 一条成功落地的条目：供命令层登记撤销。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedEntry {
+    pub entry_id: String,
+    pub name: String,
+    pub kind: EntryKind,
+    /// 最终落地的目标路径（keepBoth 时是改名后的路径）。
+    pub destination: PathBuf,
+    /// 被这条操作覆盖的旧文件备份；只有 `overwrite` 策略冲突时才有值。
+    pub staged: Option<StagedBackup>,
+}
+
+/// 执行结果：进度 + 成功条目明细（含暂存备份）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionOutcome {
+    pub progress: OperationProgress,
+    /// 与 progress.completed 对应的成功条目；取消/失败的不在内。
+    pub completed_entries: Vec<CompletedEntry>,
+}
+
+/// 对一组已解析条目执行复制或移动（票 #12：带同名冲突策略）。
 ///
 /// # 参数
 /// `cancel` 由调用方持有，置为 `true` 后执行器在下一个条目边界停止；已完成的
-/// 条目不会回滚（回滚是撤销栈的职责）。`on_progress` 在每个条目边界收到快照，
-/// 命令层据此向前端 emit Tauri 事件。
+/// 条目不会回滚（回滚是撤销栈的职责）。`on_progress` 在每个条目边界收到快照。
+/// `staging` 是会话级暂存区，`policy` 决定同名冲突怎么处理。
 ///
 /// # 返回
-/// 最终进度快照。任何条目失败都会记录到 `failures` 并继续处理后续条目，
-/// 因此一个 Transaction 可能以 `PartiallyCompleted` 结束。
+/// 进度快照 + 成功条目明细（含被覆盖旧文件的备份句柄）。任何条目失败都会
+/// 记录到 `failures` 并继续处理后续条目。
 pub fn execute<F>(
     operation_id: &str,
     kind: OperationKind,
     entries: &[ResolvedEntry],
     cancel: &AtomicBool,
+    staging: &StagingArea,
+    policy: &ConflictPolicy,
     mut on_progress: F,
-) -> OperationProgress
+) -> ExecutionOutcome
 where
     F: FnMut(&OperationProgress),
 {
@@ -69,27 +93,76 @@ where
         current_name: String::new(),
         failures: Vec::new(),
     };
+    let mut completed_entries = Vec::new();
     on_progress(&progress);
 
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             progress.state = TransactionState::Cancelled;
             progress.current_name.clear();
             on_progress(&progress);
-            return progress;
+            return ExecutionOutcome {
+                progress,
+                completed_entries,
+            };
         }
 
         progress.current_name = entry.name.clone();
         on_progress(&progress);
 
-        let attempted = match kind {
-            OperationKind::Copy => {
-                copy_entry(&entry.source, &entry.destination, cancel, &mut |child| {
-                    progress.current_name = child.to_owned();
-                    on_progress(&progress);
-                })
+        let conflict = verbose_exists(&entry.destination);
+        let resolution = if conflict {
+            policy.resolution_for(&entry.id)
+        } else {
+            ConflictResolution::Skip
+        };
+
+        // keepBoth 会把落点改名，避免覆盖目标。
+        let destination = if conflict && resolution == ConflictResolution::KeepBoth {
+            if let Some(parent) = entry.destination.parent() {
+                names::keep_both_path(parent, &entry.name)
+            } else {
+                entry.destination.clone()
             }
-            OperationKind::Move => move_entry(&entry.source, &entry.destination, cancel),
+        } else {
+            entry.destination.clone()
+        };
+
+        // 先备好暂存：overwrite 时必须在写入新文件之前把旧文件移走。
+        let staged = if conflict && resolution == ConflictResolution::Overwrite {
+            match staging.stage(
+                &format!("{operation_id}#{index}"),
+                &entry.destination,
+                &entry.name,
+                entry.kind,
+            ) {
+                Ok(backup) => Some(backup),
+                Err(failure) => {
+                    record_failure(&mut progress, entry, failure);
+                    on_progress(&progress);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        let attempted = if conflict && resolution == ConflictResolution::Skip {
+            // 既有语义：同名视为跳过，不改写目标。
+            Err(EntryFailure::new(
+                FailureKind::NameConflict,
+                "ipc.error.operation.nameConflict",
+            ))
+        } else {
+            match kind {
+                OperationKind::Copy => {
+                    copy_entry(&entry.source, &destination, cancel, &mut |child| {
+                        progress.current_name = child.to_owned();
+                        on_progress(&progress);
+                    })
+                }
+                OperationKind::Move => move_entry(&entry.source, &destination, cancel),
+            }
         };
 
         // 取消导致的中断不计为失败：Transaction 状态已是 Cancelled。
@@ -97,21 +170,30 @@ where
             progress.state = TransactionState::Cancelled;
             progress.current_name.clear();
             on_progress(&progress);
-            return progress;
+            return ExecutionOutcome {
+                progress,
+                completed_entries,
+            };
         }
 
         match attempted {
-            Ok(()) => progress.completed += 1,
-            Err(failure) => {
-                let failure = OperationFailure {
+            Ok(()) => {
+                progress.completed += 1;
+                completed_entries.push(CompletedEntry {
                     entry_id: entry.id.clone(),
                     name: entry.name.clone(),
-                    kind: failure.kind,
-                    message_key: failure.message_key.to_owned(),
-                    holder: failure.holder,
-                };
-                progress.failed += 1;
-                progress.failures.push(failure);
+                    kind: entry.kind,
+                    destination: destination.clone(),
+                    staged,
+                });
+            }
+            Err(failure) => {
+                // 暂存了但写入失败：旧文件还在暂存区，撤销栈没登记这一步，
+                // 必须主动把旧文件移回原位，绝不能让数据悬空。
+                if let Some(backup) = staged {
+                    let _ = staging.restore(&backup.key, &entry.destination);
+                }
+                record_failure(&mut progress, entry, failure);
             }
         }
         // 条目一结束就上报：取消信号必须在下一个条目边界前被看到。
@@ -129,7 +211,21 @@ where
         TransactionState::Failed
     };
     on_progress(&progress);
-    progress
+    ExecutionOutcome {
+        progress,
+        completed_entries,
+    }
+}
+
+fn record_failure(progress: &mut OperationProgress, entry: &ResolvedEntry, failure: EntryFailure) {
+    progress.failures.push(OperationFailure {
+        entry_id: entry.id.clone(),
+        name: entry.name.clone(),
+        kind: failure.kind,
+        message_key: failure.message_key.to_owned(),
+        holder: failure.holder,
+    });
+    progress.failed += 1;
 }
 
 /// 校验请求并把 id 解析成真实路径对。
@@ -165,6 +261,27 @@ pub fn resolve_entries(request: &FileOperationRequest) -> Result<Vec<ResolvedEnt
     }
 
     Ok(resolved)
+}
+
+/// 提交前探测同名冲突：后端解析真实路径并逐个检查目标是否已存在。
+///
+/// 只做只读检查，不修改文件系统。返回的 `conflicts` 与请求 entries 同序，
+/// 前端据此弹对话框；`medium` 让前端在删除场景决定是否强确认。
+pub fn probe_conflicts(request: &FileOperationRequest) -> Result<ConflictProbe, IpcError> {
+    let entries = resolve_entries(request)?;
+    let destination_root = roots::resolve_target(&request.destination)?;
+    let conflicts = entries
+        .into_iter()
+        .filter(|entry| verbose_exists(&entry.destination))
+        .map(|entry| ConflictEntry {
+            entry_id: entry.id,
+            name: entry.name,
+        })
+        .collect();
+    Ok(ConflictProbe {
+        conflicts,
+        medium: media::medium_of(&destination_root),
+    })
 }
 
 /// 请求是否指向自己复制/移动到自己——这类操作没有意义，命令层提前拒绝。
@@ -355,6 +472,10 @@ mod tests {
         }
     }
 
+    fn staging_for(dir: &std::path::Path) -> StagingArea {
+        StagingArea::with_root(dir.join("staging")).expect("测试暂存区")
+    }
+
     #[test]
     fn copies_all_entries_and_reports_completed() {
         let dir = tempfile::tempdir().expect("临时目录");
@@ -371,13 +492,17 @@ mod tests {
         ];
         let snapshots: std::cell::RefCell<Vec<OperationProgress>> =
             std::cell::RefCell::new(Vec::new());
+        let staging = staging_for(dir.path());
         let progress = execute(
             "op-1",
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
+            &staging,
+            &ConflictPolicy::default(),
             |snapshot| snapshots.borrow_mut().push(snapshot.clone()),
-        );
+        )
+        .progress;
 
         assert_eq!(progress.state, TransactionState::Completed);
         assert_eq!(progress.completed, 2);
@@ -402,13 +527,17 @@ mod tests {
             entry("a.txt", &source, &destination),
             entry("b.txt", &source, &destination),
         ];
+        let staging = staging_for(dir.path());
         let progress = execute(
             "op-2",
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
+            &staging,
+            &ConflictPolicy::default(),
             |_| {},
-        );
+        )
+        .progress;
 
         assert_eq!(progress.state, TransactionState::PartiallyCompleted);
         assert_eq!(progress.completed, 1);
@@ -431,13 +560,17 @@ mod tests {
         std::fs::write(source.join("日历.md"), b"note").expect("测试文件");
 
         let entries = vec![entry("日历.md", &source, &destination)];
+        let staging = staging_for(dir.path());
         let progress = execute(
             "op-3",
             OperationKind::Move,
             &entries,
             &AtomicBool::new(false),
+            &staging,
+            &ConflictPolicy::default(),
             |_| {},
-        );
+        )
+        .progress;
 
         assert_eq!(progress.state, TransactionState::Completed);
         assert!(!source.join("日历.md").exists());
@@ -459,11 +592,21 @@ mod tests {
             entry("a.txt", &source, &destination),
             entry("b.txt", &source, &destination),
         ];
-        let progress = execute("op-4", OperationKind::Copy, &entries, &cancel, |snapshot| {
-            if snapshot.completed == 1 {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        });
+        let staging = staging_for(dir.path());
+        let progress = execute(
+            "op-4",
+            OperationKind::Copy,
+            &entries,
+            &cancel,
+            &staging,
+            &ConflictPolicy::default(),
+            |snapshot| {
+                if snapshot.completed == 1 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .progress;
 
         assert_eq!(progress.state, TransactionState::Cancelled);
         assert_eq!(progress.completed, 1);
@@ -483,18 +626,136 @@ mod tests {
 
         let mut item = entry("项目 😀 资料", &source, &destination);
         item.kind = EntryKind::Directory;
+        let staging = staging_for(dir.path());
         let progress = execute(
             "op-5",
             OperationKind::Copy,
             &[item],
             &AtomicBool::new(false),
+            &staging,
+            &ConflictPolicy::default(),
             |_| {},
-        );
+        )
+        .progress;
 
         assert_eq!(progress.state, TransactionState::Completed);
         assert_eq!(
             std::fs::read(destination.join("项目 😀 资料").join("报告.txt")).unwrap(),
             b"docx"
         );
+    }
+
+    #[test]
+    fn overwrite_stages_the_old_file_before_writing_the_new_one() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        std::fs::write(source.join("a.txt"), b"new").expect("新文件");
+        std::fs::write(destination.join("a.txt"), b"old").expect("旧文件");
+
+        let entries = vec![entry("a.txt", &source, &destination)];
+        let staging = staging_for(dir.path());
+        let policy = ConflictPolicy {
+            default: ConflictResolution::Overwrite,
+            overrides: std::collections::BTreeMap::new(),
+        };
+        let outcome = execute(
+            "op-overwrite",
+            OperationKind::Copy,
+            &entries,
+            &AtomicBool::new(false),
+            &staging,
+            &policy,
+            |_| {},
+        );
+
+        assert_eq!(outcome.progress.state, TransactionState::Completed);
+        assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"new");
+        assert_eq!(outcome.completed_entries.len(), 1);
+        let backup = outcome.completed_entries[0]
+            .staged
+            .as_ref()
+            .expect("覆盖必须留下暂存备份");
+        assert_eq!(backup.name, "a.txt");
+        assert_eq!(staging.usage().items, 1);
+    }
+
+    #[test]
+    fn keep_both_writes_a_second_file_without_touching_the_original() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        std::fs::write(source.join("报告.txt"), b"new").expect("新文件");
+        std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+        let entries = vec![entry("报告.txt", &source, &destination)];
+        let staging = staging_for(dir.path());
+        let policy = ConflictPolicy {
+            default: ConflictResolution::KeepBoth,
+            overrides: std::collections::BTreeMap::new(),
+        };
+        let outcome = execute(
+            "op-keep",
+            OperationKind::Copy,
+            &entries,
+            &AtomicBool::new(false),
+            &staging,
+            &policy,
+            |_| {},
+        );
+
+        assert_eq!(outcome.progress.state, TransactionState::Completed);
+        assert_eq!(std::fs::read(destination.join("报告.txt")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(destination.join("报告 (2).txt")).unwrap(),
+            b"new"
+        );
+        assert!(outcome.completed_entries[0].staged.is_none());
+        assert_eq!(staging.usage().items, 0);
+    }
+
+    #[test]
+    fn per_entry_override_beats_the_default_resolution() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        std::fs::write(source.join("a.txt"), b"new").expect("a 新文件");
+        std::fs::write(source.join("b.txt"), b"new-b").expect("b 新文件");
+        std::fs::write(destination.join("a.txt"), b"old-a").expect("a 旧文件");
+        std::fs::write(destination.join("b.txt"), b"old-b").expect("b 旧文件");
+
+        let entries = vec![
+            entry("a.txt", &source, &destination),
+            entry("b.txt", &source, &destination),
+        ];
+        let staging = staging_for(dir.path());
+        let policy = ConflictPolicy {
+            default: ConflictResolution::Skip,
+            overrides: std::collections::BTreeMap::from([(
+                "id-a.txt".to_owned(),
+                ConflictResolution::Overwrite,
+            )]),
+        };
+        let outcome = execute(
+            "op-override",
+            OperationKind::Copy,
+            &entries,
+            &AtomicBool::new(false),
+            &staging,
+            &policy,
+            |_| {},
+        );
+
+        assert_eq!(outcome.progress.completed, 1);
+        assert_eq!(outcome.progress.failed, 1);
+        assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"new");
+        assert_eq!(std::fs::read(destination.join("b.txt")).unwrap(), b"old-b");
+        assert_eq!(staging.usage().items, 1);
     }
 }

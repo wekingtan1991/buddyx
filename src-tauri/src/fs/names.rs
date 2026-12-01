@@ -47,6 +47,22 @@ pub fn conflict_path(dir: &Path, name: &str) -> PathBuf {
     ))
 }
 
+/// 为「保留两者」生成空闲路径：`原名 (2).ext`，仍占用则递增序号。
+///
+/// 与 `unique_child_path` 的区别：序号插在扩展名之前（`报告 (2).docx`），
+/// 而不是追加在整个名字后面——后者会变成 `报告.docx (2)`，不符合 Windows
+/// 资源管理器的命名习惯。
+pub fn keep_both_path(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = split_extension(name);
+    for attempt in 2..=MAX_ATTEMPTS {
+        let candidate = dir.join(format!("{stem} ({attempt}){ext}"));
+        if !verbose_exists(&candidate) {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem} ({}){ext}", std::process::id()))
+}
+
 /// 为新建文件夹生成空闲路径：`base`，被占用则 `base (2)`、`base (3)`…
 pub fn unique_child_path(dir: &Path, base: &str) -> PathBuf {
     let first = dir.join(base);
@@ -92,6 +108,26 @@ mod tests {
         assert_eq!(
             second.file_name().and_then(|name| name.to_str()),
             Some("报告 2026 (冲突恢复 2).docx")
+        );
+    }
+
+    #[test]
+    fn keep_both_names_insert_the_number_before_the_extension() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let original = dir.path().join("报告.docx");
+        std::fs::write(&original, b"original").expect("占用原名");
+
+        let first = keep_both_path(dir.path(), "报告.docx");
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some("报告 (2).docx")
+        );
+
+        std::fs::write(&first, b"occupied").expect("占用 (2)");
+        let second = keep_both_path(dir.path(), "报告.docx");
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("报告 (3).docx")
         );
     }
 

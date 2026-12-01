@@ -22,10 +22,12 @@
 | `list_directory_page`        | 按页枚举：后端扫描 + 排序 + 分页，返回 `DirListingPage`     |
 | `resolve_navigation_target`  | 解析地址栏里用户原样输入的文本，返回 `NavigationTargetView` |
 | `describe_navigation_target` | 把逻辑目标格式化为地址栏显示文本，不访问磁盘                |
-| `start_file_operation`       | 提交复制/移动 Transaction，后台队列执行，立即返回回执       |
+| `probe_conflicts`            | 提交前只读探测同名冲突 + 目标介质，返回 `ConflictProbe`     |
+| `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执   |
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效             |
 | `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`               |
-| `delete_entries`             | 删除选中条目到回收站，返回逐条结果                          |
+| `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                    |
+| `delete_entries`             | 固定盘进回收站；不可回收介质须 `allowPermanent` 才永久删除  |
 | `rename_entry`               | 重命名单个条目（单名称片段）                                |
 | `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                    |
 | `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                  |
@@ -50,6 +52,16 @@
 - **撤销结果**：`{ kind, completed, skipped, failures, renames, state }`；`state` 是撤销后的栈状态，前端不必再单独查询。
 - **失败分类**：`NOT_IN_TRASH`（回收站条目已被清空/手动删除）、`DIRECTORY_NOT_EMPTY`（撤销新建时目录里已有用户内容）新增于 `FailureKind`。
 - **不夹带路径**：变更/撤销结果只有名称片段、计数与 i18n key；`contract_snapshot.rs` 有专门测试守这条。
+
+## 同名冲突与覆盖暂存（票 #12）
+
+- **探测先行**：粘贴前调 `probe_conflicts`，后端按真实路径逐个检查目标是否同名；前端只展示结果并收集用户决策（跳过 / 覆盖 / 保留两者 + 应用到全部），不接触路径。
+- **冲突策略随请求提交**：`FileOperationRequest.conflictPolicy` 带 `default`（应用到全部）与 `overrides`（按条目 id）；缺省按 `skip`，兼容旧前端。
+- **覆盖**：旧文件先 move 进磁盘暂存区（`%LOCALAPPDATA%\buddyx\staging`），再写新文件；写入失败时旧文件自动移回原位，绝不悬空。
+- **暂存区参数**：100 项 / 512 MiB 双上限（FIFO 淘汰最旧）、30 天兜底清理、会话内有效（重启即清）。撤销步被挤出栈时同步丢弃对应备份。
+- **覆盖撤销**：`UndoKind = overwrite`；旧文件从暂存区移回，原位被占用则改名 `原名 (冲突恢复).ext` 并回传 `renames`，**新文件保留**。移动+覆盖合成一步撤销。
+- **保留两者**：目标改名 `原名 (2).ext`（序号插在扩展名前），不碰暂存区。
+- **不可回收介质**：`probe_delete_target` 返回 `permanent=true` 时前端弹强确认并明示「不可恢复」；确认后 `delete_entries` 带 `allowPermanent=true` 永久删除，不进回收站、不进撤销栈。
 
 ## 改契约的流程
 

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use crate::contract::{EntryKind, UndoKind, UndoState};
@@ -49,6 +49,17 @@ pub struct RemoveCreatedItem {
     pub name: String,
 }
 
+/// 一个被覆盖的旧文件：撤销时从暂存区移回 `path`（票 #12）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverwrittenItem {
+    /// 暂存区里的不透明键（纯序号，不含路径）。
+    pub staging_key: String,
+    /// 被覆盖前的原路径。
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: EntryKind,
+}
+
 /// 一步撤销的反向动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoAction {
@@ -56,6 +67,13 @@ pub enum UndoAction {
     MoveBack(Vec<MoveBackItem>),
     RenameBack(RenameBackItem),
     RemoveCreated(RemoveCreatedItem),
+    /// 覆盖还原：把被覆盖的旧文件从暂存区移回原位。
+    RestoreOverwritten(Vec<OverwrittenItem>),
+    /// 移动 + 覆盖的复合撤销：先把新文件移回源，再恢复旧文件到目标。
+    OverwriteAndMoveBack {
+        overwritten: Vec<OverwrittenItem>,
+        moved: Vec<MoveBackItem>,
+    },
 }
 
 /// 栈内一步：种类 + 反向动作。
@@ -114,6 +132,25 @@ impl UndoStep {
             }),
         }
     }
+
+    /// 由覆盖结果构造：旧文件从暂存区移回原位。
+    pub fn restore_overwritten(items: Vec<OverwrittenItem>) -> Self {
+        Self {
+            kind: UndoKind::Overwrite,
+            action: UndoAction::RestoreOverwritten(items),
+        }
+    }
+
+    /// 由「移动 + 覆盖」结果构造：一个 Operation 一步撤销（GLOSSARY）。
+    pub fn overwrite_and_move_back(
+        overwritten: Vec<OverwrittenItem>,
+        moved: Vec<MoveBackItem>,
+    ) -> Self {
+        Self {
+            kind: UndoKind::Overwrite,
+            action: UndoAction::OverwriteAndMoveBack { overwritten, moved },
+        }
+    }
 }
 
 /// 单窗口的撤销栈。容量满时丢弃最旧的一步——这是票 #11 的验收项。
@@ -131,14 +168,17 @@ impl UndoStack {
         }
     }
 
-    pub fn push(&mut self, step: UndoStep) {
+    /// 压入一步；返回因容量溢出被丢弃的最旧步骤（供调用方清理暂存备份）。
+    pub fn push(&mut self, step: UndoStep) -> Option<UndoStep> {
         if self.capacity == 0 {
-            return;
+            return None;
         }
+        let mut evicted = None;
         while self.steps.len() >= self.capacity {
-            self.steps.pop_front();
+            evicted = self.steps.pop_front().or(evicted);
         }
         self.steps.push_back(step);
+        evicted
     }
 
     pub fn pop(&mut self) -> Option<UndoStep> {
@@ -158,6 +198,9 @@ impl UndoStack {
     }
 }
 
+/// 步骤被挤出撤销栈时的清理回调（票 #12：同步删掉对应的暂存备份）。
+pub type EvictHook = Arc<dyn Fn(&UndoStep) + Send + Sync>;
+
 /// 全应用共享的撤销服务：按窗口标签隔离栈。
 ///
 /// 窗口关闭后栈会留在表里直到进程退出——单窗口 v1 下最多一份，没必要为它
@@ -165,6 +208,8 @@ impl UndoStack {
 pub struct UndoService {
     capacity: usize,
     stacks: Mutex<HashMap<String, UndoStack>>,
+    /// 步骤被挤出时调用；持有者负责处理覆盖步骤的暂存备份。
+    on_evict: Option<EvictHook>,
 }
 
 impl UndoService {
@@ -176,15 +221,26 @@ impl UndoService {
         Self {
             capacity,
             stacks: Mutex::new(HashMap::new()),
+            on_evict: None,
         }
     }
 
-    /// 登记一步撤销。
+    /// 设置步骤挤出回调；重复调用以最后一次为准。
+    pub fn with_evict_hook(mut self, hook: EvictHook) -> Self {
+        self.on_evict = Some(hook);
+        self
+    }
+
+    /// 登记一步撤销；容量满时被挤出的最旧步骤会触发清理回调。
     pub fn push(&self, window: &str, step: UndoStep) {
-        self.lock_stacks()
+        let evicted = self
+            .lock_stacks()
             .entry(window.to_owned())
             .or_insert_with(|| UndoStack::new(self.capacity))
             .push(step);
+        if let (Some(step), Some(hook)) = (evicted, &self.on_evict) {
+            hook(&step);
+        }
     }
 
     /// 取出最近一步；没有可撤销步骤时返回 `None`。

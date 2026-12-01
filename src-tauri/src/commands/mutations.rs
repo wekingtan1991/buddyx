@@ -9,9 +9,14 @@ use std::sync::Arc;
 use tauri::{State, Window};
 
 use crate::contract::{
-    CreateFolderRequest, DeleteRequest, IpcError, MutationOutcome, RenameRequest, UndoOutcome,
+    CreateFolderRequest, DeleteProbe, DeleteRequest, DirTarget, FailureKind, IpcError,
+    MutationKind, MutationOutcome, OperationFailure, RenameRequest, UndoOutcome,
 };
+use crate::fs::failures::EntryFailure;
+use crate::fs::media;
 use crate::fs::mutations;
+use crate::fs::paths::{verbose_exists, verbose_path};
+use crate::fs::roots;
 use crate::undo::UndoStep;
 use crate::undo::apply as undo_apply;
 
@@ -29,7 +34,16 @@ where
         })?
 }
 
-/// 删除选中条目到回收站；成功的部分整体可撤销（一步）。
+/// 删除前探测目标介质：前端据此弹强确认并明示「不可恢复」（票 #12）。
+#[tauri::command]
+pub fn probe_delete_target(target: DirTarget) -> Result<DeleteProbe, IpcError> {
+    let path = roots::resolve_target(&target)?;
+    let medium = media::medium_of(&path);
+    let permanent = !medium.is_recyclable();
+    Ok(DeleteProbe { medium, permanent })
+}
+
+/// 删除选中条目；固定盘进回收站可撤销，不可回收介质须强确认后永久删除。
 #[tauri::command]
 pub async fn delete_entries(
     window: Window,
@@ -40,6 +54,36 @@ pub async fn delete_entries(
     let label = window.label().to_owned();
 
     run_blocking(move || {
+        let root = roots::resolve_target(&request.target)?;
+        let permanent = !media::medium_of(&root).is_recyclable();
+
+        if permanent && !request.allow_permanent {
+            // 没确认就什么都不做：逐条汇总 NeedsPermanentConfirmation，
+            // 前端看到后弹强确认对话框。绝不「先删了再说」。
+            return Ok(MutationOutcome {
+                kind: MutationKind::Delete,
+                completed: 0,
+                skipped: u32::try_from(request.entries.len()).unwrap_or(u32::MAX),
+                failures: request
+                    .entries
+                    .iter()
+                    .map(|entry| OperationFailure {
+                        entry_id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        kind: FailureKind::NeedsPermanentConfirmation,
+                        message_key: "ipc.error.operation.needsPermanentConfirmation".to_owned(),
+                        holder: None,
+                    })
+                    .collect(),
+                created_name: None,
+            });
+        }
+
+        if permanent {
+            // 强确认后永久删除：不进回收站、不进撤销栈（ADR-0003）。
+            return Ok(permanently_delete(&root, &request));
+        }
+
         let report = mutations::delete(&request)?;
         if !report.deleted.is_empty() {
             undo.push(
@@ -50,6 +94,53 @@ pub async fn delete_entries(
         Ok(report.outcome)
     })
     .await
+}
+
+/// 在不可回收介质上直接删除条目；逐条汇总失败，成功的部分不可撤销。
+fn permanently_delete(root: &std::path::Path, request: &DeleteRequest) -> MutationOutcome {
+    let mut outcome = MutationOutcome {
+        kind: MutationKind::Delete,
+        completed: 0,
+        skipped: 0,
+        failures: Vec::new(),
+        created_name: None,
+    };
+    for (index, entry) in request.entries.iter().enumerate() {
+        let path = root.join(&entry.name);
+        if !verbose_exists(&path) {
+            outcome.skipped += 1;
+            let failure = EntryFailure::source_missing();
+            outcome.failures.push(OperationFailure {
+                entry_id: entry.id.clone(),
+                name: entry.name.clone(),
+                kind: failure.kind,
+                message_key: failure.message_key.to_owned(),
+                holder: failure.holder,
+            });
+            continue;
+        }
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(verbose_path(&path))
+        } else {
+            std::fs::remove_file(verbose_path(&path))
+        };
+        match result {
+            Ok(()) => outcome.completed += 1,
+            Err(error) => {
+                let failure = crate::fs::failures::classify(&error, &path);
+                eprintln!("[buddyx][delete] permanent delete index={index} failed: {failure:?}");
+                outcome.skipped += 1;
+                outcome.failures.push(OperationFailure {
+                    entry_id: entry.id.clone(),
+                    name: entry.name.clone(),
+                    kind: failure.kind,
+                    message_key: failure.message_key.to_owned(),
+                    holder: failure.holder,
+                });
+            }
+        }
+    }
+    outcome
 }
 
 /// 重命名单个条目；成功后登记一步撤销。
@@ -99,6 +190,7 @@ pub async fn undo_last(
     state: State<'_, crate::state::AppState>,
 ) -> Result<UndoOutcome, IpcError> {
     let undo = Arc::clone(&state.undo);
+    let staging = Arc::clone(&state.staging);
     let label = window.label().to_owned();
 
     run_blocking(move || {
@@ -106,7 +198,7 @@ pub async fn undo_last(
             return Err(IpcError::not_found("ipc.error.undoEmpty"));
         };
         let kind = step.kind;
-        let report = undo_apply(step);
+        let report = undo_apply(step, &staging);
         Ok(UndoOutcome {
             kind,
             completed: report.completed,

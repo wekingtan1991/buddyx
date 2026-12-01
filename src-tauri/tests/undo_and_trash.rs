@@ -17,8 +17,17 @@ use buddyx_lib::contract::{
     CreateFolderRequest, DeleteRequest, DirTarget, EntryKind, FailureKind, IpcErrorCode,
     MutationKind, OperationEntry, RenameRequest, UndoKind,
 };
-use buddyx_lib::fs::{listing, mutations, roots};
+use buddyx_lib::fs::{listing, mutations, roots, staging::StagingArea};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
+
+/// 旧测试不涉及覆盖还原：临时造一个空暂存区驱动 apply。
+fn apply_step(step: UndoStep) -> undo::UndoReport {
+    let staging = StagingArea::with_root(
+        std::env::temp_dir().join(format!("buddyx-undo-apply-{}", std::process::id())),
+    )
+    .expect("测试暂存区");
+    undo::apply(step, &staging)
+}
 
 fn temp_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -58,6 +67,7 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
     DeleteRequest {
         target: target.clone(),
         entries,
+        allow_permanent: false,
     }
 }
 
@@ -93,7 +103,7 @@ fn deleting_to_trash_is_undoable_and_restores_content() {
     assert_eq!(report.outcome.kind, MutationKind::Delete);
     assert!(!file.exists(), "删除后原路径必须消失");
 
-    let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
+    let outcome = apply_step(UndoStep::restore_deleted(report.deleted_at, report.deleted));
     assert_eq!(outcome.completed, 1);
     assert_eq!(outcome.skipped, 0);
     assert!(outcome.renames.is_empty());
@@ -122,7 +132,7 @@ fn restore_renames_with_conflict_marker_when_original_path_is_taken() {
     // 原路径被新文件占用，模拟「删掉之后又建了同名文件」。
     std::fs::write(&file, "新内容".as_bytes()).expect("占用原路径");
 
-    let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
+    let outcome = apply_step(UndoStep::restore_deleted(report.deleted_at, report.deleted));
 
     assert_eq!(outcome.completed, 1);
     assert_eq!(outcome.skipped, 0);
@@ -204,7 +214,7 @@ fn partially_completed_delete_still_rolls_back_the_successful_entries() {
     assert_eq!(report.outcome.failures[0].kind, FailureKind::FileLocked);
     assert!(locked_file.exists(), "被占用文件必须留在原处");
 
-    let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
+    let outcome = apply_step(UndoStep::restore_deleted(report.deleted_at, report.deleted));
     assert_eq!(outcome.completed, 1, "成功的那一项必须能整体回滚");
     assert_eq!(std::fs::read(&ok_file).unwrap(), b"ok");
 }
@@ -260,7 +270,7 @@ fn undo_rename_returns_the_previous_name() {
     assert!(dir.path().join("final.txt").exists());
 
     let renamed = report.renamed.expect("成功时必须记录撤销信息");
-    let outcome = undo::apply(UndoStep::rename_back(renamed));
+    let outcome = apply_step(UndoStep::rename_back(renamed));
 
     assert_eq!(outcome.completed, 1);
     assert!(!dir.path().join("final.txt").exists());
@@ -282,7 +292,7 @@ fn undo_create_folder_only_removes_it_when_still_empty() {
 
     let created = report.created.expect("成功时必须记录撤销信息");
     let created_path = created.path.clone();
-    let outcome = undo::apply(UndoStep::remove_created(created));
+    let outcome = apply_step(UndoStep::remove_created(created));
     assert_eq!(outcome.completed, 1);
     assert!(!created_path.exists(), "空目录应被撤销删除");
 
@@ -295,7 +305,7 @@ fn undo_create_folder_only_removes_it_when_still_empty() {
     let created = report.created.expect("成功时必须记录撤销信息");
     std::fs::write(created.path.join("用户数据.txt"), b"keep").expect("写入用户数据");
 
-    let outcome = undo::apply(UndoStep::remove_created(created));
+    let outcome = apply_step(UndoStep::remove_created(created));
     assert_eq!(outcome.completed, 0);
     assert_eq!(outcome.skipped, 1);
     assert_eq!(outcome.failures[0].kind, FailureKind::DirectoryNotEmpty);
@@ -306,7 +316,7 @@ fn undo_reports_not_in_trash_when_the_item_was_already_purged() {
     let dir = temp_dir();
     let ghost = dir.path().join("已被清空.txt");
 
-    let outcome = undo::apply(UndoStep::restore_deleted(
+    let outcome = apply_step(UndoStep::restore_deleted(
         SystemTime::now(),
         vec![mutations::DeletedEntry {
             path: ghost,
@@ -333,7 +343,7 @@ fn undo_move_returns_entries_to_their_source_directory() {
     let moved_to = destination.join("搬走.txt");
     std::fs::rename(&moved_from, &moved_to).expect("模拟移动");
 
-    let outcome = undo::apply(UndoStep::move_back(vec![undo::MoveBackItem {
+    let outcome = apply_step(UndoStep::move_back(vec![undo::MoveBackItem {
         from: moved_to.clone(),
         to: moved_from.clone(),
         name: "搬走.txt".to_owned(),
@@ -355,7 +365,7 @@ fn undo_move_renames_when_the_source_path_is_occupied_again() {
     std::fs::write(source.join("搬走.txt"), b"moved").expect("写入夹具");
     std::fs::write(destination.join("搬走.txt"), b"new").expect("占位");
 
-    let outcome = undo::apply(UndoStep::move_back(vec![undo::MoveBackItem {
+    let outcome = apply_step(UndoStep::move_back(vec![undo::MoveBackItem {
         from: destination.join("搬走.txt"),
         to: source.join("搬走.txt"),
         name: "搬走.txt".to_owned(),
@@ -431,7 +441,7 @@ fn case_only_rename_succeeds_and_undoes_back() {
     );
 
     let renamed = report.renamed.expect("成功时必须记录撤销信息");
-    let outcome = undo::apply(UndoStep::rename_back(renamed));
+    let outcome = apply_step(UndoStep::rename_back(renamed));
     assert_eq!(outcome.completed, 1);
     assert!(
         outcome.renames.is_empty(),
@@ -457,7 +467,7 @@ fn restored_file_is_not_hidden_or_system() {
         report.outcome
     );
 
-    let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
+    let outcome = apply_step(UndoStep::restore_deleted(report.deleted_at, report.deleted));
     assert_eq!(outcome.completed, 1);
 
     use std::os::windows::ffi::OsStrExt;

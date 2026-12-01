@@ -5,12 +5,13 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    BrowserHome, CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteRequest, DirListingPage,
-    DirListingRequest, DirTarget, EntryKind, EntrySummary, FailureKind, FileOperationRequest,
-    IpcError, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome,
-    NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
-    OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor,
-    SortDirection, SortKey, SortSpec, TransactionState, UndoKind, UndoOutcome, UndoState,
+    BrowserHome, ConflictEntry, ConflictProbe, CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteProbe,
+    DeleteRequest, DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary,
+    FailureKind, FileOperationRequest, IpcError, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
+    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
+    RootDescriptor, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection,
+    SortKey, SortSpec, StorageMedium, TransactionState, UndoKind, UndoOutcome, UndoState,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -28,6 +29,8 @@ const DELETE_REQUEST_FIXTURE: &str = include_str!("fixtures/delete_request.json"
 const RENAME_REQUEST_FIXTURE: &str = include_str!("fixtures/rename_request.json");
 const CREATE_FOLDER_REQUEST_FIXTURE: &str = include_str!("fixtures/create_folder_request.json");
 const IPC_ERROR_FIXTURE: &str = include_str!("fixtures/ipc_error.json");
+const CONFLICT_PROBE_FIXTURE: &str = include_str!("fixtures/conflict_probe.json");
+const DELETE_PROBE_FIXTURE: &str = include_str!("fixtures/delete_probe.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -201,6 +204,7 @@ fn sample_operation_request() -> FileOperationRequest {
                 name: "report 😀 2026.pdf".to_owned(),
             },
         ],
+        conflict_policy: Default::default(),
     }
 }
 
@@ -339,6 +343,7 @@ fn sample_delete_request() -> DeleteRequest {
     DeleteRequest {
         target: sample_target(),
         entries: sample_operation_request().entries,
+        allow_permanent: false,
     }
 }
 
@@ -399,6 +404,44 @@ fn create_folder_request_serialization_matches_snapshot() {
 fn ipc_error_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_ipc_error()).expect("错误必须可序列化");
     assert_snapshot(&format!("{json}\n"), IPC_ERROR_FIXTURE, "ipc_error.json");
+}
+
+fn sample_conflict_probe() -> ConflictProbe {
+    ConflictProbe {
+        conflicts: vec![ConflictEntry {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+            name: "项目资料".to_owned(),
+        }],
+        medium: StorageMedium::Fixed,
+    }
+}
+
+fn sample_delete_probe() -> DeleteProbe {
+    DeleteProbe {
+        medium: StorageMedium::Removable,
+        permanent: true,
+    }
+}
+
+#[test]
+fn conflict_probe_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_conflict_probe()).expect("探测结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        CONFLICT_PROBE_FIXTURE,
+        "conflict_probe.json",
+    );
+}
+
+#[test]
+fn delete_probe_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_delete_probe()).expect("探测结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DELETE_PROBE_FIXTURE,
+        "delete_probe.json",
+    );
 }
 
 #[test]
@@ -471,11 +514,28 @@ fn operation_progress_exposes_no_path_field() {
 }
 
 #[test]
+fn conflict_and_delete_probes_expose_no_path_field() {
+    for json in [
+        serde_json::to_value(sample_conflict_probe()).expect("探测结果可序列化"),
+        serde_json::to_value(sample_delete_probe()).expect("探测结果可序列化"),
+    ] {
+        let text = json.to_string();
+        assert!(
+            !text.to_lowercase().contains("path"),
+            "红线：探测结果不得出现路径字段"
+        );
+    }
+}
+
+#[test]
 fn paging_limits_match_snapshot() {
     let json = serde_json::json!({
         "maxPageSize": MAX_PAGE_SIZE,
         "defaultPageSize": DEFAULT_PAGE_SIZE,
         "maxSegmentDepth": MAX_SEGMENT_DEPTH,
+        "stagingMaxItems": STAGING_MAX_ITEMS,
+        "stagingMaxBytes": STAGING_MAX_BYTES,
+        "stagingMaxAgeDays": STAGING_MAX_AGE_DAYS,
     });
     let pretty = serde_json::to_string_pretty(&json).expect("上限值必须可序列化");
     assert_snapshot(

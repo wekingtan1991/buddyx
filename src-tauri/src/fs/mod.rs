@@ -5,10 +5,12 @@
 
 pub mod failures;
 pub mod listing;
+pub mod media;
 pub mod mutations;
 pub mod names;
 pub mod operations;
 pub mod order;
 pub mod paths;
 pub mod roots;
+pub mod staging;
 pub mod trash;

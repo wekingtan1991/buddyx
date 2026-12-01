@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
+import { ConflictDialog } from "./components/ConflictDialog";
 import { FileList } from "./components/FileList";
+import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
@@ -39,13 +41,18 @@ function App({ client = ipcClient }: AppProps) {
   // 同时先于 WebView2 的内置后退处理 preventDefault。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      // 对话框有自己的键盘处理：暂停文件列表的全局快捷键，避免弹窗时 Delete
+      // 又触发一次删除、Ctrl+V 又提交一次粘贴。
+      if (browser.conflictPrompt || browser.permanentDeletePrompt) {
+        return;
+      }
       onKeyDown(event);
     };
     window.addEventListener("keydown", handler);
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [onKeyDown]);
+  }, [browser.conflictPrompt, browser.permanentDeletePrompt, onKeyDown]);
 
   const error = browser.state.bootError ?? browser.state.error;
 
@@ -98,6 +105,23 @@ function App({ client = ipcClient }: AppProps) {
           <StatusBar controller={browser} />
         </div>
       </div>
+
+      {browser.conflictPrompt ? (
+        <ConflictDialog
+          conflicts={browser.conflictPrompt.conflicts}
+          onResolve={(policy) => void browser.resolveConflicts(policy)}
+          onCancel={browser.cancelConflicts}
+        />
+      ) : null}
+
+      {browser.permanentDeletePrompt ? (
+        <PermanentDeleteDialog
+          count={browser.permanentDeletePrompt.request.entries.length}
+          medium={browser.permanentDeletePrompt.medium}
+          onConfirm={() => void browser.confirmPermanentDelete()}
+          onCancel={browser.cancelPermanentDelete}
+        />
+      ) : null}
     </div>
   );
 }
