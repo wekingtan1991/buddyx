@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::contract::{
-    DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError, PageRequest,
-    SortSpec,
+    DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError,
+    OperationEntry, PageRequest, SortSpec, ViewRange,
 };
 use crate::fs::{order, roots};
 
@@ -44,7 +44,70 @@ impl ListingService {
     pub fn page(&self, request: &DirListingRequest) -> Result<DirListingPage, IpcError> {
         request.validate()?;
 
-        let path = roots::resolve_target(&request.target)?;
+        let entries = self.listing(&request.target, request.sort)?;
+        // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
+        // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
+        let query = FilterQuery::parse(request.filter_query());
+        Ok(page_from(&entries, request.page, &query))
+    }
+
+    /// 把「视图行号区间」解析成具体条目（票 #33）。
+    ///
+    /// Ctrl+A 与跨页 Shift 选区覆盖的行绝大多数没被前端加载，逐条回传会静默
+    /// 丢掉它们；这里用与 `page()` **同一份**排序结果与过滤规则还原行号，
+    /// 整目录清单因此不必过 IPC（ADR-0005 红线）。
+    ///
+    /// # 错误
+    /// 区间形状非法返回 `CONTRACT_VIOLATION`；解析出的视图总数与
+    /// `expected_total` 不符返回 `NOT_FOUND` / `ipc.error.selectionExpired`——
+    /// 目录在选区之后变过，行号已经对不上用户看到的条目，宁可整单拒绝让前端
+    /// 刷新重选，也绝不按过期行号动手。
+    pub fn resolve_range(
+        &self,
+        target: &DirTarget,
+        range: &ViewRange,
+    ) -> Result<Vec<OperationEntry>, IpcError> {
+        range.validate()?;
+
+        let entries = self.listing(target, range.sort)?;
+        let query = FilterQuery::parse(range.filter_query());
+        let start = u64::from(range.start);
+        let end = u64::from(range.end);
+        let mut total: u64 = 0;
+        let mut selected: Vec<OperationEntry> = Vec::new();
+
+        // 与 `page_from` 同构的单趟扫描：`total` 是命中总数，行号只在命中集
+        // 上计数，否则「过滤后的第 N 行」和「全量排序的第 N 行」会错位。
+        for entry in entries.iter() {
+            if !query.matches(&entry.name) {
+                continue;
+            }
+            if total >= start && total <= end {
+                selected.push(OperationEntry {
+                    id: entry.id.clone(),
+                    name: entry.name.clone(),
+                });
+            }
+            total += 1;
+        }
+
+        if total != range.expected_total {
+            return Err(IpcError::not_found("ipc.error.selectionExpired"));
+        }
+
+        Ok(selected)
+    }
+
+    /// 取目标的完整排序结果：缓存命中直接复用，否则扫描 + 排序 + 写回缓存。
+    ///
+    /// 过滤词刻意不在参数里——它不参与缓存键（票 #14），切片由调用方在
+    /// 这份完整结果上做，这样翻页与区间解析共享同一份权威清单。
+    fn listing(
+        &self,
+        target: &DirTarget,
+        sort: SortSpec,
+    ) -> Result<Arc<Vec<EntrySummary>>, IpcError> {
+        let path = roots::resolve_target(target)?;
         let metadata = std::fs::metadata(&path).map_err(map_io_error)?;
         if !metadata.is_dir() {
             return Err(IpcError::not_found("ipc.error.notDirectory"));
@@ -52,24 +115,21 @@ impl ListingService {
 
         // 拿不到 mtime 时不走缓存，宁可每次重扫也不返回永久过期数据。
         let modified = metadata.modified().ok();
-        let key = CacheKey::from_request(request);
-        // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
-        // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
-        let query = FilterQuery::parse(request.filter_query());
+        let key = CacheKey::new(target, sort);
 
         if let Some(entries) = modified.and_then(|modified| self.cached(&key, modified)) {
-            return Ok(page_from(&entries, request.page, &query));
+            return Ok(entries);
         }
 
-        let mut entries = scan_directory(&request.target, &path)?;
-        order::sort_entries(&mut entries, request.sort);
+        let mut entries = scan_directory(target, &path)?;
+        order::sort_entries(&mut entries, sort);
         let entries = Arc::new(entries);
 
         if let Some(modified) = modified {
             self.store(key, modified, Arc::clone(&entries));
         }
 
-        Ok(page_from(&entries, request.page, &query))
+        Ok(entries)
     }
 
     fn cached(&self, key: &CacheKey, modified: SystemTime) -> Option<Arc<Vec<EntrySummary>>> {
@@ -127,11 +187,11 @@ struct CacheKey {
 }
 
 impl CacheKey {
-    fn from_request(request: &DirListingRequest) -> Self {
+    fn new(target: &DirTarget, sort: SortSpec) -> Self {
         Self {
-            root_id: request.target.root_id.clone(),
-            segments: request.target.segments.clone(),
-            sort: request.sort,
+            root_id: target.root_id.clone(),
+            segments: target.segments.clone(),
+            sort,
         }
     }
 }
@@ -282,6 +342,7 @@ fn map_io_error(error: std::io::Error) -> IpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::{IpcErrorCode, SortDirection, SortKey};
 
     fn entry(name: &str) -> EntrySummary {
         EntrySummary {
@@ -292,6 +353,23 @@ mod tests {
             modified_at_ms: Some(0),
             is_placeholder: false,
         }
+    }
+
+    fn view_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
+        ViewRange {
+            start,
+            end,
+            expected_total,
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        }
+    }
+
+    fn names_of(entries: &[OperationEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
     }
 
     #[test]
@@ -404,5 +482,64 @@ mod tests {
         assert_eq!(page.total, 0);
         assert!(page.entries.is_empty());
         assert_eq!(page.next_offset, None);
+    }
+
+    #[test]
+    fn resolve_range_slices_the_same_sorted_view_the_page_shows() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        for name in ["b.txt", "a.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+        }
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+
+        let entries = service
+            .resolve_range(&target, &view_range(1, 2, 3))
+            .expect("区间必须解析成功");
+
+        assert_eq!(names_of(&entries), vec!["b.txt", "c.txt"]);
+        // id 必须是后端自己铸造的那一个：下游 `resolve_entries` 会按盘上真实
+        // 种类重算比对，对不上整批判 entryMismatch。
+        assert_eq!(
+            entries[0].id,
+            mint_entry_id(&target, "b.txt", EntryKind::File)
+        );
+    }
+
+    #[test]
+    fn resolve_range_counts_rows_in_the_filtered_view() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        for name in ["报告-1.txt", "notes.txt", "报告-2.txt"] {
+            std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+        }
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+
+        let mut range = view_range(0, 0, 2);
+        range.filter = Some("报告".to_owned());
+        let entries = service
+            .resolve_range(&target, &range)
+            .expect("区间必须解析成功");
+
+        assert_eq!(
+            names_of(&entries),
+            vec!["报告-1.txt"],
+            "行号只在命中集上计数，不是全量排序的位置"
+        );
+    }
+
+    #[test]
+    fn resolve_range_rejects_a_stale_expected_total() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("写入夹具");
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+
+        let error = service
+            .resolve_range(&target, &view_range(0, 0, 99))
+            .expect_err("视图总数不符必须整单拒绝");
+
+        assert_eq!(error.code, IpcErrorCode::NotFound);
+        assert_eq!(error.message_key, "ipc.error.selectionExpired");
     }
 }

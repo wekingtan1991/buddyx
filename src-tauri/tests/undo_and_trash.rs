@@ -15,7 +15,8 @@ use std::time::SystemTime;
 
 use buddyx_lib::contract::{
     CreateFolderRequest, DeleteRequest, DirTarget, EntryKind, FailureKind, IpcErrorCode,
-    MutationKind, OperationEntry, RenameRequest, UndoKind,
+    MutationKind, OperationEntry, RenameRequest, SortDirection, SortKey, SortSpec, UndoKind,
+    ViewRange,
 };
 use buddyx_lib::fs::{listing, mutations, roots, staging::StagingArea};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
@@ -67,7 +68,22 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
     DeleteRequest {
         target: target.clone(),
         entries,
+        range: None,
         allow_permanent: false,
+    }
+}
+
+/// 视图区间选区（票 #33）：行号只在「根 + 片段 + 排序 + 过滤词」这套视图里有意义。
+fn view_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
+    ViewRange {
+        start,
+        end,
+        expected_total,
+        sort: SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        },
+        filter: None,
     }
 }
 
@@ -523,4 +539,72 @@ fn entries_missing_from_disk_report_expired_handles() {
     .expect_err("盘上不存在的条目必须按过期处理");
 
     assert_eq!(error.code, IpcErrorCode::NotFound);
+}
+
+/// 视图区间选区（票 #33）：Ctrl+A 覆盖的行前端根本没加载，由后端按同一份
+/// 排序结果解析成一整批条目——删除与撤销都必须按「一个 Operation 一步撤销」
+/// 的粒度工作（GLOSSARY / ADR-0003）。
+#[test]
+fn deleting_a_view_range_removes_every_row_and_undoes_as_one_step() {
+    let _only_trash_user = exclusive_trash();
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    for index in 0..5 {
+        std::fs::write(
+            dir.path().join(format!("批量-{index}.txt")),
+            format!("内容{index}"),
+        )
+        .expect("写入夹具");
+    }
+
+    let service = listing::ListingService::new();
+    let entries = service
+        .resolve_range(&target, &view_range(0, 4, 5))
+        .expect("区间必须解析成 5 个条目");
+    assert_eq!(entries.len(), 5);
+
+    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
+    assert_eq!(
+        report.outcome.completed, 5,
+        "整段区间都要进回收站：{:?}",
+        report.outcome
+    );
+    assert_eq!(report.outcome.skipped, 0);
+    assert!(!dir.path().join("批量-0.txt").exists());
+
+    let outcome = apply_step(UndoStep::restore_deleted(report.deleted_at, report.deleted));
+    assert_eq!(outcome.completed, 5, "一步撤销还原整批");
+    assert_eq!(outcome.skipped, 0);
+    for index in 0..5 {
+        let restored = dir.path().join(format!("批量-{index}.txt"));
+        assert_eq!(
+            std::fs::read(&restored).expect("还原后文件必须存在"),
+            format!("内容{index}").as_bytes(),
+            "第 {index} 个文件的内容必须原样回来"
+        );
+    }
+}
+
+/// 过期行号绝不动手：目录在选区之后变过，整单拒绝并让前端刷新重选。
+#[test]
+fn a_stale_view_range_is_rejected_before_anything_is_deleted() {
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+    }
+
+    let service = listing::ListingService::new();
+    let error = service
+        .resolve_range(&target, &view_range(0, 0, 4))
+        .expect_err("视图总数不符必须拒绝");
+
+    assert_eq!(error.code, IpcErrorCode::NotFound);
+    assert_eq!(error.message_key, "ipc.error.selectionExpired");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        assert!(
+            dir.path().join(name).exists(),
+            "被拒绝的区间不得删除任何条目"
+        );
+    }
 }

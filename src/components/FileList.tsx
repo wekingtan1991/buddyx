@@ -2,10 +2,11 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryKind, EntrySummary, OperationEntry, SortKey } from "../ipc/contract";
+import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
 import {
   entryAt,
   isIndexSelected,
+  selectionIntent,
   selectionRange,
   targetKey,
   type BrowserState,
@@ -112,16 +113,17 @@ export function FileList({ pane }: { pane: PaneController }) {
       return;
     }
     const range = selectionRange(state);
+    // 选区跨过未加载页时只能带视图行号（票 #33）：那些行没有 id 可传。
     const dragSelection =
       range !== null && index >= range.start && index <= range.end
-        ? entriesInSelection(state)
-        : [{ id: entry.id, name: entry.name }];
-    if (dragSelection.length === 0) {
+        ? selectionIntent(state)
+        : { entries: [{ id: entry.id, name: entry.name }], range: null };
+    if (dragSelection === null) {
       return;
     }
     event.dataTransfer.setData(
       PANE_DRAG_TYPE,
-      encodePaneDragPayload({ sourceTabId: tabId, source: pane.target, entries: dragSelection }),
+      encodePaneDragPayload({ sourceTabId: tabId, source: pane.target, ...dragSelection }),
     );
     // 拖拽默认移动、按住 Ctrl 复制：允许两种效果由放下端的修饰键决定。
     event.dataTransfer.effectAllowed = "copyMove";
@@ -225,22 +227,6 @@ export function FileList({ pane }: { pane: PaneController }) {
       )}
     </section>
   );
-}
-
-/** 选区内的条目（id + 展示名）；外页未加载的行不参与拖拽。 */
-function entriesInSelection(state: BrowserState): OperationEntry[] {
-  const range = selectionRange(state);
-  if (!range) {
-    return [];
-  }
-  const entries: OperationEntry[] = [];
-  for (let index = range.start; index <= range.end; index += 1) {
-    const entry = entryAt(state.pages, index);
-    if (entry) {
-      entries.push({ id: entry.id, name: entry.name });
-    }
-  }
-  return entries;
 }
 
 function EntryRow({

@@ -1,0 +1,22 @@
+{
+  "target": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  },
+  "entries": [],
+  "range": {
+    "start": 40,
+    "end": 40,
+    "expectedTotal": 137,
+    "sort": {
+      "key": "name",
+      "direction": "asc"
+    },
+    "filter": null
+  },
+  "allowPermanent": false
+}

@@ -25,13 +25,14 @@ describe("文件操作剪贴板", () => {
     const state = clipboardReducer(initialClipboardState, {
       type: "copy",
       source,
-      entries: toOperationEntries([entry]),
+      selection: { entries: toOperationEntries([entry]), range: null },
     });
 
     expect(state.payload).toEqual({
       kind: "copy",
       source,
       entries: [{ id: "handle-1", name: "报告.txt" }],
+      range: null,
     });
     expect(JSON.stringify(state.payload)).not.toContain("path");
   });
@@ -40,7 +41,7 @@ describe("文件操作剪贴板", () => {
     const state = clipboardReducer(initialClipboardState, {
       type: "cut",
       source,
-      entries: toOperationEntries([entry]),
+      selection: { entries: toOperationEntries([entry]), range: null },
     });
 
     expect(state.payload?.kind).toBe("move");
@@ -48,11 +49,29 @@ describe("文件操作剪贴板", () => {
     expect(cleared.payload).toBeNull();
   });
 
+  it("跨未加载页时记住视图行号区间而不是条目", () => {
+    const range = {
+      start: 0,
+      end: 99_999,
+      expectedTotal: 100_000,
+      sort: { key: "name" as const, direction: "asc" as const },
+      filter: null,
+    };
+    const state = clipboardReducer(initialClipboardState, {
+      type: "copy",
+      source,
+      selection: { entries: [], range },
+    });
+
+    expect(state.payload?.entries).toEqual([]);
+    expect(state.payload?.range).toEqual(range);
+  });
+
   it("每次变更递增 nonce，供 UI 感知剪贴板更新", () => {
     const once = clipboardReducer(initialClipboardState, {
       type: "copy",
       source,
-      entries: [],
+      selection: { entries: [], range: null },
     });
     const twice = clipboardReducer(once, { type: "clear" });
 
@@ -64,7 +83,7 @@ describe("文件操作剪贴板", () => {
     const payload = clipboardReducer(initialClipboardState, {
       type: "copy",
       source,
-      entries: [],
+      selection: { entries: [], range: null },
     }).payload;
 
     expect(clipboardMatchesTarget(payload, source)).toBe(true);

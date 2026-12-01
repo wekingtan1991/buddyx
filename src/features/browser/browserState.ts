@@ -4,10 +4,12 @@ import type {
   DirTarget,
   EntrySummary,
   IpcError,
+  OperationEntry,
   QuickAccessEntry,
   RootDescriptor,
   SortKey,
   SortSpec,
+  ViewRange,
 } from "../../ipc/contract";
 import { DEFAULT_PAGE_SIZE } from "../../ipc/contract";
 import {
@@ -35,6 +37,17 @@ export type ListingPhase = "loading" | "ready" | "error";
 export interface AddressFocusRequest {
   nonce: number;
   text: string;
+}
+
+/**
+ * 选区的提交形态（票 #33）。
+ *
+ * `entries` 与 `range` 严格二选一：前者是已加载条目的显式清单，后者是视图
+ * 行号区间（由后端解析）。两者同时为空表示没有选区。
+ */
+export interface SelectionIntent {
+  entries: OperationEntry[];
+  range: ViewRange | null;
 }
 
 /**
@@ -311,6 +324,70 @@ export function selectionRange(state: BrowserState): { start: number; end: numbe
 export function isIndexSelected(state: BrowserState, index: number): boolean {
   const range = selectionRange(state);
   return range !== null && index >= range.start && index <= range.end;
+}
+
+/**
+ * 选区提交意图（票 #33）：完全落在已缓存页时逐条给 id，跨未加载页时只给行号。
+ *
+ * 条目只有两种表达，二选一：`entries` 或 `range`。前者的前提是「区间覆盖的
+ * 每一行都在缓存里」——否则逐条回传等于静默丢掉没加载的行（Ctrl+A、Shift+End、
+ * 跨页 Shift 点击都会踩到）。这时改发 `range`，让后端按同一份排序缓存与过滤
+ * 规则解析行号：整目录清单因此不过 IPC（ADR-0005 红线），路径仍只在后端。
+ *
+ * 返回 `null` 表示当前没有选区。
+ */
+export function selectionIntent(state: BrowserState): SelectionIntent | null {
+  const range = selectionRange(state);
+  if (!range || state.total === 0) {
+    return null;
+  }
+
+  if (selectionCoveredByCache(state)) {
+    const entries: OperationEntry[] = [];
+    for (let index = range.start; index <= range.end; index += 1) {
+      const entry = entryAt(state.pages, index);
+      if (entry) {
+        entries.push({ id: entry.id, name: entry.name });
+      }
+    }
+    // 页全在却取不到条目属于自相矛盾的状态：退回区间，让后端兜底。
+    if (entries.length > 0) {
+      return { entries, range: null };
+    }
+  }
+
+  return {
+    entries: [],
+    range: {
+      start: range.start,
+      end: range.end,
+      // 乐观并发守卫：后端解析出的视图总数与之不符就整单拒绝。
+      expectedTotal: state.total,
+      sort: state.sort,
+      filter: state.filter.applied === "" ? null : state.filter.applied,
+    },
+  };
+}
+
+/**
+ * 选区覆盖的每一行是否都已在缓存里。
+ *
+ * 只看页级命中：缓存按页存，`[start, end]` 覆盖的页全在就说明每一行都拿得到。
+ * 目录末尾那页可能不满，但行号受 `total` 夹紧，不会指到不存在的行。
+ */
+export function selectionCoveredByCache(state: BrowserState): boolean {
+  const range = selectionRange(state);
+  if (!range) {
+    return false;
+  }
+  const firstPage = Math.floor(range.start / PAGE_SIZE);
+  const lastPage = Math.floor(range.end / PAGE_SIZE);
+  for (let page = firstPage; page <= lastPage; page += 1) {
+    if (!state.pages.has(page)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function canGoBack(state: BrowserState): boolean {

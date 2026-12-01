@@ -1,10 +1,12 @@
 import type { ClipboardPayload, DirTarget, EntrySummary, OperationEntry } from "../../ipc/contract";
+import type { SelectionIntent } from "./browserState";
 
 /**
  * 文件操作剪贴板：记住的是「哪个目录 + 哪些条目 id + 复制还是移动」。
  *
- * 红线（coding-standards §7）：这里没有、也不允许有路径字符串。条目 id 由后端
- * 铸造，粘贴时回传给后端查句柄表还原位置；前端全程不知道文件在哪里。
+ * 红线（coding-standards §7）：这里没有、也不允许有路径字符串。条目表达与
+ * 请求一致（票 #33）：完全落在已缓存页时记显式条目，跨未加载页时只记视图
+ * 行号区间，粘贴时才由后端解析——前端全程不知道文件在哪里。
  */
 export interface ClipboardState {
   payload: ClipboardPayload | null;
@@ -18,8 +20,8 @@ export const initialClipboardState: ClipboardState = {
 };
 
 export type ClipboardAction =
-  | { type: "copy"; source: DirTarget; entries: OperationEntry[] }
-  | { type: "cut"; source: DirTarget; entries: OperationEntry[] }
+  | { type: "copy"; source: DirTarget; selection: SelectionIntent }
+  | { type: "cut"; source: DirTarget; selection: SelectionIntent }
   | { type: "clear" };
 
 /** 把列表条目转成剪贴板条目（只取 id 与展示名，不带路径）。 */
@@ -35,7 +37,8 @@ export function clipboardReducer(state: ClipboardState, action: ClipboardAction)
         payload: {
           kind: action.type === "copy" ? "copy" : "move",
           source: action.source,
-          entries: action.entries,
+          entries: action.selection.entries,
+          range: action.selection.range,
         },
         nonce: state.nonce + 1,
       };

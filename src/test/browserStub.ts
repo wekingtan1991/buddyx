@@ -10,12 +10,14 @@ import type {
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  EntrySummary,
   FileOperationRequest,
   IpcError,
   MutationOutcome,
   NavigationTargetView,
   OperationAccepted,
   OperationProgress,
+  PageRequest,
   RenameRequest,
   UndoOutcome,
   UndoState,
@@ -47,6 +49,8 @@ export class StubIpcClient implements IpcClient {
   directoryListener: ((change: DirectoryChange) => void) | null = null;
   /** 每次 `setWatchedDirectories` 的目标清单，供断言「只监听可见目录」。 */
   readonly watchRequests: DirTarget[][] = [];
+  /** 合成大目录：逻辑目标键 → 总条目数。 */
+  private readonly largeDirectories = new Map<string, number>();
 
   constructor(
     private readonly home: BrowserHome,
@@ -59,7 +63,13 @@ export class StubIpcClient implements IpcClient {
 
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
     this.calls.push(request);
-    const page = this.pages.get(targetKey(request.target.rootId, request.target.segments));
+    const key = targetKey(request.target.rootId, request.target.segments);
+    const largeTotal = this.largeDirectories.get(key);
+    if (largeTotal !== undefined) {
+      // 大目录按请求页合成，不把 10 万条塞进内存（ADR-0005 的测试等价物）。
+      return Promise.resolve(syntheticPage(request.page, largeTotal));
+    }
+    const page = this.pages.get(key);
     if (!page) {
       return Promise.reject(new Error("测试夹具缺少该目录的页面"));
     }
@@ -71,6 +81,16 @@ export class StubIpcClient implements IpcClient {
       total: entries.length,
       nextOffset: null,
     });
+  }
+
+  /**
+   * 把某个目录换成「合成的大目录」：只有行号，没有真实条目清单。
+   *
+   * 用于验证选区跨未加载页时的行为（票 #33）。该模式不模拟过滤词——过滤
+   * 语义由 Rust 侧单测与集成测试覆盖。
+   */
+  setLargeDirectory(target: DirTarget, total: number): void {
+    this.largeDirectories.set(targetKey(target.rootId, target.segments), total);
   }
 
   /** 改夹具页：模拟外部进程增删文件后后端给出新一页。 */
@@ -253,6 +273,27 @@ function matchesFilter(name: string, filter: string | null | undefined): boolean
   }
   const lowered = name.toLowerCase();
   return tokens.every((token) => lowered.includes(token));
+}
+
+/** 合成大目录的一页：名称与 id 都由行号决定，断言可直接推算。 */
+function syntheticPage(page: PageRequest, total: number): DirListingPage {
+  const entries: EntrySummary[] = [];
+  const end = Math.min(page.offset + page.limit, total);
+  for (let index = page.offset; index < end; index += 1) {
+    entries.push({
+      id: `bulk-${index}`,
+      name: `条目-${index}.txt`,
+      kind: "file",
+      sizeBytes: 1,
+      modifiedAtMs: 0,
+      isPlaceholder: false,
+    });
+  }
+  return {
+    entries,
+    total,
+    nextOffset: end < total ? end : null,
+  };
 }
 
 function addressError(messageKey: string): Error & IpcError {

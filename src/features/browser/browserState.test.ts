@@ -10,6 +10,7 @@ import {
   MAX_CACHED_PAGES,
   PAGE_SIZE,
   selectedCount,
+  selectionIntent,
   selectionRange,
   type BrowserState,
 } from "./browserState";
@@ -184,5 +185,43 @@ describe("浏览状态机", () => {
     expect(state.pages.size).toBe(MAX_CACHED_PAGES);
     expect(state.pages.has(0)).toBe(false);
     expect(state.pages.has(MAX_CACHED_PAGES + 2)).toBe(true);
+  });
+
+  it("选区提交意图：页全在缓存里才逐条给条目（票 #33）", () => {
+    // 两行都在第 0 页：走显式条目，行为与旧版完全一致。
+    const cached = browserReducer(loaded(), { type: "selectAll" });
+    expect(selectionIntent(cached)).toEqual({
+      entries: [
+        { id: "dir-docs", name: "docs" },
+        { id: "file-a", name: "a.txt" },
+      ],
+      range: null,
+    });
+
+    // 500 行的目录只加载了第 0 页：跨页选区给不出条目，只能给视图行号。
+    const partial = browserReducer(
+      browserReducer(initialBrowserState, { type: "homeLoaded", home: HOME }),
+      {
+        type: "pageLoaded",
+        generation: 1,
+        offset: 0,
+        page: { entries: PAGE.entries, total: 500, nextOffset: PAGE_SIZE },
+      },
+    );
+    let spanning = browserReducer(partial, { type: "setCursor", index: 0, extend: false });
+    spanning = browserReducer(spanning, { type: "setCursor", index: 250, extend: true });
+
+    const intent = selectionIntent(spanning);
+    expect(intent?.entries).toEqual([]);
+    expect(intent?.range).toEqual({
+      start: 0,
+      end: 250,
+      expectedTotal: 500,
+      sort: { key: "name", direction: "asc" },
+      filter: null,
+    });
+
+    // 没有选区时不产生意图：调用方据此直接返回，不发空请求。
+    expect(selectionIntent(browserReducer(cached, { type: "clearSelection" }))).toBeNull();
   });
 });

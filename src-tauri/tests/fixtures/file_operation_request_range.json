@@ -1,0 +1,34 @@
+{
+  "operationId": "op-range",
+  "kind": "move",
+  "source": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户"
+    ]
+  },
+  "destination": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "归档"
+    ]
+  },
+  "entries": [],
+  "range": {
+    "start": 0,
+    "end": 99999,
+    "expectedTotal": 100000,
+    "sort": {
+      "key": "name",
+      "direction": "asc"
+    },
+    "filter": "报告 😀"
+  },
+  "conflictPolicy": {
+    "default": "skip",
+    "overrides": {}
+  }
+}

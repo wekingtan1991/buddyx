@@ -13,8 +13,11 @@ use crate::contract::{
     ConflictProbe, FileOperationRequest, IpcError, OperationAccepted, OperationKind,
     OperationProgress, TransactionState,
 };
+use crate::fs::listing::ListingService;
 use crate::fs::operations;
 use crate::undo::{MoveBackItem, OverwrittenItem, UndoStep};
+
+use super::run_blocking;
 
 /// 前端订阅进度的事件名；与 TS 镜像的 `OPERATION_PROGRESS_EVENT` 对应。
 pub const OPERATION_PROGRESS_EVENT: &str = "buddyx://operation-progress";
@@ -113,9 +116,26 @@ impl Default for OperationRegistry {
     }
 }
 
+/// 把 `range` 形式的选区物化成显式条目清单（票 #33）。
+///
+/// 行号相对 `request.source` 的视图：前端只持可见窗口，Ctrl+A 与跨页 Shift
+/// 覆盖的行大多没加载过，只能给区间；后端用枚举缓存里的同一份排序结果解析，
+/// 整目录清单因此不必过 IPC（ADR-0005）。过期错误原样上抛，前端刷新后重选。
+fn materialize_operation(
+    listings: &ListingService,
+    mut request: FileOperationRequest,
+) -> Result<FileOperationRequest, IpcError> {
+    if let Some(range) = request.range.take() {
+        request.entries = listings.resolve_range(&request.source, &range)?;
+    }
+    Ok(request)
+}
+
 /// 提交前探测同名冲突：只读检查，不修改文件系统（票 #12）。
+///
+/// 区间物化可能要扫 10 万项目录，和枚举一样放到阻塞线程池，不占异步调度。
 #[tauri::command]
-pub fn probe_conflicts(
+pub async fn probe_conflicts(
     state: State<'_, crate::state::AppState>,
     request: FileOperationRequest,
 ) -> Result<ConflictProbe, IpcError> {
@@ -124,8 +144,12 @@ pub fn probe_conflicts(
             "ipc.error.operationSameLocation",
         ));
     }
-    let _ = &state; // 探测只读，不占用会话状态；保留 state 参数以统一命令签名。
-    operations::probe_conflicts(&request)
+    let listings = Arc::clone(&state.listings);
+    run_blocking(move || {
+        let request = materialize_operation(&listings, request)?;
+        operations::probe_conflicts(&request)
+    })
+    .await
 }
 
 /// 提交一个复制/移动 Transaction，立即返回回执。
@@ -146,7 +170,17 @@ pub async fn start_file_operation(
         ));
     }
 
-    let entries = operations::resolve_entries(&request)?;
+    // 票 #33：区间物化与 id 验伪都是同步 IO（10 万条 = 10 万次 stat），
+    // 必须放在 begin 之前完成——进度分母要用物化后的条目数——且不能占着
+    // 异步调度线程。
+    let listings = Arc::clone(&state.listings);
+    let (request, entries) = run_blocking(move || {
+        let request = materialize_operation(&listings, request)?;
+        let entries = operations::resolve_entries(&request)?;
+        Ok((request, entries))
+    })
+    .await?;
+
     let total = operations::total_of(&request);
     let cancel = state
         .operations

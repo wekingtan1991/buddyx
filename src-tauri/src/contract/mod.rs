@@ -443,6 +443,52 @@ pub struct MutationOutcome {
     pub created_name: Option<String>,
 }
 
+/// 按视图行号描述的选区（票 #33）。
+///
+/// 前端只持可见窗口：Ctrl+A 或跨页 Shift 选区覆盖的行，绝大多数根本没有加载，
+/// 逐条回传 `OperationEntry` 等于静默丢掉它们。这时前端改为描述「当前视图的
+/// 第几行到第几行」，由后端按同一份排序缓存与过滤规则解析成具体条目——
+/// 整目录清单不过 IPC（ADR-0005 红线），路径也仍然只出现在后端。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewRange {
+    /// 起始行（含），从 0 开始。
+    pub start: u32,
+    /// 结束行（含）。
+    pub end: u32,
+    /// 前端选区所依据的视图总数（有过滤词时是命中数）。
+    ///
+    /// 乐观并发守卫：后端解析出的视图总数与之不符，说明目录在选区之后变过，
+    /// 行号已经对不上用户看到的条目——整单拒绝（`ipc.error.selectionExpired`），
+    /// 前端刷新后让用户重选，绝不按过期行号动手。
+    pub expected_total: u64,
+    /// 选区所依据的排序；行号只在这个排序下有意义。
+    pub sort: SortSpec,
+    /// 选区所依据的过滤词；语义与 [`DirListingRequest::filter`] 完全相同。
+    #[serde(default)]
+    pub filter: Option<String>,
+}
+
+impl ViewRange {
+    /// 校验区间形状与过滤词；`start`/`end` 必须落在 `expected_total` 内。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.start > self.end || u64::from(self.end) >= self.expected_total {
+            return Err(IpcError::contract_violation("ipc.error.rangeInvalid"));
+        }
+        validate_filter(self.filter.as_deref())
+    }
+
+    /// 归一化后的过滤词；空白表示不过滤。与 [`DirListingRequest::filter_query`] 同构。
+    pub fn filter_query(&self) -> Option<&str> {
+        normalized_filter(self.filter.as_deref())
+    }
+
+    /// 选区覆盖的行数（区间恒非空，至少为 1）。
+    pub fn row_count(&self) -> u64 {
+        u64::from(self.end - self.start) + 1
+    }
+}
+
 /// 操作条目：只带不透明 id 与后端下发的名称片段，前端永不传路径。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -507,6 +553,9 @@ pub struct OperationFailure {
 ///
 /// `conflict_policy` 用 `#[serde(default)]` 兼容票 #10 的旧前端：没带字段时按
 /// `skip` 处理，与既有行为一致（同名项跳过并汇总）。
+///
+/// 条目有两种表达（票 #33，二选一）：显式 `entries`，或相对 `source` 视图的
+/// `range`——选区跨过未加载页时前端只能给后者，后端自己解析成条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileOperationRequest {
@@ -514,7 +563,12 @@ pub struct FileOperationRequest {
     pub kind: OperationKind,
     pub source: DirTarget,
     pub destination: DirTarget,
+    /// 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。
+    #[serde(default)]
     pub entries: Vec<OperationEntry>,
+    /// 按 `source` 视图行号的选区意图；与 `entries` 二选一。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<ViewRange>,
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
 }
@@ -523,11 +577,17 @@ pub struct FileOperationRequest {
 ///
 /// `allow_permanent` 只在探测到不可回收介质、且用户在强确认对话框里明确同意后
 /// 才置 true（票 #12）；固定盘上该字段无意义，后端同样按回收站处理。
+/// 条目表达与 [`FileOperationRequest`] 相同：`entries` 与 `range` 二选一（票 #33）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteRequest {
     pub target: DirTarget,
+    /// 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。
+    #[serde(default)]
     pub entries: Vec<OperationEntry>,
+    /// 按目标视图行号的选区意图；与 `entries` 二选一。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<ViewRange>,
     #[serde(default)]
     pub allow_permanent: bool,
 }
@@ -552,13 +612,10 @@ pub struct CreateFolderRequest {
 }
 
 impl DeleteRequest {
-    /// 校验目标与条目只含逻辑标识。
+    /// 校验目标与条目只含逻辑标识；`entries` / `range` 必须且只能给一个。
     pub fn validate(&self) -> Result<(), IpcError> {
         validate_target(&self.target)?;
-        if self.entries.is_empty() {
-            return Err(IpcError::contract_violation("ipc.error.operationEmpty"));
-        }
-        validate_entries(&self.entries)
+        validate_selection(&self.entries, self.range.as_ref())
     }
 }
 
@@ -605,11 +662,24 @@ impl FileOperationRequest {
             return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
         }
 
-        if self.entries.is_empty() {
-            return Err(IpcError::contract_violation("ipc.error.operationEmpty"));
-        }
+        validate_selection(&self.entries, self.range.as_ref())
+    }
+}
 
-        validate_entries(&self.entries)
+/// 条目表达的二选一规则（票 #33）：显式清单或视图区间，必须且只能给一个。
+///
+/// 都不给沿用 `operationEmpty`（旧前端只可能犯这一种）；都给则行号与清单可能
+/// 指向不同条目，按区间形状非法处理。区间自身合法后，是否过期由后端解析时
+/// 按 `expected_total` 判定（`ipc.error.selectionExpired`）。
+fn validate_selection(
+    entries: &[OperationEntry],
+    range: Option<&ViewRange>,
+) -> Result<(), IpcError> {
+    match (entries.is_empty(), range) {
+        (true, None) => Err(IpcError::contract_violation("ipc.error.operationEmpty")),
+        (true, Some(range)) => range.validate(),
+        (false, Some(_)) => Err(IpcError::contract_violation("ipc.error.rangeInvalid")),
+        (false, None) => validate_entries(entries),
     }
 }
 
@@ -651,15 +721,7 @@ impl DirListingRequest {
                 .with_param("max", MAX_PAGE_SIZE.to_string()));
         }
 
-        if let Some(filter) = &self.filter {
-            if filter.chars().count() > MAX_FILTER_LEN {
-                return Err(IpcError::contract_violation("ipc.error.filterTooLong")
-                    .with_param("max", MAX_FILTER_LEN.to_string()));
-            }
-            if filter.contains('\0') {
-                return Err(IpcError::contract_violation("ipc.error.filterInvalid"));
-            }
-        }
+        validate_filter(self.filter.as_deref())?;
 
         Ok(())
     }
@@ -668,11 +730,30 @@ impl DirListingRequest {
     ///
     /// 大小写折叠与分词都留在 `fs::listing`（唯一的匹配实现）。
     pub fn filter_query(&self) -> Option<&str> {
-        self.filter
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
+        normalized_filter(self.filter.as_deref())
     }
+}
+
+/// 校验过滤词：只有长度与 `\\0` 两条防御性约束，语义留给 `fs::listing`。
+///
+/// 分页请求（票 #14）与视图区间选区（票 #33）共用，两处的过滤词必须同构，
+/// 否则「看到的第 N 行」与「操作的第 N 行」会对不上。
+fn validate_filter(filter: Option<&str>) -> Result<(), IpcError> {
+    if let Some(filter) = filter {
+        if filter.chars().count() > MAX_FILTER_LEN {
+            return Err(IpcError::contract_violation("ipc.error.filterTooLong")
+                .with_param("max", MAX_FILTER_LEN.to_string()));
+        }
+        if filter.contains('\0') {
+            return Err(IpcError::contract_violation("ipc.error.filterInvalid"));
+        }
+    }
+    Ok(())
+}
+
+/// 过滤词去掉首尾空白；空白等同于不过滤。
+fn normalized_filter(filter: Option<&str>) -> Option<&str> {
+    filter.map(str::trim).filter(|text| !text.is_empty())
 }
 
 /// 校验导航目标只含后端发放的根标识与合法名称片段。
@@ -847,21 +928,64 @@ mod tests {
         }
     }
 
+    fn sample_entry(id: &str, name: &str) -> OperationEntry {
+        OperationEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn sample_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
+        ViewRange {
+            start,
+            end,
+            expected_total,
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        }
+    }
+
+    fn sample_file_operation(
+        entries: Vec<OperationEntry>,
+        range: Option<ViewRange>,
+    ) -> FileOperationRequest {
+        FileOperationRequest {
+            operation_id: "op-1".to_owned(),
+            kind: OperationKind::Copy,
+            source: sample_target(),
+            destination: DirTarget {
+                root_id: "drive-c".to_owned(),
+                segments: vec!["Users".to_owned(), "归档".to_owned()],
+            },
+            entries,
+            range,
+            conflict_policy: ConflictPolicy::default(),
+        }
+    }
+
     #[test]
     fn delete_request_rejects_empty_entries_and_path_like_names() {
         let empty = DeleteRequest {
             target: sample_target(),
             entries: Vec::new(),
+            range: None,
             allow_permanent: false,
         };
-        assert!(empty.validate().is_err());
+        assert_eq!(
+            empty
+                .validate()
+                .expect_err("没有条目也没有区间必须被拒")
+                .message_key,
+            "ipc.error.operationEmpty"
+        );
 
         let smuggled = DeleteRequest {
             target: sample_target(),
-            entries: vec![OperationEntry {
-                id: "e-1".to_owned(),
-                name: "..\\Windows".to_owned(),
-            }],
+            entries: vec![sample_entry("e-1", "..\\Windows")],
+            range: None,
             allow_permanent: false,
         };
         assert_eq!(
@@ -875,22 +999,135 @@ mod tests {
         // 撤销/进度的成功集合推导依赖 id 唯一，重复 id 在契约层直接拒绝。
         let duplicate = DeleteRequest {
             target: sample_target(),
-            entries: vec![
-                OperationEntry {
-                    id: "e-1".to_owned(),
-                    name: "a.txt".to_owned(),
-                },
-                OperationEntry {
-                    id: "e-1".to_owned(),
-                    name: "b.txt".to_owned(),
-                },
-            ],
+            entries: vec![sample_entry("e-1", "a.txt"), sample_entry("e-1", "b.txt")],
+            range: None,
             allow_permanent: false,
         };
         assert_eq!(
             duplicate.validate().map_err(|err| err.code),
             Err(IpcErrorCode::ContractViolation)
         );
+    }
+
+    #[test]
+    fn range_selection_is_accepted_in_place_of_explicit_entries() {
+        let delete = DeleteRequest {
+            target: sample_target(),
+            entries: Vec::new(),
+            range: Some(sample_range(0, 99_999, 100_000)),
+            allow_permanent: false,
+        };
+        assert_eq!(delete.validate(), Ok(()));
+        assert_eq!(
+            delete.range.expect("带区间").row_count(),
+            100_000,
+            "Ctrl+A 覆盖的行数必须等于视图总数"
+        );
+
+        let operation = sample_file_operation(Vec::new(), Some(sample_range(3, 7, 10)));
+        assert_eq!(operation.validate(), Ok(()));
+    }
+
+    #[test]
+    fn range_selection_rejects_inverted_or_out_of_bounds_rows() {
+        let inverted = sample_range(5, 4, 10);
+        assert_eq!(
+            inverted
+                .validate()
+                .expect_err("起止倒置必须被拒")
+                .message_key,
+            "ipc.error.rangeInvalid"
+        );
+
+        let past_end = sample_range(0, 10, 10);
+        assert_eq!(
+            past_end
+                .validate()
+                .expect_err("结束行越界必须被拒")
+                .message_key,
+            "ipc.error.rangeInvalid"
+        );
+
+        // 空视图上没有任何行可选：连 [0, 0] 都不合法。
+        assert!(sample_range(0, 0, 0).validate().is_err());
+    }
+
+    #[test]
+    fn range_selection_shares_the_listing_filter_rules() {
+        let mut over_long = sample_range(0, 1, 2);
+        over_long.filter = Some("a".repeat(MAX_FILTER_LEN + 1));
+        assert_eq!(
+            over_long
+                .validate()
+                .expect_err("超长过滤词必须被拒")
+                .message_key,
+            "ipc.error.filterTooLong"
+        );
+
+        let mut nul = sample_range(0, 1, 2);
+        nul.filter = Some("a\0b".to_owned());
+        assert_eq!(
+            nul.validate()
+                .expect_err("含 NUL 的过滤词必须被拒")
+                .message_key,
+            "ipc.error.filterInvalid"
+        );
+
+        let mut blank = sample_range(0, 1, 2);
+        blank.filter = Some("   ".to_owned());
+        assert_eq!(blank.validate(), Ok(()));
+        assert_eq!(blank.filter_query(), None, "空白过滤词等同于不过滤");
+    }
+
+    #[test]
+    fn entries_and_range_are_mutually_exclusive() {
+        let both = DeleteRequest {
+            target: sample_target(),
+            entries: vec![sample_entry("e-1", "a.txt")],
+            range: Some(sample_range(0, 0, 1)),
+            allow_permanent: false,
+        };
+        assert_eq!(
+            both.validate()
+                .expect_err("同时给清单与区间必须被拒")
+                .message_key,
+            "ipc.error.rangeInvalid"
+        );
+
+        let neither = sample_file_operation(Vec::new(), None);
+        assert_eq!(
+            neither
+                .validate()
+                .expect_err("两者都没有必须被拒")
+                .message_key,
+            "ipc.error.operationEmpty"
+        );
+    }
+
+    #[test]
+    fn range_deserializes_without_an_entries_field_and_omits_null_when_absent() {
+        // 新前端发区间时省略 entries；旧前端只发 entries。两种形态都必须能收。
+        let with_range: DeleteRequest = serde_json::from_str(
+            r#"{"target":{"rootId":"drive-c","segments":[]},
+                "range":{"start":0,"end":9,"expectedTotal":10,
+                         "sort":{"key":"name","direction":"asc"}},
+                "allowPermanent":false}"#,
+        )
+        .expect("区间形态必须可反序列化");
+        assert!(with_range.entries.is_empty());
+        assert_eq!(with_range.range.map(|range| range.row_count()), Some(10));
+
+        let explicit: DeleteRequest = serde_json::from_str(
+            r#"{"target":{"rootId":"drive-c","segments":[]},
+                "entries":[{"id":"e-1","name":"a.txt"}]}"#,
+        )
+        .expect("清单形态必须可反序列化");
+        assert!(explicit.range.is_none());
+        assert!(!explicit.allow_permanent, "缺省 false");
+
+        // 没带区间时序列化不出 `range` 键：旧快照与旧前端看到的形状不变。
+        let json = serde_json::to_value(&explicit).expect("可序列化");
+        assert!(json.get("range").is_none(), "{json}");
     }
 
     #[test]
