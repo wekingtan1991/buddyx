@@ -4,7 +4,7 @@
 
 Windows 文件管理器 —— 类 Explorer，但**内存占用低、使用流畅**。目标是可持续迭代的生产级产品，不是 demo。
 
-> 状态：🚧 阶段 0 · M0 私测包准备期。票 #4~#8 已落地；票 #9 制作 NSIS 私测包，闸门 B 判定前不进 M1。分发说明见 [docs/private-test/README.md](docs/private-test/README.md)。
+> 状态：🚧 阶段 1 · M1 已收口。M0 票 #4~#9 与 M1 票 #10~#14、#33、#44 均已落地；闸门 B 已判定进 M1（2026-11-30），2026-12-01 复核决定不恢复私测分发、继续开发。判定留痕见 [闸门 B 记录](docs/reports/闸门B-留存判定.md)，私测包说明见 [docs/private-test/README.md](docs/private-test/README.md)。
 
 ## 技术栈（[ADR-0001](docs/adr/0001-技术栈选择-tauri-react-rust.md)）
 
