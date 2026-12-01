@@ -148,7 +148,7 @@
 
 - Conventional Commits：`type(scope): 简短描述`，例如 `feat(ipc): add paginated directory listing`。
 - 常用 type：`feat` / `fix` / `docs` / `refactor` / `test` / `chore` / `perf`；scope 建议 `ipc` / `ui` / `fs` / `undo` / `ci` / `docs`。
-- CHANGELOG 由 git-cliff 自动生成，不手写。
+- CHANGELOG 由 git-cliff 自动生成（`cliff.toml` 按 scope 分节；tag 推送触发 `release.yml`，产物挂 Release 资产），不手写，也不把 CHANGELOG.md 提交进仓库。
 - 一票一 PR，squash merge；PR 标题遵循同一格式。
 
 ## 10. 本文的维护
