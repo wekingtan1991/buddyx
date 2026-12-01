@@ -23,6 +23,8 @@ export default tseslint.config(
       "src-tauri/gen/**",
       "src-tauri/icons/**",
       ".scratch/**",
+      // 独立的设计稿原型（不在应用构建图里），避免全仓 lint 被它拖红
+      "design-lab/**",
     ],
   },
 
