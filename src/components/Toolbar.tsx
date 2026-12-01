@@ -39,6 +39,13 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
         aria-label={t("browser.actions.group")}
       >
         <NavButton
+          label={t("browser.panes.toggle")}
+          onClick={controller.toggleSplit}
+          pressed={controller.isSplit}
+        >
+          ◫
+        </NavButton>
+        <NavButton
           label={t("browser.actions.newFolder")}
           disabled={!hasTarget || busy}
           onClick={() => void controller.createFolder()}
@@ -66,12 +73,15 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
 
 function NavButton({
   label,
-  disabled,
+  disabled = false,
+  pressed = false,
   onClick,
   children,
 }: {
   label: string;
-  disabled: boolean;
+  disabled?: boolean;
+  /** 开关型按钮（分屏）用 aria-pressed 标记当前状态。 */
+  pressed?: boolean;
   onClick: () => void;
   children: string;
 }) {
@@ -81,8 +91,11 @@ function NavButton({
       aria-label={label}
       title={label}
       disabled={disabled}
+      aria-pressed={pressed || undefined}
       onClick={onClick}
-      className="grid h-7 w-7 place-items-center rounded-md text-[15px] leading-none text-text hover:bg-surface-hover disabled:opacity-35 disabled:hover:bg-transparent"
+      className={`grid h-7 w-7 place-items-center rounded-md text-[15px] leading-none text-text hover:bg-surface-hover disabled:opacity-35 disabled:hover:bg-transparent ${
+        pressed ? "bg-selection text-accent-strong" : ""
+      }`}
     >
       <span aria-hidden="true">{children}</span>
     </button>

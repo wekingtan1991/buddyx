@@ -19,13 +19,28 @@ export interface TabsState {
   tabs: TabRecord[];
   activeId: string;
   nextTabNumber: number;
+  /**
+   * 分屏 = 标签的排列状态：按显示顺序被钉成栏的标签 id。
+   * 空数组表示未分屏；长度 ≥2 时 `activeId` 必须是某一栏的标签
+   * （活动栏驱动顶栏与工具栏），这是 reducer 维护的不变量。
+   */
+  panes: string[];
 }
 
 export type TabsAction =
   | { type: "browser"; action: BrowserAction }
+  | { type: "browserAt"; tabId: string; action: BrowserAction }
   | { type: "tabOpened"; scrollTop: number }
   | { type: "tabClosed"; id: string; scrollTop: number }
-  | { type: "tabActivated"; id: string; scrollTop: number };
+  | { type: "tabActivated"; id: string; scrollTop: number }
+  /** 钉住活动标签进入分屏：克隆一个同起点新标签作第二栏。 */
+  | { type: "panePinned"; scrollTop: number }
+  /** 已分屏时追加一栏（新标签），并把它设为活动栏。 */
+  | { type: "paneAdded"; scrollTop: number }
+  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
+  | { type: "paneHidden"; id: string; scrollTop: number }
+  /** 退出分屏：全部栏标签回到标签条，活动标签不变。 */
+  | { type: "splitExited"; scrollTop: number };
 
 /** 会话从单一标签起步；启动信息随后由 `browser` action 落进这个标签。 */
 export function createTabsState(): TabsState {
@@ -33,7 +48,32 @@ export function createTabsState(): TabsState {
     tabs: [{ id: "tab-1", browser: initialBrowserState, scrollTop: 0 }],
     activeId: "tab-1",
     nextTabNumber: 2,
+    panes: [],
   };
+}
+
+/** 是否处于分屏形态（≥2 栏）。 */
+export function isSplit(state: TabsState): boolean {
+  return state.panes.length >= 2;
+}
+
+/** 活动栏的下标；未分屏时为 -1。 */
+export function activePaneIndex(state: TabsState): number {
+  return state.panes.indexOf(state.activeId);
+}
+
+/** 跨栏搬运的目的地：下一栏（2 栏时即「对栏」），未分屏或找不到时为 null。 */
+export function transferDestinationId(state: TabsState): string | null {
+  const index = activePaneIndex(state);
+  if (index < 0) {
+    return null;
+  }
+  return state.panes[(index + 1) % state.panes.length] ?? null;
+}
+
+/** 已被钉成栏的标签 id 集合；顶部标签条只显示其余标签。 */
+export function pinnedTabIds(state: TabsState): ReadonlySet<string> {
+  return new Set(state.panes);
 }
 
 /** 当前活动标签；reducer 保证至少有一个标签。 */
@@ -85,6 +125,20 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         ),
       };
 
+    case "browserAt":
+      // 分屏下多栏同时在拉分页：结果按标签身份写回，标签已被关闭时直接丢弃。
+      if (!state.tabs.some((tab) => tab.id === action.tabId)) {
+        return state;
+      }
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.tabId
+            ? { ...tab, browser: browserReducer(tab.browser, action.action) }
+            : tab,
+        ),
+      };
+
     case "tabOpened": {
       const source = activeTab(state);
       const id = nextTabId(state);
@@ -94,6 +148,11 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         browser: freshBrowser(source.browser, currentTarget(source.browser)),
         scrollTop: 0,
       };
+      // 分屏下每个可见标签都必须在某一栏里：新标签顶进活动栏，
+      // 原活动栏标签带着完整状态回到顶部标签条。
+      const panes = isSplit(state)
+        ? state.panes.map((paneTabId) => (paneTabId === source.id ? id : paneTabId))
+        : state.panes;
       return {
         tabs: [
           ...state.tabs.map((candidate) =>
@@ -103,6 +162,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         ],
         activeId: id,
         nextTabNumber: state.nextTabNumber + 1,
+        panes,
       };
     }
 
@@ -125,27 +185,136 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
           ],
           activeId: id,
           nextTabNumber: state.nextTabNumber + 1,
+          panes: [],
         };
       }
 
       const tabs = state.tabs
         .filter((tab) => tab.id !== action.id)
         .map((tab) => (tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab));
-      const neighbour = closingTabNeighbour(state, action.id);
-      return {
-        ...state,
-        tabs,
-        activeId: state.activeId === action.id ? (neighbour?.id ?? state.activeId) : state.activeId,
-      };
+      // 被关闭的是栏标签：先摘掉这一栏，只剩一栏即退出分屏。
+      const remainingPanes = state.panes.filter((paneTabId) => paneTabId !== action.id);
+      const exitsSplit = remainingPanes.length === 1;
+      const panes = exitsSplit ? [] : remainingPanes;
+      let activeId = state.activeId;
+      if (state.activeId === action.id) {
+        // 关闭的是活动标签：退出分屏时由留下的那栏接管；
+        // 分屏继续时让最后一栏接管；否则交给邻居标签。
+        if (exitsSplit) {
+          activeId = remainingPanes[0] ?? activeId;
+        } else if (panes.length > 0) {
+          activeId = panes[panes.length - 1];
+        } else {
+          const neighbour = tabs[Math.min(index, tabs.length - 1)];
+          activeId = neighbour?.id ?? activeId;
+        }
+      }
+      return { ...state, tabs, activeId, panes };
     }
 
     case "tabActivated": {
       if (!state.tabs.some((tab) => tab.id === action.id)) {
         return state;
       }
+      // 分屏下激活标签条上的标签：它顶进活动栏，原栏标签回到标签条。
+      const panes =
+        isSplit(state) && !state.panes.includes(action.id)
+          ? state.panes.map((paneTabId) => (paneTabId === state.activeId ? action.id : paneTabId))
+          : state.panes;
       return {
         ...state,
         activeId: action.id,
+        panes,
+        tabs: state.tabs.map((tab) =>
+          tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab,
+        ),
+      };
+    }
+
+    case "panePinned": {
+      // 已分屏时 Ctrl+\ 是退出开关（splitExited），这里只负责从单栏进入。
+      if (isSplit(state)) {
+        return state;
+      }
+      const source = activeTab(state);
+      const id = nextTabId(state);
+      const companion: TabRecord = {
+        id,
+        browser: freshBrowser(source.browser, currentTarget(source.browser)),
+        scrollTop: 0,
+      };
+      return {
+        tabs: [
+          ...state.tabs.map((candidate) =>
+            candidate.id === source.id ? { ...candidate, scrollTop: action.scrollTop } : candidate,
+          ),
+          companion,
+        ],
+        activeId: source.id,
+        nextTabNumber: state.nextTabNumber + 1,
+        panes: [source.id, id],
+      };
+    }
+
+    case "paneAdded": {
+      if (!isSplit(state)) {
+        return state;
+      }
+      const source = activeTab(state);
+      const id = nextTabId(state);
+      const pane: TabRecord = {
+        id,
+        browser: freshBrowser(source.browser, currentTarget(source.browser)),
+        scrollTop: 0,
+      };
+      return {
+        tabs: [...state.tabs, pane],
+        activeId: id,
+        nextTabNumber: state.nextTabNumber + 1,
+        panes: [...state.panes, id],
+      };
+    }
+
+    case "paneHidden": {
+      if (!state.panes.includes(action.id)) {
+        return state;
+      }
+      const remaining = state.panes.filter((paneTabId) => paneTabId !== action.id);
+      if (remaining.length <= 1) {
+        // 只剩一栏即退出分屏：那一栏的标签回到标签条并保持活动。
+        return {
+          ...state,
+          panes: [],
+          activeId: remaining[0] ?? state.activeId,
+          tabs: state.tabs.map((tab) =>
+            tab.id === state.activeId && !remaining.includes(tab.id)
+              ? { ...tab, scrollTop: action.scrollTop }
+              : tab,
+          ),
+        };
+      }
+      const panes = remaining;
+      const activeId =
+        state.activeId === action.id ? (panes[panes.length - 1] ?? state.activeId) : state.activeId;
+      return {
+        ...state,
+        panes,
+        activeId,
+        tabs: state.tabs.map((tab) =>
+          tab.id === state.activeId && tab.id !== activeId
+            ? { ...tab, scrollTop: action.scrollTop }
+            : tab,
+        ),
+      };
+    }
+
+    case "splitExited": {
+      if (!isSplit(state)) {
+        return state;
+      }
+      return {
+        ...state,
+        panes: [],
         tabs: state.tabs.map((tab) =>
           tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab,
         ),

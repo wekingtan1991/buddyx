@@ -8,6 +8,7 @@ import type {
   ConflictPolicy,
   DeleteProbe,
   DeleteRequest,
+  DirListingPage,
   DirListingRequest,
   DirTarget,
   FileOperationRequest,
@@ -15,7 +16,9 @@ import type {
   MutationKind,
   MutationOutcome,
   NavigationTargetView,
+  OperationEntry,
   OperationFailure,
+  OperationKind,
   OperationProgress,
   RestoreRename,
   SortKey,
@@ -35,14 +38,16 @@ import {
   PAGE_SIZE,
   selectedCount,
   selectionRange,
+  sameTarget,
 } from "./browserState";
 import {
   activeTab,
-  closingTabNeighbour,
   createTabsState,
-  nextTabId,
+  isSplit,
+  pinnedTabIds,
   tabTitle,
   tabsReducer,
+  transferDestinationId,
 } from "./tabState";
 
 /** PageUp/PageDown 的默认跳行数（M0 不按视口高度算）。 */
@@ -68,6 +73,48 @@ export interface TabSummary {
   id: string;
   label: string;
   active: boolean;
+}
+
+/**
+ * 单个分屏栏的控制器：FileList 只依赖这个切面。
+ *
+ * 每栏各持一份浏览状态（分页窗口、选区、滚动位置随标签走，ADR-0005
+ * 红线在分屏下同样成立），分页请求也按栏各自发起。顶栏组件
+ * （地址栏/工具栏/侧栏）仍走 `BrowserController`——它们作用于活动栏。
+ */
+export interface PaneController {
+  /** 该栏渲染的标签 id；分屏内容交换时组件用它识别「内容换了」。 */
+  tabId: string;
+  /** 是否为活动栏（高亮与焦点归属）。 */
+  active: boolean;
+  state: BrowserState;
+  target: DirTarget | null;
+  /** 后端生成的当前位置文本；前端不自行拼路径。 */
+  addressText: string;
+  selected: number;
+  /** 正在内联重命名的条目；重命名只发生在活动栏。 */
+  renaming: RenameTarget | null;
+  /** 重试计数：变化时让可见窗口重新触发分页请求。 */
+  retryNonce: number;
+  /** 该栏当前滚动位置（实时值，切走再切回时还原用）。 */
+  readScroll: () => number;
+  trackScroll: (offset: number) => void;
+  /** 保证 `[first, last]` 行覆盖的页都在本栏缓存里；重复调用无副作用。 */
+  ensurePages: (first: number, last: number) => void;
+  selectIndex: (index: number, extend: boolean) => void;
+  openIndex: (index: number) => void;
+  sortBy: (key: SortKey) => void;
+  commitRename: (name: string) => Promise<void>;
+  cancelRename: () => void;
+  /** 点击该栏任意处时激活该栏（活动栏驱动顶栏与工具栏）。 */
+  activate: () => void;
+}
+
+/** 跨栏拖拽载荷：只有逻辑标识（根 + 片段 + 条目 id），不夹带路径字符串。 */
+export interface PaneDropPayload {
+  sourceTabId: string;
+  source: DirTarget;
+  entries: OperationEntry[];
 }
 
 /** 地址栏提交结果：成功时带后端生成的显示文本，失败时带结构化错误。 */
@@ -108,6 +155,8 @@ export interface RenameTarget {
 export interface ConflictPrompt {
   request: FileOperationRequest;
   conflicts: ConflictEntry[];
+  /** 冲突解决后提交时是否清空剪贴板（粘贴路径为真，跨栏搬运为假）。 */
+  clearClipboardOnSubmit: boolean;
 }
 
 /** 待强确认的不可回收删除。 */
@@ -127,12 +176,10 @@ export interface BrowserController {
   canGoBack: boolean;
   canGoForward: boolean;
   canGoUp: boolean;
-  /** 重试计数：变化时让可见窗口重新触发分页请求。 */
-  retryNonce: number;
+  /** 活动栏排序（表头按钮）。 */
+  sortBy: (key: SortKey) => void;
   tabs: TabSummary[];
   activeTabId: string;
-  /** 活动标签上次记下的滚动位置，列表在切标签时还原。 */
-  scrollTop: number;
   /** 文件操作剪贴板是否有内容（Ctrl+C / Ctrl+X 后置位）。 */
   hasClipboard: boolean;
   /** 剪贴板里的操作类型；无内容时为 null。 */
@@ -187,15 +234,26 @@ export interface BrowserController {
   createFolder: () => Promise<void>;
   /** 撤销当前窗口最近一步（Ctrl+Z）。 */
   undoLast: () => Promise<void>;
+  /** 是否处于分屏形态（≥2 栏）。 */
+  isSplit: boolean;
+  /** 分屏栏控制器，顺序即显示顺序；未分屏时只有活动栏一项。 */
+  panes: PaneController[];
+  /** Ctrl+\ / 工具栏按钮：未分屏时钉活动栏，已分屏时退出分屏。 */
+  toggleSplit: () => void;
+  /** 追加一栏（新标签），并把它设为活动栏。 */
+  addPane: () => void;
+  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
+  hidePane: (tabId: string) => void;
+  /** F5：把活动栏选区复制到对栏。 */
+  copySelectionToOtherPane: () => Promise<void>;
+  /** F6：把活动栏选区移动到对栏。 */
+  moveSelectionToOtherPane: () => Promise<void>;
+  /** 拖放跨栏：copy=true 为复制（Ctrl+拖拽），否则移动。 */
+  dropIntoPane: (destTabId: string, payload: PaneDropPayload, copy: boolean) => void;
   newTab: () => void;
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
-  trackScroll: (offset: number) => void;
-  ensurePages: (first: number, last: number) => void;
   onKeyDown: (event: KeyboardCommandEvent) => void;
-  selectIndex: (index: number, extend: boolean) => void;
-  openIndex: (index: number) => void;
-  sortBy: (key: SortKey) => void;
   /** 面包屑/侧栏跳转：只传逻辑目标。 */
   navigateTo: (target: DirTarget) => void;
   openRoot: (rootId: string) => void;
@@ -210,12 +268,19 @@ export interface BrowserController {
   reload: () => void;
 }
 
+/** 单个标签的分页请求去重桶：同代同页只发一次请求。 */
+interface PageBucket {
+  inFlight: Set<number>;
+  failed: Set<number>;
+}
+
 /**
  * 主窗口浏览控制器：每个标签各持一份浏览状态，导航历史、分页窗口、
  * 选区与滚动位置随标签切换整体换入换出。
  *
- * 分页只按活动标签的可见范围请求；在途请求带标签身份校验，
- * 切标签后旧请求的结果不会污染新标签。
+ * 分屏（票 #13）里多栏同时可见：分页请求按标签身份各自发起、结果按
+ * 标签身份写回；活动标签始终是活动栏的标签，顶栏组件因此天然作用于
+ * 活动栏。分页只按可见栏的可见范围请求，前端不持全量（ADR-0005）。
  */
 export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserController {
   const { t } = useTranslation();
@@ -243,14 +308,20 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const active = activeTab(tabsState);
   const state = active.browser;
   const target = currentTarget(state);
-  const generation = state.generation;
-  const sort = state.sort;
   const operationIdRef = useRef(0);
   // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
   // 事件闭包拿到的 state 可能还是上一帧，粘贴必须读到刚写入的剪贴板。
   const clipboardRef = useRef(clipboard);
   const stateRef = useRef(state);
   const targetRef = useRef(target);
+  /** 全部标签的实时快照：分页请求按标签身份取目标，不依赖活动栏闭包。 */
+  const tabsStateRef = useRef(tabsState);
+  /** 每栏滚动位置的实时值；切换栏/标签时 reducer 侧再落一份快照。 */
+  const scrollTopMapRef = useRef(new Map<string, number>());
+  /** 分页去重桶，键为 `${tabId}:${generation}`。 */
+  const bucketsRef = useRef(new Map<string, PageBucket>());
+  /** 已发起过地址文本解析的 `${tabId}:${generation}`，失败不重试造成风暴。 */
+  const describedRef = useRef(new Set<string>());
 
   const dispatchClipboard = useCallback((action: Parameters<typeof clipboardReducer>[1]) => {
     const next = clipboardReducer(clipboardRef.current, action);
@@ -263,14 +334,17 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     targetRef.current = target;
   }, [state, target]);
 
-  const activeIdRef = useRef(activeId);
-  const scrollTopRef = useRef(active.scrollTop);
   useEffect(() => {
-    activeIdRef.current = activeId;
-  }, [activeId]);
+    tabsStateRef.current = tabsState;
+  }, [tabsState]);
 
   const dispatch = useCallback((action: BrowserAction) => {
     dispatchTabs({ type: "browser", action });
+  }, []);
+
+  /** 把浏览器动作精确派发到某个标签（分屏下多栏同时拉分页时用）。 */
+  const dispatchAt = useCallback((tabId: string, action: BrowserAction) => {
+    dispatchTabs({ type: "browserAt", tabId, action });
   }, []);
 
   /** 撤销栈状态以后端为准；每次变更/撤销后重新查询。 */
@@ -290,17 +364,15 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [],
   );
 
-  const bucket = useMemo(
-    () => ({
-      generation,
-      tabId: activeId,
-      inFlight: new Set<number>(),
-      failed: new Set<number>(),
-    }),
-    [activeId, generation],
-  );
+  /** 刷新所有可见栏：文件操作可能同时影响源栏与目的栏的列表。 */
+  const refreshVisible = useCallback(() => {
+    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
+    for (const tabId of visible) {
+      dispatchAt(tabId, { type: "refresh" });
+    }
+  }, [activeId, dispatchAt, tabsState]);
 
-  // 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。
+  /** 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。 */
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -355,37 +427,56 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     };
   }, [client, bootNonce, dispatch]);
 
-  // 地址栏显示文本由后端从逻辑目标格式化；过期目标的结果由 reducer 丢弃。
+  // 每个标签的地址显示文本都由后端从逻辑目标格式化（分屏栏头也要用）；
+  // 过期目标的结果由 reducer 丢弃。
   useEffect(() => {
-    if (!target) {
-      return;
+    for (const tab of tabsState.tabs) {
+      const tabTarget = currentTarget(tab.browser);
+      if (!tabTarget || tab.browser.addressText !== "") {
+        continue;
+      }
+      const key = `${tab.id}:${tab.browser.generation}`;
+      if (describedRef.current.has(key)) {
+        continue;
+      }
+      describedRef.current.add(key);
+      void client
+        .describeNavigationTarget(tabTarget)
+        .then((view) => {
+          dispatchAt(tab.id, {
+            type: "addressTextLoaded",
+            target: tabTarget,
+            text: view.displayPath,
+          });
+        })
+        .catch(() => {
+          dispatchAt(tab.id, { type: "addressTextLoaded", target: tabTarget, text: "" });
+        });
     }
-    let cancelled = false;
-    void client
-      .describeNavigationTarget(target)
-      .then((view) => {
-        if (!cancelled) {
-          dispatch({ type: "addressTextLoaded", target, text: view.displayPath });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          dispatch({ type: "addressTextLoaded", target, text: "" });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [client, dispatch, target]);
+  }, [client, dispatchAt, tabsState]);
 
   const requestPage = useCallback(
-    (pageIndex: number) => {
-      const tabId = activeId;
-      const pageGeneration = generation;
-      // 过期闭包（上一标签/上一代导航的 effect）不许往当前标签写状态。
-      if (!target || bucket.generation !== pageGeneration || bucket.tabId !== tabId) {
+    (tabId: string, pageIndex: number) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
         return;
+      }
+      const tabTarget = currentTarget(tab.browser);
+      const { generation, sort } = tab.browser;
+      if (!tabTarget) {
+        return;
+      }
+      const key = `${tabId}:${generation}`;
+      let bucket = bucketsRef.current.get(key);
+      if (!bucket) {
+        // 同一标签旧 generation 的桶一并清掉，长会话不积垃圾。
+        for (const existing of [...bucketsRef.current.keys()]) {
+          if (existing.startsWith(`${tabId}:`)) {
+            bucketsRef.current.delete(existing);
+          }
+        }
+        bucket = { inFlight: new Set(), failed: new Set() };
+        bucketsRef.current.set(key, bucket);
       }
       if (bucket.inFlight.has(pageIndex) || bucket.failed.has(pageIndex)) {
         return;
@@ -394,54 +485,52 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       bucket.inFlight.add(pageIndex);
       const offset = pageIndex * PAGE_SIZE;
       const request: DirListingRequest = {
-        target,
+        target: tabTarget,
         page: { offset, limit: PAGE_SIZE },
         sort,
       };
 
       void client
         .listDirectoryPage(request)
-        .then((page) => {
-          if (activeIdRef.current === tabId) {
-            dispatch({ type: "pageLoaded", generation: pageGeneration, offset, page });
-          }
+        .then((page: DirListingPage) => {
+          dispatchAt(tabId, { type: "pageLoaded", generation, offset, page });
         })
         .catch((error: unknown) => {
-          bucket.failed.add(pageIndex);
-          if (activeIdRef.current === tabId) {
-            dispatch({ type: "pageFailed", generation: pageGeneration, error: toIpcError(error) });
-          }
+          bucket?.failed.add(pageIndex);
+          dispatchAt(tabId, { type: "pageFailed", generation, error: toIpcError(error) });
         })
         .finally(() => {
-          bucket.inFlight.delete(pageIndex);
+          bucket?.inFlight.delete(pageIndex);
         });
     },
-    [activeId, bucket, client, dispatch, generation, sort, target],
+    [client, dispatchAt],
   );
 
-  /** 保证 `[first, last]` 行覆盖的页都在缓存里；重复调用无副作用。 */
-  const ensurePages = useCallback(
-    (first: number, last: number) => {
-      if (!target) {
+  /** 保证某栏 `[first, last]` 行覆盖的页都在缓存里；重复调用无副作用。 */
+  const ensurePagesFor = useCallback(
+    (tabId: string, first: number, last: number) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab || !currentTarget(tab.browser)) {
         return;
       }
       const firstPage = Math.max(0, Math.floor(first / PAGE_SIZE));
       const lastPage = Math.max(firstPage, Math.floor(last / PAGE_SIZE));
       for (let page = firstPage; page <= lastPage; page += 1) {
-        if (!state.pages.has(page)) {
-          requestPage(page);
+        if (!tab.browser.pages.has(page)) {
+          requestPage(tabId, page);
         }
       }
     },
-    [requestPage, state.pages, target],
+    [requestPage],
   );
 
-  // 首屏：虚拟列表还没测量出可见范围时，先把第一页拉回来。
+  // 首屏：虚拟列表还没测量出可见范围时，先把活动栏第一页拉回来。
+  // 其余可见栏由各自的 FileList 在挂载时经 ensurePages 触发。
   useEffect(() => {
     if (state.boot === "ready" && target && state.phase === "loading") {
-      requestPage(0);
+      requestPage(activeId, 0);
     }
-  }, [requestPage, state.boot, state.phase, target]);
+  }, [activeId, requestPage, state.boot, state.phase, target]);
 
   const navigateTo = useCallback(
     (next: DirTarget) => {
@@ -469,20 +558,31 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     dispatch({ type: "focusAddress" });
   }, [dispatch]);
 
-  const openIndex = useCallback(
-    (index: number) => {
-      const entry = entryAt(state.pages, index);
-      if (entry?.kind !== "directory" || !target) {
+  /** 在指定栏里打开条目（双击/Enter 进入子目录）。 */
+  const openIndexAt = useCallback(
+    (tabId: string, index: number) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const entry = entryAt(tab.browser.pages, index);
+      const tabTarget = currentTarget(tab.browser);
+      if (entry?.kind !== "directory" || !tabTarget) {
         return;
       }
       // EntrySummary.name 在 M0 就是磁盘上的名称（无 .lnk 显示名分离），
       // 可以直接作为下一级片段；将来做显示名分离时必须改用独立 segment 字段。
-      navigateTo({
-        rootId: target.rootId,
-        segments: [...target.segments, entry.name],
+      dispatchAt(tabId, {
+        type: "navigate",
+        target: { rootId: tabTarget.rootId, segments: [...tabTarget.segments, entry.name] },
       });
     },
-    [navigateTo, state.pages, target],
+    [dispatchAt],
+  );
+
+  const openIndex = useCallback(
+    (index: number) => openIndexAt(activeId, index),
+    [activeId, openIndexAt],
   );
 
   const openRoot = useCallback(
@@ -497,26 +597,21 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const goUp = useCallback(() => dispatch({ type: "goUp" }), [dispatch]);
 
   const retry = useCallback(() => {
-    bucket.failed.clear();
+    // 分页失败重试只针对活动栏；失败页桶清掉后让可见窗口重走 ensurePages。
+    const key = `${activeId}:${stateRef.current.generation}`;
+    bucketsRef.current.get(key)?.failed.clear();
     dispatch({ type: "retry" });
-    if (!state.pages.has(0)) {
-      requestPage(0);
+    if (!stateRef.current.pages.has(0)) {
+      requestPage(activeId, 0);
     }
-    // 让可见窗口重新走一遍 ensurePages：失败的可能不是第 0 页。
     setRetryNonce((value) => value + 1);
-  }, [bucket, dispatch, requestPage, state.pages]);
+  }, [activeId, dispatch, requestPage]);
 
   const reload = useCallback(() => {
     setBootNonce((value) => value + 1);
   }, []);
 
-  const selectIndex = useCallback(
-    (index: number, extend: boolean) => {
-      dispatch({ type: "setCursor", index, extend });
-    },
-    [dispatch],
-  );
-
+  /** 活动栏排序（表头按钮）；分屏下作用于活动栏。 */
   const sortBy = useCallback(
     (key: SortKey) => {
       dispatch({ type: "setSort", key });
@@ -566,7 +661,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
 
   /** 真正提交一个 Transaction（探测通过 / 用户决策后用）。 */
   const submitOperation = useCallback(
-    async (request: FileOperationRequest, policy: ConflictPolicy) => {
+    async (
+      request: FileOperationRequest,
+      policy: ConflictPolicy,
+      clearClipboardOnSubmit: boolean,
+    ) => {
       setProgress({
         operationId: request.operationId,
         kind: request.kind,
@@ -581,8 +680,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
 
       try {
         await client.startOperation({ ...request, conflictPolicy: policy });
-        // 剪切成功后清空剪贴板：一个 Transaction 只能粘贴一次。
-        if (request.kind === "move") {
+        // 剪切粘贴成功后清空剪贴板：一个 Transaction 只能粘贴一次。
+        // 跨栏搬运（F5/F6/拖拽）不经过剪贴板，不动它。
+        if (clearClipboardOnSubmit) {
           dispatchClipboard({ type: "clear" });
         }
       } catch (error: unknown) {
@@ -594,6 +694,46 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [client, dispatchClipboard],
   );
 
+  /**
+   * 跨目录搬运的统一入口：探测同名冲突 → 有冲突先弹决策 UI，
+   * 否则按缺省策略提交。source 与 destination 同目录时无事可做。
+   */
+  const submitTransfer = useCallback(
+    async (
+      kind: OperationKind,
+      source: DirTarget,
+      destination: DirTarget,
+      entries: OperationEntry[],
+      clearClipboardOnSubmit: boolean,
+    ): Promise<void> => {
+      if (entries.length === 0 || sameTarget(source, destination)) {
+        return;
+      }
+      operationIdRef.current += 1;
+      const operationId = `op-${Date.now()}-${operationIdRef.current}`;
+      const request: FileOperationRequest = {
+        operationId,
+        kind,
+        source,
+        destination,
+        entries,
+      };
+
+      try {
+        // 提交前先探测同名冲突：后端解析真实路径，前端只展示决策UI（路径红线）。
+        const probe = await client.probeConflicts(request);
+        if (probe.conflicts.length > 0) {
+          setConflictPrompt({ request, conflicts: probe.conflicts, clearClipboardOnSubmit });
+          return;
+        }
+        await submitOperation(request, { default: "skip", overrides: {} }, clearClipboardOnSubmit);
+      } catch (error: unknown) {
+        setOperationError(toIpcError(error));
+      }
+    },
+    [client, submitOperation],
+  );
+
   const pasteIntoCurrent = useCallback(async () => {
     const payload = clipboardRef.current.payload;
     const currentTarget = targetRef.current;
@@ -603,36 +743,15 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     if (clipboardMatchesTarget(payload, currentTarget)) {
       return; // 同目录粘贴无意义。
     }
-
-    operationIdRef.current += 1;
-    const operationId = `op-${Date.now()}-${operationIdRef.current}`;
-    const request: FileOperationRequest = {
-      operationId,
-      kind: payload.kind,
-      source: payload.source,
-      destination: currentTarget,
-      entries: payload.entries,
-    };
-
-    try {
-      // 提交前先探测同名冲突：后端解析真实路径，前端只展示决策UI（路径红线）。
-      const probe = await client.probeConflicts(request);
-      if (probe.conflicts.length > 0) {
-        setConflictPrompt({ request, conflicts: probe.conflicts });
-        return;
-      }
-      await submitOperation(request, { default: "skip", overrides: {} });
-    } catch (error: unknown) {
-      setOperationError(toIpcError(error));
-    }
-  }, [client, submitOperation]);
+    await submitTransfer(payload.kind, payload.source, currentTarget, payload.entries, true);
+  }, [submitTransfer]);
 
   const resolveConflicts = useCallback(
     async (policy: ConflictPolicy) => {
       const pending = conflictPrompt;
       setConflictPrompt(null);
       if (pending) {
-        await submitOperation(pending.request, policy);
+        await submitOperation(pending.request, policy, pending.clearClipboardOnSubmit);
       }
     },
     [conflictPrompt, submitOperation],
@@ -674,16 +793,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [],
   );
 
-  /** 变更成功后统一收尾：列表重拉、撤销栈刷新、跳过项提示。 */
+  /** 变更成功后统一收尾：可见栏列表重拉、撤销栈刷新、跳过项提示。 */
   const afterMutation = useCallback(
     (outcome: MutationOutcome) => {
-      dispatch({ type: "refresh" });
+      refreshVisible();
       refreshUndoState();
       if (outcome.skipped > 0) {
         showNotice("browser.notice.skipped", [], outcome.failures);
       }
     },
-    [dispatch, refreshUndoState, showNotice],
+    [refreshUndoState, refreshVisible, showNotice],
   );
 
   const deleteSelection = useCallback(async () => {
@@ -794,7 +913,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     await runMutation("undo", async () => {
       const outcome = await client.undoLast();
       setUndoState(outcome.state);
-      dispatch({ type: "refresh" });
+      refreshVisible();
       if (outcome.renames.length > 0) {
         // 「明显提示」：改名恢复必须让用户知道内容去了哪里。
         showNotice("browser.notice.undoRenamed", outcome.renames, outcome.failures);
@@ -804,21 +923,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         showNotice("browser.notice.undone", [], []);
       }
     });
-  }, [client, dispatch, runMutation, showNotice, undoState]);
+  }, [client, refreshVisible, runMutation, showNotice, undoState]);
 
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  const trackScroll = useCallback((offset: number) => {
-    // 滚动每帧都触发，存 ref 不进 reducer，避免 10 万项滚动时整窗重渲染。
-    scrollTopRef.current = offset;
-  }, []);
+  const saveActiveScroll = useCallback(
+    () => scrollTopMapRef.current.get(activeId) ?? 0,
+    [activeId],
+  );
 
   const newTab = useCallback(() => {
     cancelRename();
-    activeIdRef.current = nextTabId(tabsState);
-    dispatchTabs({ type: "tabOpened", scrollTop: scrollTopRef.current });
-    scrollTopRef.current = 0;
-  }, [cancelRename, tabsState]);
+    dispatchTabs({ type: "tabOpened", scrollTop: saveActiveScroll() });
+  }, [cancelRename, saveActiveScroll]);
 
   const activateTab = useCallback(
     (id: string) => {
@@ -831,11 +948,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       }
       // 编辑态跟着活动标签走：切走就放弃未提交的名字，避免写到错误的目录。
       cancelRename();
-      activeIdRef.current = id;
-      dispatchTabs({ type: "tabActivated", id, scrollTop: scrollTopRef.current });
-      scrollTopRef.current = next.scrollTop;
+      dispatchTabs({ type: "tabActivated", id, scrollTop: saveActiveScroll() });
     },
-    [activeId, cancelRename, tabsState.tabs],
+    [activeId, cancelRename, saveActiveScroll, tabsState.tabs],
   );
 
   const closeTab = useCallback(
@@ -843,15 +958,41 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       if (!tabsState.tabs.some((tab) => tab.id === id)) {
         return;
       }
-      const neighbour = closingTabNeighbour(tabsState, id);
-      dispatchTabs({ type: "tabClosed", id, scrollTop: scrollTopRef.current });
+      // 接管者由 reducer 决定（分屏时优先让留下的栏接管）。
+      dispatchTabs({ type: "tabClosed", id, scrollTop: saveActiveScroll() });
       if (id === activeId) {
         cancelRename();
-        activeIdRef.current = neighbour?.id ?? nextTabId(tabsState);
-        scrollTopRef.current = neighbour?.scrollTop ?? 0;
       }
     },
-    [activeId, cancelRename, tabsState],
+    [activeId, cancelRename, saveActiveScroll, tabsState],
+  );
+
+  /** 分屏开关：未分屏时钉活动栏，已分屏时全部栏标签回到标签条。 */
+  const toggleSplit = useCallback(() => {
+    cancelRename();
+    dispatchTabs({
+      type: isSplit(tabsState) ? "splitExited" : "panePinned",
+      scrollTop: saveActiveScroll(),
+    });
+  }, [cancelRename, saveActiveScroll, tabsState]);
+
+  /** 追加一栏（新标签），未分屏时等同进入分屏。 */
+  const addPane = useCallback(() => {
+    cancelRename();
+    if (!isSplit(tabsState)) {
+      dispatchTabs({ type: "panePinned", scrollTop: saveActiveScroll() });
+      return;
+    }
+    dispatchTabs({ type: "paneAdded", scrollTop: saveActiveScroll() });
+  }, [cancelRename, saveActiveScroll, tabsState]);
+
+  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
+  const hidePane = useCallback(
+    (tabId: string) => {
+      cancelRename();
+      dispatchTabs({ type: "paneHidden", id: tabId, scrollTop: saveActiveScroll() });
+    },
+    [cancelRename, saveActiveScroll],
   );
 
   const cycleTab = useCallback(
@@ -869,14 +1010,115 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [activateTab, activeId, tabsState.tabs],
   );
 
+  /** F5/F6：把活动栏选区搬到下一栏（2 栏时即对栏）。 */
+  const transferToOtherPane = useCallback(
+    async (kind: OperationKind) => {
+      if (!isSplit(tabsState)) {
+        return;
+      }
+      const currentState = stateRef.current;
+      const currentTargetValue = targetRef.current;
+      const destTabId = transferDestinationId(tabsState);
+      const destTab = destTabId
+        ? tabsState.tabs.find((candidate) => candidate.id === destTabId)
+        : undefined;
+      const destTarget = destTab ? currentTarget(destTab.browser) : null;
+      const entries = selectedEntries(currentState, currentTargetValue);
+      if (!currentTargetValue || !destTarget || entries.length === 0) {
+        return;
+      }
+      await submitTransfer(kind, currentTargetValue, destTarget, entries, false);
+    },
+    [selectedEntries, submitTransfer, tabsState],
+  );
+
+  /** 拖放跨栏：激活目的栏后提交搬运（目的栏刷新由 refreshVisible 兜住）。 */
+  const dropIntoPane = useCallback(
+    (destTabId: string, payload: PaneDropPayload, copy: boolean) => {
+      const destTab = tabsState.tabs.find((candidate) => candidate.id === destTabId);
+      const destTarget = destTab ? currentTarget(destTab.browser) : null;
+      if (!destTarget || destTabId === payload.sourceTabId) {
+        return;
+      }
+      activateTab(destTabId);
+      void submitTransfer(
+        copy ? "copy" : "move",
+        payload.source,
+        destTarget,
+        payload.entries,
+        false,
+      );
+    },
+    [activateTab, submitTransfer, tabsState],
+  );
+
   const tabs = useMemo<TabSummary[]>(
     () =>
-      tabsState.tabs.map((tab) => ({
-        id: tab.id,
-        label: tabTitle(tabsState, tab.id),
-        active: tab.id === activeId,
-      })),
+      tabsState.tabs
+        .filter((tab) => !pinnedTabIds(tabsState).has(tab.id))
+        .map((tab) => ({
+          id: tab.id,
+          label: tabTitle(tabsState, tab.id),
+          active: tab.id === activeId,
+        })),
     [activeId, tabsState],
+  );
+
+  const panes = useMemo<PaneController[]>(() => {
+    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
+    return visible.flatMap((tabId) => {
+      const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return [];
+      }
+      const isActive = tabId === activeId;
+      const pane: PaneController = {
+        tabId,
+        active: isActive,
+        state: tab.browser,
+        target: currentTarget(tab.browser),
+        addressText: tab.browser.addressText,
+        selected: selectedCount(tab.browser),
+        renaming: isActive ? renaming : null,
+        retryNonce,
+        readScroll: () => scrollTopMapRef.current.get(tabId) ?? 0,
+        trackScroll: (offset: number) => {
+          scrollTopMapRef.current.set(tabId, offset);
+        },
+        ensurePages: (first: number, last: number) => ensurePagesFor(tabId, first, last),
+        selectIndex: (index: number, extend: boolean) => {
+          dispatchAt(tabId, { type: "setCursor", index, extend });
+        },
+        openIndex: (index: number) => openIndexAt(tabId, index),
+        sortBy: (key: SortKey) => {
+          dispatchAt(tabId, { type: "setSort", key });
+        },
+        commitRename,
+        cancelRename,
+        activate: () => activateTab(tabId),
+      };
+      return [pane];
+    });
+  }, [
+    activeId,
+    activateTab,
+    cancelRename,
+    commitRename,
+    dispatchAt,
+    ensurePagesFor,
+    openIndexAt,
+    renaming,
+    retryNonce,
+    tabsState,
+  ]);
+
+  const copySelectionToOtherPane = useCallback(
+    () => transferToOtherPane("copy"),
+    [transferToOtherPane],
+  );
+  const moveSelectionToOtherPane = useCallback(
+    () => transferToOtherPane("move"),
+    [transferToOtherPane],
   );
 
   const onKeyDown = useCallback(
@@ -896,6 +1138,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         if (event.key === "Tab") {
           event.preventDefault();
           cycleTab(event.shiftKey ? -1 : 1);
+          return;
+        }
+        // 分屏开关（票 #13）：输入框里也要能按，因此先于文本控件判断。
+        if (event.key === "\\") {
+          event.preventDefault();
+          toggleSplit();
           return;
         }
       }
@@ -921,6 +1169,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       if (event.ctrlKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
         dispatch({ type: "focusAddress" });
+        return;
+      }
+
+      // F5/F6 跨栏搬运：任何时候都要拦下 WebView2 的刷新默认行为，
+      // 未分屏或没有选区时按了等于无事发生。
+      if (event.key === "F5") {
+        event.preventDefault();
+        void copySelectionToOtherPane();
+        return;
+      }
+      if (event.key === "F6") {
+        event.preventDefault();
+        void moveSelectionToOtherPane();
         return;
       }
 
@@ -1043,17 +1304,20 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       closeTab,
       cancelOperation,
       copySelection,
+      copySelectionToOtherPane,
       createFolder,
       cutSelection,
       cycleTab,
       deleteSelection,
       dispatch,
+      moveSelectionToOtherPane,
       newTab,
       openIndex,
       pasteIntoCurrent,
       progress,
       state.cursor,
       state.total,
+      toggleSplit,
       undoLast,
     ],
   );
@@ -1067,10 +1331,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     canGoBack: canGoBack(state),
     canGoForward: canGoForward(state),
     canGoUp: canGoUp(state),
-    retryNonce,
+    sortBy,
     tabs,
     activeTabId: activeId,
-    scrollTop: active.scrollTop,
     hasClipboard: clipboard.payload !== null,
     clipboardKind: clipboard.payload?.kind ?? null,
     operation: progress
@@ -1110,15 +1373,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     cutSelection,
     pasteIntoCurrent,
     cancelOperation,
+    isSplit: isSplit(tabsState),
+    panes,
+    toggleSplit,
+    addPane,
+    hidePane,
+    copySelectionToOtherPane,
+    moveSelectionToOtherPane,
+    dropIntoPane,
     newTab,
     closeTab,
     activateTab,
-    trackScroll,
-    ensurePages,
     onKeyDown,
-    selectIndex,
-    openIndex,
-    sortBy,
     navigateTo,
     openRoot,
     navigateFromAddress,
