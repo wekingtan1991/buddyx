@@ -10,7 +10,7 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use buddyx_lib::contract::{
@@ -61,53 +61,22 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
     }
 }
 
-/// 回收站整链路环境探针（见 docs/ci-gates.md「已知取舍」）。
+/// 真实回收站用例独占进程级 Shell 资源。
 ///
-/// 真实回收站用例依赖「Shell 删除 → `$I` 元数据 → 按原路径找回」整条链路；
-/// 托管 CI runner 可能删除成功但找不回（硬删或路径形态差异，2026-11-30 诊断）。
-/// 探针失败时带证据跳过并标注 ENVIRONMENT-LIMITED——不是静默 skip，CI 日志
-/// 看得到原因；真回归由本地固定环境的 `pnpm test:rust` 把守。
-fn trash_roundtrip_supported() -> bool {
-    let dir = temp_dir();
-    let target = target_of(dir.path());
-    let entries = entries_for(&target, dir.path(), &["trash-probe.txt"]);
-    let file = dir.path().join("trash-probe.txt");
-    std::fs::write(&file, b"probe").expect("写入探针文件");
+/// 2026-11-30 CI 实测：并发跑多个 `IFileOperation` 时，部分调用返回 S_OK 却没有
+/// 真正删除（同机串行跑必过）。这几条用例共用一把锁，避免把 Shell 的并发行为
+/// 误判成产品回归；断言同时带上 `outcome`，若再现能区分「没删」与「找不回」。
+static TRASH_LOCK: Mutex<()> = Mutex::new(());
 
-    let report = match mutations::delete(&delete_request(&target, entries)) {
-        Ok(report) => report,
-        Err(error) => {
-            eprintln!("[env-skip] ENVIRONMENT-LIMITED：回收站删除不可用（{error:?}）");
-            return false;
-        }
-    };
-    if report.outcome.completed != 1 {
-        eprintln!(
-            "[env-skip] ENVIRONMENT-LIMITED：探针文件未进回收站（{:?}）",
-            report.outcome
-        );
-        return false;
-    }
-
-    let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
-    if outcome.completed != 1 {
-        eprintln!(
-            "[env-skip] ENVIRONMENT-LIMITED：回收站还原不可用（{:?}）",
-            outcome
-        );
-        return false;
-    }
-    true
+fn exclusive_trash() -> MutexGuard<'static, ()> {
+    TRASH_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[test]
 fn deleting_to_trash_is_undoable_and_restores_content() {
-    if !trash_roundtrip_supported() {
-        eprintln!(
-            "[env-skip] ENVIRONMENT-LIMITED SKIP: deleting_to_trash_is_undoable_and_restores_content"
-        );
-        return;
-    }
+    let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
     let file = dir.path().join("季度 报告 😀.txt");
@@ -116,7 +85,11 @@ fn deleting_to_trash_is_undoable_and_restores_content() {
     let entries = entries_for(&target, dir.path(), &["季度 报告 😀.txt"]);
 
     let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
-    assert_eq!(report.outcome.completed, 1);
+    assert_eq!(
+        report.outcome.completed, 1,
+        "删除未落地：{:?}",
+        report.outcome
+    );
     assert_eq!(report.outcome.kind, MutationKind::Delete);
     assert!(!file.exists(), "删除后原路径必须消失");
 
@@ -132,12 +105,7 @@ fn deleting_to_trash_is_undoable_and_restores_content() {
 
 #[test]
 fn restore_renames_with_conflict_marker_when_original_path_is_taken() {
-    if !trash_roundtrip_supported() {
-        eprintln!(
-            "[env-skip] ENVIRONMENT-LIMITED SKIP: restore_renames_with_conflict_marker_when_original_path_is_taken"
-        );
-        return;
-    }
+    let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
     let file = dir.path().join("报告.txt");
@@ -145,7 +113,11 @@ fn restore_renames_with_conflict_marker_when_original_path_is_taken() {
 
     let entries = entries_for(&target, dir.path(), &["报告.txt"]);
     let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
-    assert_eq!(report.outcome.completed, 1);
+    assert_eq!(
+        report.outcome.completed, 1,
+        "删除未落地：{:?}",
+        report.outcome
+    );
 
     // 原路径被新文件占用，模拟「删掉之后又建了同名文件」。
     std::fs::write(&file, "新内容".as_bytes()).expect("占用原路径");
@@ -212,12 +184,7 @@ impl Drop for LockedFile {
 
 #[test]
 fn partially_completed_delete_still_rolls_back_the_successful_entries() {
-    if !trash_roundtrip_supported() {
-        eprintln!(
-            "[env-skip] ENVIRONMENT-LIMITED SKIP: partially_completed_delete_still_rolls_back_the_successful_entries"
-        );
-        return;
-    }
+    let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
     let ok_file = dir.path().join("能删.txt");
@@ -475,10 +442,7 @@ fn case_only_rename_succeeds_and_undoes_back() {
 
 #[test]
 fn restored_file_is_not_hidden_or_system() {
-    if !trash_roundtrip_supported() {
-        eprintln!("[env-skip] ENVIRONMENT-LIMITED SKIP: restored_file_is_not_hidden_or_system");
-        return;
-    }
+    let _only_trash_user = exclusive_trash();
 
     let dir = temp_dir();
     let target = target_of(dir.path());
@@ -487,7 +451,11 @@ fn restored_file_is_not_hidden_or_system() {
 
     let entries = entries_for(&target, dir.path(), &["可见性.txt"]);
     let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
-    assert_eq!(report.outcome.completed, 1);
+    assert_eq!(
+        report.outcome.completed, 1,
+        "删除未落地：{:?}",
+        report.outcome
+    );
 
     let outcome = undo::apply(UndoStep::restore_deleted(report.deleted_at, report.deleted));
     assert_eq!(outcome.completed, 1);

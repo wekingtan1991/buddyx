@@ -70,6 +70,14 @@ pub fn delete_to_trash(paths: &[PathBuf]) -> Vec<Result<(), EntryFailure>> {
             }
             if verbose_exists(path) {
                 // 仍在原位：Shell 跳过了它（或整批都没执行成功）。
+                if batch_error.is_none() {
+                    // Shell 报成功却没删：只可能是它静默跳过。留诊断痕迹，
+                    // 前端仍按失败上报（不能把「没删」当成功）。
+                    eprintln!(
+                        "[buddyx][trash] shell reported success but the path is still present: {}",
+                        path.to_string_lossy()
+                    );
+                }
                 Err(classify_trash_error(batch_error.as_ref(), path))
             } else {
                 Ok(())

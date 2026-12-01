@@ -126,9 +126,11 @@ Actions → Perf Nightly → Run workflow → update_baseline = true
   单文件模式，增量缓存后本地是秒级。
 - WMI 采样在极慢的机器上可能拖慢 1–2 秒；CI 只采 3 次，可接受。
 - 性能数字跨机器不可比。换 CPU / 换 WebView2 版本后，基线要重测，不要拿旧数字吓自己。
-- **回收站/撤销集成测试（`undo_and_trash.rs`）依赖真实回收站**：本地固定环境是
-  硬门禁。托管 runner 的回收站链路可能不可用——2026-11-30 诊断（PR #31）实测
-  windows-latest「删除成功但 `$I` 元数据按原路径找不回」（本机同链路 MATCHED=1）。
-  三个真实回收站用例开头有整链路探针：不可用时打 `ENVIRONMENT-LIMITED SKIP` 并
-  带证据跳过（不是静默 skip，日志可见原因）；回收站真回归仍由本地
-  `pnpm test:rust` 把守，`locate()` 的路径形态归一（8.3 短名/verbatim）有单测。
+- **回收站/撤销集成测试（`undo_and_trash.rs`）依赖真实回收站**，且 `IFileOperation`
+  是进程级共享的 Shell 资源：2026-11-30 CI 实测并发跑多个真实回收站用例时，部分调用
+  返回 S_OK 却没有删除（串行跑必过）。四条真实回收站用例用进程内互斥串行执行，
+  断言同时带上 `outcome`——若再现，日志能区分「没删」（`IoError`/仍在盘上）与
+  「找不回」（`NOT_IN_TRASH`）。
+- **托管 runner 的 `TEMP` 可能是 8.3 短名**（`C:\Users\RUNNER~1\…`），而回收站 `$I`
+  记录的是长名。`locate()` 以「父目录 canonicalize + 文件名」做路径形态归一，
+  8.3 / verbatim 都能命中（有单测）；否则撤销会把刚删的文件误报成「回收站里找不到」。
