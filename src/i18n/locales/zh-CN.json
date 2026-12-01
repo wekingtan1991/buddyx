@@ -116,6 +116,32 @@
       "heldBy": "被 {{holder}} 占用",
       "dismiss": "关闭",
       "finished": "操作已结束"
+    },
+    "conflict": {
+      "title": "目标位置已有同名项目",
+      "hint": "逐项选择处理方式，或用下方按钮应用到全部。Enter 确认，Esc 取消。",
+      "choiceLabel": "{{name}} 的处理方式",
+      "applyAll": "应用到全部：",
+      "options": {
+        "skip": "跳过",
+        "overwrite": "覆盖（旧文件可撤销还原）",
+        "keepBoth": "保留两者"
+      },
+      "cancel": "取消粘贴",
+      "confirm": "确认处理"
+    },
+    "permanentDelete": {
+      "title": "永久删除确认",
+      "warning": "即将永久删除 {{count}} 个项目。",
+      "medium": {
+        "fixed": "该位置是本地磁盘",
+        "removable": "该位置是可移动存储设备",
+        "network": "该位置是网络驱动器",
+        "unknown": "无法识别该存储介质"
+      },
+      "irreversible": "删除后无法恢复，也不会进入撤销栈。",
+      "cancel": "取消",
+      "confirm": "仍要永久删除"
     }
   },
   "ipc": {
@@ -148,6 +174,8 @@
       "operation.nameConflict": "目标位置已有同名项目，跳过该项。",
       "operation.sourceMissing": "源文件已不存在，跳过该项。",
       "operation.notInTrash": "回收站里已找不到该项目，可能已被清空。",
+      "operation.notInStaging": "暂存区里已找不到被覆盖的旧文件，无法还原。",
+      "operation.needsPermanentConfirmation": "该位置不支持回收站，删除前需要确认。",
       "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
       "operation.ioError": "磁盘操作失败，跳过该项。"
     }

@@ -116,6 +116,32 @@
       "heldBy": "held by {{holder}}",
       "dismiss": "Dismiss",
       "finished": "Operation finished"
+    },
+    "conflict": {
+      "title": "Items with the same name already exist",
+      "hint": "Choose what to do for each item, or apply one choice to all. Enter to confirm, Esc to cancel.",
+      "choiceLabel": "Action for {{name}}",
+      "applyAll": "Apply to all:",
+      "options": {
+        "skip": "Skip",
+        "overwrite": "Overwrite (old file can be restored)",
+        "keepBoth": "Keep both"
+      },
+      "cancel": "Cancel paste",
+      "confirm": "Apply choices"
+    },
+    "permanentDelete": {
+      "title": "Confirm permanent deletion",
+      "warning": "{{count}} item(s) will be permanently deleted.",
+      "medium": {
+        "fixed": "This location is a local drive",
+        "removable": "This location is a removable drive",
+        "network": "This location is a network drive",
+        "unknown": "The storage medium could not be identified"
+      },
+      "irreversible": "This cannot be undone and will not enter the undo stack.",
+      "cancel": "Cancel",
+      "confirm": "Delete permanently"
     }
   },
   "ipc": {
@@ -148,6 +174,8 @@
       "operation.nameConflict": "An item with the same name exists. Skipped.",
       "operation.sourceMissing": "Source file no longer exists. Skipped.",
       "operation.notInTrash": "This item is no longer in the Recycle Bin. It may have been emptied.",
+      "operation.notInStaging": "The overwritten file is no longer in the staging area and cannot be restored.",
+      "operation.needsPermanentConfirmation": "This location has no Recycle Bin. Deletion requires confirmation.",
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped."
     }

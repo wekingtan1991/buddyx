@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
 import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
+import conflictProbeFixture from "../../src-tauri/tests/fixtures/conflict_probe.json";
 import createFolderRequestFixture from "../../src-tauri/tests/fixtures/create_folder_request.json";
+import deleteProbeFixture from "../../src-tauri/tests/fixtures/delete_probe.json";
 import deleteRequestFixture from "../../src-tauri/tests/fixtures/delete_request.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
@@ -20,8 +22,13 @@ import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   MAX_SEGMENT_DEPTH,
+  STAGING_MAX_AGE_DAYS,
+  STAGING_MAX_BYTES,
+  STAGING_MAX_ITEMS,
   type BrowserHome,
+  type ConflictProbe,
   type CreateFolderRequest,
+  type DeleteProbe,
   type DeleteRequest,
   type DirListingPage,
   type DirListingRequest,
@@ -102,6 +109,17 @@ const sampleOperationRequest: FileOperationRequest = {
     { id: "a1b2c3d4e5f60718", name: "项目资料" },
     { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
   ],
+  conflictPolicy: { default: "skip", overrides: {} },
+};
+
+const sampleConflictProbe: ConflictProbe = {
+  conflicts: [{ entryId: "a1b2c3d4e5f60718", name: "项目资料" }],
+  medium: "fixed",
+};
+
+const sampleDeleteProbe: DeleteProbe = {
+  medium: "removable",
+  permanent: true,
 };
 
 const sampleOperationProgress: OperationProgress = {
@@ -172,6 +190,7 @@ const sampleDeleteRequest: DeleteRequest = {
     { id: "a1b2c3d4e5f60718", name: "项目资料" },
     { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
   ],
+  allowPermanent: false,
 };
 
 const sampleRenameRequest: RenameRequest = {
@@ -218,6 +237,14 @@ describe("IPC 契约镜像", () => {
     expect(sampleOperationRequest).toEqual(operationRequestFixture);
   });
 
+  it("冲突探测形状与 Rust 快照一致", () => {
+    expect(sampleConflictProbe).toEqual(conflictProbeFixture);
+  });
+
+  it("删除介质探测形状与 Rust 快照一致", () => {
+    expect(sampleDeleteProbe).toEqual(deleteProbeFixture);
+  });
+
   it("操作进度形状与 Rust 快照一致", () => {
     expect(sampleOperationProgress).toEqual(progressFixture);
   });
@@ -254,11 +281,14 @@ describe("IPC 契约镜像", () => {
     expect(sampleIpcError).toEqual(ipcErrorFixture);
   });
 
-  it("分页上限常量与 Rust 快照一致", () => {
+  it("分页与暂存区上限常量与 Rust 快照一致", () => {
     expect({
       maxPageSize: MAX_PAGE_SIZE,
       defaultPageSize: DEFAULT_PAGE_SIZE,
       maxSegmentDepth: MAX_SEGMENT_DEPTH,
+      stagingMaxAgeDays: STAGING_MAX_AGE_DAYS,
+      stagingMaxBytes: STAGING_MAX_BYTES,
+      stagingMaxItems: STAGING_MAX_ITEMS,
     }).toEqual(limitsFixture);
   });
 });

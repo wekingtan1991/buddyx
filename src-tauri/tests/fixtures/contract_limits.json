@@ -1,5 +1,8 @@
 {
   "defaultPageSize": 200,
   "maxPageSize": 500,
-  "maxSegmentDepth": 64
+  "maxSegmentDepth": 64,
+  "stagingMaxAgeDays": 30,
+  "stagingMaxBytes": 536870912,
+  "stagingMaxItems": 100
 }

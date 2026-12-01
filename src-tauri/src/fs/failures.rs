@@ -43,6 +43,22 @@ impl EntryFailure {
     pub fn source_missing() -> Self {
         Self::new(FailureKind::IoError, "ipc.error.operation.sourceMissing")
     }
+
+    /// 构造「暂存区里找不到被覆盖的旧文件」的失败（票 #12）。
+    pub fn not_in_staging() -> Self {
+        Self::new(
+            FailureKind::NotInStaging,
+            "ipc.error.operation.notInStaging",
+        )
+    }
+
+    /// 构造「不可回收介质需要用户强确认」的失败（票 #12）。
+    pub fn needs_permanent_confirmation() -> Self {
+        Self::new(
+            FailureKind::NeedsPermanentConfirmation,
+            "ipc.error.operation.needsPermanentConfirmation",
+        )
+    }
 }
 
 /// 把系统错误映射成分类 + i18n key，并尽力指认占用者。

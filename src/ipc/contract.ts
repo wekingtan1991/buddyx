@@ -15,6 +15,15 @@ export const DEFAULT_PAGE_SIZE = 200;
 /** 相对层级深度上限，对应 Rust `contract::MAX_SEGMENT_DEPTH`。 */
 export const MAX_SEGMENT_DEPTH = 64;
 
+/** 覆盖暂存区条目上限，对应 Rust `contract::STAGING_MAX_ITEMS`（票 #12）。 */
+export const STAGING_MAX_ITEMS = 100;
+
+/** 覆盖暂存区字节上限，对应 Rust `contract::STAGING_MAX_BYTES`（512 MiB）。 */
+export const STAGING_MAX_BYTES = 536870912;
+
+/** 暂存条目超期天数，对应 Rust `contract::STAGING_MAX_AGE_DAYS`。 */
+export const STAGING_MAX_AGE_DAYS = 30;
+
 export type EntryKind = "directory" | "file";
 
 export type SortKey = "name" | "modified" | "kind" | "size";
@@ -102,6 +111,37 @@ export interface DirListingPage {
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`。 */
 export type OperationKind = "copy" | "move";
 
+/** 同名冲突的单条决定（票 #12）。 */
+export type ConflictResolution = "skip" | "overwrite" | "keepBoth";
+
+/** 冲突策略：`default` 即「应用到全部」，`overrides` 是逐条选择。 */
+export interface ConflictPolicy {
+  default: ConflictResolution;
+  /** 键是条目 id，未知 id 由后端忽略。 */
+  overrides: Record<string, ConflictResolution>;
+}
+
+/** 探测到的单个同名冲突；只有 id 与展示名。 */
+export interface ConflictEntry {
+  entryId: string;
+  name: string;
+}
+
+/** 存储介质分类，决定删除是否进回收站。 */
+export type StorageMedium = "fixed" | "removable" | "network" | "unknown";
+
+/** 冲突探测结果：提交前一次返回所有同名项 + 目标介质。 */
+export interface ConflictProbe {
+  conflicts: ConflictEntry[];
+  medium: StorageMedium;
+}
+
+/** 删除前的介质探测结果；permanent 为 true 表示强确认后永久删除。 */
+export interface DeleteProbe {
+  medium: StorageMedium;
+  permanent: boolean;
+}
+
 /** 操作中的单个条目：只有不透明 id 与展示名片段，前端不传路径。 */
 export interface OperationEntry {
   id: string;
@@ -115,6 +155,8 @@ export interface FileOperationRequest {
   source: DirTarget;
   destination: DirTarget;
   entries: OperationEntry[];
+  /** 缺省时后端按 `skip` 处理（兼容票 #10 的旧前端）。 */
+  conflictPolicy?: ConflictPolicy;
 }
 
 /** 提交回执：操作已在后台排队，用 operationId 订阅进度/取消。 */
@@ -135,7 +177,9 @@ export type FailureKind =
   | "NAME_CONFLICT"
   | "IO_ERROR"
   | "DIRECTORY_NOT_EMPTY"
-  | "NOT_IN_TRASH";
+  | "NOT_IN_TRASH"
+  | "NOT_IN_STAGING"
+  | "NEEDS_PERMANENT_CONFIRMATION";
 
 /** 单条失败记录；holder 仅进程名，不含路径。 */
 export interface OperationFailure {
@@ -169,7 +213,7 @@ export interface ClipboardPayload {
 export type MutationKind = "delete" | "rename" | "createFolder";
 
 /** 撤销步骤的类型。 */
-export type UndoKind = "delete" | "move" | "rename" | "createFolder";
+export type UndoKind = "delete" | "move" | "rename" | "createFolder" | "overwrite";
 
 /** 撤销栈状态：前端据此禁用 Ctrl+Z 与展示剩余步数。 */
 export interface UndoState {
@@ -208,6 +252,8 @@ export interface MutationOutcome {
 export interface DeleteRequest {
   target: DirTarget;
   entries: OperationEntry[];
+  /** 仅不可回收介质 + 用户强确认后置 true；固定盘忽略。 */
+  allowPermanent?: boolean;
 }
 
 /** 重命名请求：只改单个条目的名称片段。 */

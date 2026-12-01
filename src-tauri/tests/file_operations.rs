@@ -5,8 +5,11 @@
 
 use std::sync::atomic::AtomicBool;
 
-use buddyx_lib::contract::{EntryKind, FailureKind, OperationKind, TransactionState};
+use buddyx_lib::contract::{
+    ConflictPolicy, EntryKind, FailureKind, OperationKind, OperationProgress, TransactionState,
+};
 use buddyx_lib::fs::operations::{self, ResolvedEntry};
+use buddyx_lib::fs::staging::StagingArea;
 use tempfile::TempDir;
 
 fn temp_dir() -> TempDir {
@@ -39,6 +42,27 @@ fn entry(
     }
 }
 
+/// 既有用例不涉及覆盖：用临时暂存区 + 默认 skip 策略驱动执行器。
+fn run(
+    dir: &TempDir,
+    operation_id: &str,
+    kind: OperationKind,
+    entries: &[ResolvedEntry],
+    cancel: &AtomicBool,
+) -> OperationProgress {
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
+    operations::execute(
+        operation_id,
+        kind,
+        entries,
+        cancel,
+        &staging,
+        &ConflictPolicy::default(),
+        |_| {},
+    )
+    .progress
+}
+
 #[test]
 fn chinese_emoji_and_oversized_names_copy_exactly() {
     let dir = temp_dir();
@@ -55,12 +79,12 @@ fn chinese_emoji_and_oversized_names_copy_exactly() {
         .iter()
         .map(|name| entry(name, EntryKind::File, &source, &destination))
         .collect();
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-cjk",
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     assert_eq!(progress.state, TransactionState::Completed);
@@ -100,12 +124,12 @@ fn path_beyond_legacy_max_path_is_handled_with_verbatim_prefix() {
         source: full,
         destination: destination.join("目标.txt"),
     };
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-long-path",
         OperationKind::Copy,
         &[item],
         &AtomicBool::new(false),
-        |_| {},
     );
 
     assert_eq!(progress.state, TransactionState::Completed);
@@ -129,12 +153,12 @@ fn skipped_name_conflicts_do_not_overwrite_existing_data() {
     std::fs::write(destination.join("same.txt"), b"original").expect("已存在目标");
 
     let entries = vec![entry("same.txt", EntryKind::File, &source, &destination)];
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-conflict",
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     assert_eq!(progress.state, TransactionState::Failed);
@@ -158,12 +182,12 @@ fn batch_continues_after_a_failure_and_reports_partial_completion() {
         .iter()
         .map(|name| entry(name, EntryKind::File, &source, &destination))
         .collect::<Vec<_>>();
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-partial",
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     assert_eq!(progress.state, TransactionState::PartiallyCompleted);
@@ -189,12 +213,12 @@ fn moving_a_directory_preserves_nested_files() {
         &source,
         &destination,
     )];
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-move-dir",
         OperationKind::Move,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     assert_eq!(progress.state, TransactionState::Completed);
@@ -221,17 +245,21 @@ fn cancelling_mid_directory_does_not_finish_the_batch() {
     let mut item = entry("大目录", EntryKind::Directory, &source, &destination);
     item.id = "big-dir".to_owned();
     // 递归处理到一半就取消：目录内部必须检查取消标志。
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
     let progress = operations::execute(
         "op-cancel-mid",
         OperationKind::Copy,
         &[item],
         &cancel,
+        &staging,
+        &ConflictPolicy::default(),
         |snapshot| {
             if snapshot.current_name.starts_with("file-") {
                 cancel.store(true, Ordering::Relaxed);
             }
         },
-    );
+    )
+    .progress;
 
     assert_eq!(progress.state, TransactionState::Cancelled);
     let copied = std::fs::read_dir(destination.join("大目录"))
@@ -253,12 +281,12 @@ fn failures_never_expose_paths_or_system_error_text() {
         &source,
         &destination,
     )];
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-sanitize",
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     let serialized = serde_json::to_string(&progress).expect("进度必须可序列化");
@@ -304,12 +332,12 @@ fn read_only_destination_is_skipped_and_summarized() {
     assert_ne!(marked, 0, "设置只读属性必须成功");
 
     let entries = vec![entry("locked.txt", EntryKind::File, &source, &destination)];
-    let progress = operations::execute(
+    let progress = run(
+        &dir,
         "op-readonly",
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        |_| {},
     );
 
     // 恢复属性，让 TempDir 清理不会因只读目录失败。

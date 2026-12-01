@@ -9,12 +9,15 @@ use std::path::Path;
 
 use crate::contract::{OperationFailure, RestoreRename};
 
-use super::stack::{MoveBackItem, RemoveCreatedItem, RenameBackItem, UndoAction, UndoStep};
+use super::stack::{
+    MoveBackItem, OverwrittenItem, RemoveCreatedItem, RenameBackItem, UndoAction, UndoStep,
+};
 use crate::fs::failures::{EntryFailure, classify};
 use crate::fs::mutations::directory_is_empty;
 use crate::fs::names;
 use crate::fs::operations;
 use crate::fs::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
+use crate::fs::staging::StagingArea;
 use crate::fs::trash;
 
 /// 一步撤销的执行结果（栈状态由调用方补充）。
@@ -62,13 +65,55 @@ impl UndoReport {
 }
 
 /// 执行一步撤销；调用方负责先从栈里弹出（失败也不回栈，v1 不做 redo）。
-pub fn apply(step: UndoStep) -> UndoReport {
+///
+/// `staging` 只在覆盖还原时使用；其余步骤不碰暂存区。
+pub fn apply(step: UndoStep, staging: &StagingArea) -> UndoReport {
     match step.action {
         UndoAction::RestoreDeleted(items) => restore_deleted(items),
         UndoAction::MoveBack(items) => move_back(items),
         UndoAction::RenameBack(item) => rename_back(item),
         UndoAction::RemoveCreated(item) => remove_created(item),
+        UndoAction::RestoreOverwritten(items) => restore_overwritten(items, staging),
+        UndoAction::OverwriteAndMoveBack { overwritten, moved } => {
+            // 先把新文件移回源（腾出目标），再把旧文件从暂存区移回目标；
+            // 任一步失败都按条目汇总，不中断其余条目。
+            let mut report = move_back(moved);
+            let restored = restore_overwritten(overwritten, staging);
+            report.completed += restored.completed;
+            report.skipped += restored.skipped;
+            report.failures.extend(restored.failures);
+            report.renames.extend(restored.renames);
+            report
+        }
     }
+}
+
+/// 把被覆盖的旧文件从暂存区移回原位；原位被占用时改名 `原名 (冲突恢复)`。
+fn restore_overwritten(items: Vec<OverwrittenItem>, staging: &StagingArea) -> UndoReport {
+    let mut report = UndoReport::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let Some(parent) = item.path.parent() else {
+            report.record_failure(index, &item.name, EntryFailure::source_missing());
+            continue;
+        };
+        if !parent.is_dir() {
+            report.record_failure(index, &item.name, EntryFailure::source_missing());
+            continue;
+        }
+        let desired = if verbose_exists(&item.path) {
+            names::conflict_path(parent, &item.name)
+        } else {
+            item.path.clone()
+        };
+        match staging.restore(&item.staging_key, &desired) {
+            Ok(()) => {
+                report.completed += 1;
+                report.record_rename(&item.name, &desired);
+            }
+            Err(failure) => report.record_failure(index, &item.name, failure),
+        }
+    }
+    report
 }
 
 fn restore_deleted(items: Vec<super::stack::DeletedItem>) -> UndoReport {

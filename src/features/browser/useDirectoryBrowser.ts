@@ -4,6 +4,10 @@ import { useTranslation } from "react-i18next";
 import { ipcClient, type IpcClient } from "../../ipc/client";
 import type {
   ClipboardPayload,
+  ConflictEntry,
+  ConflictPolicy,
+  DeleteProbe,
+  DeleteRequest,
   DirListingRequest,
   DirTarget,
   FileOperationRequest,
@@ -100,6 +104,18 @@ export interface RenameTarget {
   name: string;
 }
 
+/** 待用户决策的同名冲突：请求原样保留，用户选完后补策略提交。 */
+export interface ConflictPrompt {
+  request: FileOperationRequest;
+  conflicts: ConflictEntry[];
+}
+
+/** 待强确认的不可回收删除。 */
+export interface PermanentDeletePrompt {
+  request: DeleteRequest;
+  medium: DeleteProbe["medium"];
+}
+
 export interface BrowserController {
   state: BrowserState;
   target: DirTarget | null;
@@ -147,6 +163,18 @@ export interface BrowserController {
   dismissNotice: () => void;
   /** 正在内联重命名的条目。 */
   renaming: RenameTarget | null;
+  /** 待用户决策的同名冲突；非 null 时 Application 应弹 ConflictDialog。 */
+  conflictPrompt: ConflictPrompt | null;
+  /** 用户选完冲突策略后提交（policy 里 default 用于「应用到全部」）。 */
+  resolveConflicts: (policy: ConflictPolicy) => Promise<void>;
+  /** 取消冲突对话框：整个粘贴作废。 */
+  cancelConflicts: () => void;
+  /** 待强确认的不可回收删除；非 null 时 Application 应弹 PermanentDeleteDialog。 */
+  permanentDeletePrompt: PermanentDeletePrompt | null;
+  /** 用户在强确认里点了确认：带 allowPermanent 提交。 */
+  confirmPermanentDelete: () => Promise<void>;
+  /** 取消强确认：不删除任何东西。 */
+  cancelPermanentDelete: () => void;
   /** 删除选中条目到回收站（Del）。 */
   deleteSelection: () => Promise<void>;
   /** 进入内联重命名（F2，仅单选）。 */
@@ -207,6 +235,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const noticeSeq = useRef(0);
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const renamingRef = useRef<RenameTarget | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
+  const [permanentDeletePrompt, setPermanentDeletePrompt] = useState<PermanentDeletePrompt | null>(
+    null,
+  );
   const activeId = tabsState.activeId;
   const active = activeTab(tabsState);
   const state = active.browser;
@@ -532,6 +564,36 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     dispatchClipboard({ type: "cut", source: currentTarget, entries });
   }, [dispatchClipboard, selectedEntries]);
 
+  /** 真正提交一个 Transaction（探测通过 / 用户决策后用）。 */
+  const submitOperation = useCallback(
+    async (request: FileOperationRequest, policy: ConflictPolicy) => {
+      setProgress({
+        operationId: request.operationId,
+        kind: request.kind,
+        state: "queued",
+        completed: 0,
+        failed: 0,
+        total: request.entries.length,
+        currentName: "",
+        failures: [],
+      });
+      setOperationError(null);
+
+      try {
+        await client.startOperation({ ...request, conflictPolicy: policy });
+        // 剪切成功后清空剪贴板：一个 Transaction 只能粘贴一次。
+        if (request.kind === "move") {
+          dispatchClipboard({ type: "clear" });
+        }
+      } catch (error: unknown) {
+        // 提交失败必须让用户看见：静默吞掉等于「按了 Ctrl+V 什么都没发生」。
+        setProgress(null);
+        setOperationError(toIpcError(error));
+      }
+    },
+    [client, dispatchClipboard],
+  );
+
   const pasteIntoCurrent = useCallback(async () => {
     const payload = clipboardRef.current.payload;
     const currentTarget = targetRef.current;
@@ -552,30 +614,33 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       entries: payload.entries,
     };
 
-    setProgress({
-      operationId,
-      kind: payload.kind,
-      state: "queued",
-      completed: 0,
-      failed: 0,
-      total: payload.entries.length,
-      currentName: "",
-      failures: [],
-    });
-    setOperationError(null);
-
     try {
-      await client.startOperation(request);
-      // 剪切成功后清空剪贴板：一个 Transaction 只能粘贴一次。
-      if (payload.kind === "move") {
-        dispatchClipboard({ type: "clear" });
+      // 提交前先探测同名冲突：后端解析真实路径，前端只展示决策UI（路径红线）。
+      const probe = await client.probeConflicts(request);
+      if (probe.conflicts.length > 0) {
+        setConflictPrompt({ request, conflicts: probe.conflicts });
+        return;
       }
+      await submitOperation(request, { default: "skip", overrides: {} });
     } catch (error: unknown) {
-      // 提交失败必须让用户看见：静默吞掉等于「按了 Ctrl+V 什么都没发生」。
-      setProgress(null);
       setOperationError(toIpcError(error));
     }
-  }, [client, dispatchClipboard]);
+  }, [client, submitOperation]);
+
+  const resolveConflicts = useCallback(
+    async (policy: ConflictPolicy) => {
+      const pending = conflictPrompt;
+      setConflictPrompt(null);
+      if (pending) {
+        await submitOperation(pending.request, policy);
+      }
+    },
+    [conflictPrompt, submitOperation],
+  );
+
+  const cancelConflicts = useCallback(() => {
+    setConflictPrompt(null);
+  }, []);
 
   const cancelOperation = useCallback(() => {
     if (!progress) {
@@ -628,10 +693,40 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       return;
     }
     await runMutation("delete", async () => {
-      const outcome = await client.deleteEntries({ target: currentTarget, entries });
+      const probe = await client.probeDeleteTarget(currentTarget);
+      const request: DeleteRequest = {
+        target: currentTarget,
+        entries,
+        allowPermanent: false,
+      };
+      if (probe.permanent) {
+        // 不可回收介质：必须先强确认，确认前不碰文件系统。
+        setPermanentDeletePrompt({ request, medium: probe.medium });
+        return;
+      }
+      const outcome = await client.deleteEntries(request);
       afterMutation(outcome);
     });
   }, [afterMutation, client, runMutation, selectedEntries]);
+
+  const confirmPermanentDelete = useCallback(async () => {
+    const pending = permanentDeletePrompt;
+    setPermanentDeletePrompt(null);
+    if (!pending) {
+      return;
+    }
+    await runMutation("delete", async () => {
+      const outcome = await client.deleteEntries({
+        ...pending.request,
+        allowPermanent: true,
+      });
+      afterMutation(outcome);
+    });
+  }, [afterMutation, client, permanentDeletePrompt, runMutation]);
+
+  const cancelPermanentDelete = useCallback(() => {
+    setPermanentDeletePrompt(null);
+  }, []);
 
   const beginRename = useCallback(() => {
     const currentState = stateRef.current;
@@ -999,6 +1094,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     notice,
     dismissNotice,
     renaming,
+    conflictPrompt,
+    resolveConflicts,
+    cancelConflicts,
+    permanentDeletePrompt,
+    confirmPermanentDelete,
+    cancelPermanentDelete,
     deleteSelection,
     beginRename,
     commitRename,

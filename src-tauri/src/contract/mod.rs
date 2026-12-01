@@ -22,6 +22,15 @@ const MAX_SEGMENT_LEN: usize = 255;
 /// 根标识的长度上限，仅为防御性约束（正常标识形如 `drive-local`）。
 const MAX_ROOT_ID_LEN: usize = 64;
 
+/// 覆盖暂存区的条目数上限（票 #12 定稿）。
+pub const STAGING_MAX_ITEMS: u32 = 100;
+
+/// 覆盖暂存区的总字节上限（票 #12 定稿，512 MiB）。
+pub const STAGING_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 暂存条目超过多少天未被撤销则清理（长会话兜底，票 #12 定稿）。
+pub const STAGING_MAX_AGE_DAYS: u64 = 30;
+
 /// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排」。
 ///
 /// 契约红线（coding-standards §7）：这里没有、也不允许出现完整路径字段。
@@ -246,6 +255,98 @@ pub enum OperationKind {
     Move,
 }
 
+/// 同名冲突的单条处理决定（票 #12）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictResolution {
+    /// 跳过该条目，保留目标原文件。
+    #[default]
+    Skip,
+    /// 覆盖：目标旧文件先进撤销暂存区，再写入新文件。
+    Overwrite,
+    /// 保留两者：新文件改名为 `原名 (2).ext` 后落地。
+    KeepBoth,
+}
+
+/// 一次操作的冲突策略。
+///
+/// `default` 对应对话框的「应用到全部」，`overrides` 存逐条选择（按条目 id）。
+/// 两者都不指定时默认 `skip`，与票 #10 的既有行为一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConflictPolicy {
+    pub default: ConflictResolution,
+    /// 逐条覆盖；键是 `OperationEntry.id`，未知 id 忽略。
+    pub overrides: BTreeMap<String, ConflictResolution>,
+}
+
+impl Default for ConflictPolicy {
+    fn default() -> Self {
+        Self {
+            default: ConflictResolution::Skip,
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl ConflictPolicy {
+    /// 取某条目的最终决定：优先逐条覆盖，否则用全局默认。
+    pub fn resolution_for(&self, entry_id: &str) -> ConflictResolution {
+        self.overrides
+            .get(entry_id)
+            .copied()
+            .unwrap_or(self.default)
+    }
+}
+
+/// 探测到的单个同名冲突（票 #12）：只有条目 id 与展示名，不含路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConflictEntry {
+    pub entry_id: String,
+    pub name: String,
+}
+
+/// 冲突探测结果：提交前一次返回所有同名项，供对话框展示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConflictProbe {
+    /// 与请求 entries 同序的同名条目。
+    pub conflicts: Vec<ConflictEntry>,
+    /// 目标所在介质；前端据此决定删除时是否要强确认。
+    pub medium: StorageMedium,
+}
+
+/// 存储介质分类（票 #12）：决定删除能否进回收站。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageMedium {
+    /// 固定磁盘：回收站语义可用，删除可撤销。
+    Fixed,
+    /// U 盘等可移动介质：无可靠回收站，强确认后永久删除。
+    Removable,
+    /// 映射网络盘 / UNC：强确认后永久删除。
+    Network,
+    /// 光盘等无法判定的介质：按不可恢复处理。
+    Unknown,
+}
+
+impl StorageMedium {
+    /// 是否具备可靠的回收站语义（ADR-0003 的四场景之一）。
+    pub fn is_recyclable(self) -> bool {
+        matches!(self, Self::Fixed)
+    }
+}
+
+/// 删除前的介质探测结果：前端据此弹强确认并明示「不可恢复」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteProbe {
+    pub medium: StorageMedium,
+    /// 为 true 时删除永久生效，不进回收站、不进撤销栈。
+    pub permanent: bool,
+}
+
 /// 立即执行的一类变更（删除 / 重命名 / 新建文件夹）：不经过后台队列，
 /// 也不产生进度快照，但同样是 GLOSSARY 里的一个 **Operation**/Transaction。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +365,8 @@ pub enum UndoKind {
     Move,
     Rename,
     CreateFolder,
+    /// 覆盖还原：把暂存区里的旧文件移回原位（票 #12）。
+    Overwrite,
 }
 
 /// 撤销栈状态：前端据此禁用 Ctrl+Z 与展示剩余步数。
@@ -354,6 +457,10 @@ pub enum FailureKind {
     DirectoryNotEmpty,
     /// 回收站里找不到对应条目（已被清空或手动删除）。
     NotInTrash,
+    /// 暂存区里找不到被覆盖的旧文件（已被上限挤出或会话重启清空）。
+    NotInStaging,
+    /// 目标介质不可回收，且用户未确认永久删除。
+    NeedsPermanentConfirmation,
 }
 
 /// 部分失败中的单条记录。`name` 是展示名，不含路径。
@@ -370,6 +477,9 @@ pub struct OperationFailure {
 }
 
 /// 提交文件操作：源/目标都是逻辑目标，条目只给 id + 名称片段。
+///
+/// `conflict_policy` 用 `#[serde(default)]` 兼容票 #10 的旧前端：没带字段时按
+/// `skip` 处理，与既有行为一致（同名项跳过并汇总）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileOperationRequest {
@@ -378,14 +488,21 @@ pub struct FileOperationRequest {
     pub source: DirTarget,
     pub destination: DirTarget,
     pub entries: Vec<OperationEntry>,
+    #[serde(default)]
+    pub conflict_policy: ConflictPolicy,
 }
 
-/// 删除请求：目标目录 + 条目 id/名称片段，一起送进回收站。
+/// 删除请求：目标目录 + 条目 id/名称片段。
+///
+/// `allow_permanent` 只在探测到不可回收介质、且用户在强确认对话框里明确同意后
+/// 才置 true（票 #12）；固定盘上该字段无意义，后端同样按回收站处理。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteRequest {
     pub target: DirTarget,
     pub entries: Vec<OperationEntry>,
+    #[serde(default)]
+    pub allow_permanent: bool,
 }
 
 /// 重命名请求：只改单个条目的名称片段，不移动位置。
@@ -663,6 +780,7 @@ mod tests {
         let empty = DeleteRequest {
             target: sample_target(),
             entries: Vec::new(),
+            allow_permanent: false,
         };
         assert!(empty.validate().is_err());
 
@@ -672,6 +790,7 @@ mod tests {
                 id: "e-1".to_owned(),
                 name: "..\\Windows".to_owned(),
             }],
+            allow_permanent: false,
         };
         assert_eq!(
             smuggled.validate().map_err(|err| err.code),
@@ -694,6 +813,7 @@ mod tests {
                     name: "b.txt".to_owned(),
                 },
             ],
+            allow_permanent: false,
         };
         assert_eq!(
             duplicate.validate().map_err(|err| err.code),

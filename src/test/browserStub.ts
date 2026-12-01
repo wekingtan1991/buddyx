@@ -2,7 +2,9 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   BrowserHome,
+  ConflictProbe,
   CreateFolderRequest,
+  DeleteProbe,
   DeleteRequest,
   DirListingPage,
   DirListingRequest,
@@ -36,6 +38,10 @@ export class StubIpcClient implements IpcClient {
   progressListener: ((progress: OperationProgress) => void) | null = null;
   /** 设为 true 时 startOperation 失败，用于验证错误可见性。 */
   failOperations = false;
+  /** 测试注入的冲突探测结果；默认无冲突、固定盘。 */
+  conflictProbe: ConflictProbe = { conflicts: [], medium: "fixed" };
+  /** 测试注入的删除介质探测；默认固定盘（走回收站）。 */
+  deleteProbe: DeleteProbe = { medium: "fixed", permanent: false };
 
   constructor(
     private readonly home: BrowserHome,
@@ -87,6 +93,11 @@ export class StubIpcClient implements IpcClient {
   /** 测试替身：记录提交的操作，不执行真实 IO（真实行为由 Rust 集成测试覆盖）。 */
   readonly operations: FileOperationRequest[] = [];
 
+  probeConflicts(request: FileOperationRequest): Promise<ConflictProbe> {
+    void request;
+    return Promise.resolve(this.conflictProbe);
+  }
+
   startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
     this.operations.push(request);
     if (this.failOperations) {
@@ -131,6 +142,11 @@ export class StubIpcClient implements IpcClient {
   failMutation: IpcError | null = null;
   /** 设为一律返回该结果，用于验证「部分跳过」提示。 */
   nextMutationOutcome: MutationOutcome | null = null;
+
+  probeDeleteTarget(target: DirTarget): Promise<DeleteProbe> {
+    void target;
+    return Promise.resolve(this.deleteProbe);
+  }
 
   deleteEntries(request: DeleteRequest): Promise<MutationOutcome> {
     this.deletions.push(request);
