@@ -5,11 +5,12 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    BrowserHome, DEFAULT_PAGE_SIZE, DirListingPage, DirListingRequest, DirTarget, EntryKind,
-    EntrySummary, FailureKind, FileOperationRequest, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH,
+    BrowserHome, CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteRequest, DirListingPage,
+    DirListingRequest, DirTarget, EntryKind, EntrySummary, FailureKind, FileOperationRequest,
+    IpcError, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome,
     NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
-    OperationProgress, PageRequest, QuickAccessEntry, RootDescriptor, SortDirection, SortKey,
-    SortSpec, TransactionState,
+    OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor,
+    SortDirection, SortKey, SortSpec, TransactionState, UndoKind, UndoOutcome, UndoState,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -20,6 +21,13 @@ const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
+const MUTATION_OUTCOME_FIXTURE: &str = include_str!("fixtures/mutation_outcome.json");
+const UNDO_OUTCOME_FIXTURE: &str = include_str!("fixtures/undo_outcome.json");
+const UNDO_STATE_FIXTURE: &str = include_str!("fixtures/undo_state.json");
+const DELETE_REQUEST_FIXTURE: &str = include_str!("fixtures/delete_request.json");
+const RENAME_REQUEST_FIXTURE: &str = include_str!("fixtures/rename_request.json");
+const CREATE_FOLDER_REQUEST_FIXTURE: &str = include_str!("fixtures/create_folder_request.json");
+const IPC_ERROR_FIXTURE: &str = include_str!("fixtures/ipc_error.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -248,6 +256,191 @@ fn operation_accepted_serialization_matches_snapshot() {
         OPERATION_ACCEPTED_FIXTURE,
         "operation_accepted.json",
     );
+}
+
+fn sample_mutation_outcome() -> MutationOutcome {
+    MutationOutcome {
+        kind: MutationKind::Delete,
+        completed: 1,
+        skipped: 1,
+        failures: vec![OperationFailure {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+            name: "项目资料".to_owned(),
+            kind: FailureKind::FileLocked,
+            message_key: "ipc.error.operation.fileLocked".to_owned(),
+            holder: Some("explorer.exe".to_owned()),
+        }],
+        created_name: None,
+    }
+}
+
+fn sample_undo_outcome() -> UndoOutcome {
+    UndoOutcome {
+        kind: UndoKind::Delete,
+        completed: 1,
+        skipped: 0,
+        failures: Vec::new(),
+        renames: vec![RestoreRename {
+            from: "报告.txt".to_owned(),
+            to: "报告 (冲突恢复).txt".to_owned(),
+        }],
+        state: UndoState {
+            can_undo: false,
+            depth: 0,
+            capacity: 20,
+        },
+    }
+}
+
+#[test]
+fn mutation_outcome_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_mutation_outcome()).expect("变更结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        MUTATION_OUTCOME_FIXTURE,
+        "mutation_outcome.json",
+    );
+}
+
+#[test]
+fn undo_outcome_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_undo_outcome()).expect("撤销结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        UNDO_OUTCOME_FIXTURE,
+        "undo_outcome.json",
+    );
+}
+
+#[test]
+fn undo_state_serialization_matches_snapshot() {
+    let state = UndoState {
+        can_undo: true,
+        depth: 3,
+        capacity: 20,
+    };
+    let json = serde_json::to_string_pretty(&state).expect("撤销栈状态必须可序列化");
+    assert_snapshot(&format!("{json}\n"), UNDO_STATE_FIXTURE, "undo_state.json");
+}
+
+fn sample_target() -> DirTarget {
+    DirTarget {
+        root_id: "drive-c".to_owned(),
+        segments: vec![
+            "Users".to_owned(),
+            "示例 用户".to_owned(),
+            "Documents".to_owned(),
+        ],
+    }
+}
+
+fn sample_delete_request() -> DeleteRequest {
+    DeleteRequest {
+        target: sample_target(),
+        entries: sample_operation_request().entries,
+    }
+}
+
+fn sample_rename_request() -> RenameRequest {
+    RenameRequest {
+        target: sample_target(),
+        entry: OperationEntry {
+            id: "a1b2c3d4e5f60718".to_owned(),
+            name: "draft.txt".to_owned(),
+        },
+        new_name: "final.txt".to_owned(),
+    }
+}
+
+fn sample_create_folder_request() -> CreateFolderRequest {
+    CreateFolderRequest {
+        target: sample_target(),
+        name: "新建文件夹".to_owned(),
+    }
+}
+
+fn sample_ipc_error() -> IpcError {
+    IpcError::contract_violation("ipc.error.operationEmpty").with_param("index", "1")
+}
+
+#[test]
+fn delete_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_delete_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DELETE_REQUEST_FIXTURE,
+        "delete_request.json",
+    );
+}
+
+#[test]
+fn rename_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_rename_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        RENAME_REQUEST_FIXTURE,
+        "rename_request.json",
+    );
+}
+
+#[test]
+fn create_folder_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_create_folder_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        CREATE_FOLDER_REQUEST_FIXTURE,
+        "create_folder_request.json",
+    );
+}
+
+#[test]
+fn ipc_error_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_ipc_error()).expect("错误必须可序列化");
+    assert_snapshot(&format!("{json}\n"), IPC_ERROR_FIXTURE, "ipc_error.json");
+}
+
+#[test]
+fn mutation_requests_expose_no_path_field() {
+    for (name, json) in [
+        (
+            "delete",
+            serde_json::to_value(sample_delete_request()).expect("可序列化"),
+        ),
+        (
+            "rename",
+            serde_json::to_value(sample_rename_request()).expect("可序列化"),
+        ),
+        (
+            "createFolder",
+            serde_json::to_value(sample_create_folder_request()).expect("可序列化"),
+        ),
+    ] {
+        let text = json.to_string();
+        assert!(
+            !text.to_lowercase().contains("path"),
+            "红线：{name} 请求不得出现 path 字段"
+        );
+    }
+}
+
+#[test]
+fn undo_and_mutation_results_expose_no_path_field() {
+    for json in [
+        serde_json::to_value(sample_mutation_outcome()).expect("可序列化"),
+        serde_json::to_value(sample_undo_outcome()).expect("可序列化"),
+    ] {
+        let text = json.to_string();
+        assert!(
+            !text.contains("path"),
+            "红线：变更/撤销结果不得出现 path 字段"
+        );
+        assert!(
+            !text.contains("C:\\\\"),
+            "红线：变更/撤销结果不得夹带盘符路径"
+        );
+    }
 }
 
 #[test]

@@ -37,3 +37,6 @@ Desktop.ini
 # 环境变量
 .env
 .env.*
+
+# 独立设计稿原型（本地探索，不进应用仓库）
+design-lab/

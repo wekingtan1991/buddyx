@@ -7,13 +7,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contract::{
     FileOperationRequest, IpcError, OperationAccepted, OperationKind, OperationProgress,
     TransactionState,
 };
 use crate::fs::operations;
+use crate::undo::{MoveBackItem, UndoStep};
 
 /// 前端订阅进度的事件名；与 TS 镜像的 `OPERATION_PROGRESS_EVENT` 对应。
 pub const OPERATION_PROGRESS_EVENT: &str = "buddyx://operation-progress";
@@ -115,8 +116,10 @@ impl Default for OperationRegistry {
 /// 提交一个复制/移动 Transaction，立即返回回执。
 ///
 /// 请求只含逻辑目标与条目 id；句柄解析、路径拼装与越界校验在后端完成。
+/// 移动完成后把成功的条目登记为一步撤销（复制不产生撤销，ADR-0003）。
 #[tauri::command]
 pub async fn start_file_operation(
+    window: Window,
     app: AppHandle,
     state: State<'_, crate::state::AppState>,
     request: FileOperationRequest,
@@ -127,13 +130,15 @@ pub async fn start_file_operation(
         ));
     }
 
-    let entries = operations::resolve_entries(&request, state.handles.as_ref())?;
+    let entries = operations::resolve_entries(&request)?;
     let total = operations::total_of(&request);
     let cancel = state
         .operations
         .begin(&request.operation_id, total, request.kind)?;
 
     let registry = Arc::clone(&state.operations);
+    let undo = Arc::clone(&state.undo);
+    let window_label = window.label().to_owned();
     let operation_id = request.operation_id.clone();
     let kind = request.kind;
     tauri::async_runtime::spawn_blocking(move || {
@@ -146,6 +151,14 @@ pub async fn start_file_operation(
                     eprintln!("[buddyx][operation-progress] emit failed: {error}");
                 }
             });
+
+        if kind == OperationKind::Move {
+            let moved = completed_moves(&entries, &final_progress);
+            if !moved.is_empty() {
+                undo.push(&window_label, UndoStep::move_back(moved));
+            }
+        }
+
         registry.update(&operation_id, &final_progress);
         registry.forget(&operation_id);
     });
@@ -154,6 +167,40 @@ pub async fn start_file_operation(
         operation_id: request.operation_id,
         total,
     })
+}
+
+/// 挑出真正移动成功的条目，供撤销回滚。
+///
+/// 不能只按 failures 过滤：取消发生在第 N 项之后时，后面的条目既没成功也不在
+/// failures 里。`execute` 按顺序处理条目，所以「前 completed 个非失败条目」
+/// 就是成功集合。
+fn completed_moves(
+    entries: &[operations::ResolvedEntry],
+    progress: &OperationProgress,
+) -> Vec<MoveBackItem> {
+    let failed: std::collections::HashSet<&str> = progress
+        .failures
+        .iter()
+        .map(|failure| failure.entry_id.as_str())
+        .collect();
+    let mut remaining = progress.completed as usize;
+    let mut moved = Vec::new();
+    for entry in entries {
+        if remaining == 0 {
+            break;
+        }
+        if failed.contains(entry.id.as_str()) {
+            continue;
+        }
+        moved.push(MoveBackItem {
+            from: entry.destination.clone(),
+            to: entry.source.clone(),
+            name: entry.name.clone(),
+            kind: entry.kind,
+        });
+        remaining -= 1;
+    }
+    moved
 }
 
 /// 取消指定 Transaction；已在执行的条目会完成，下一个条目边界生效。
@@ -207,5 +254,67 @@ mod tests {
     fn unknown_operation_cannot_be_cancelled() {
         let registry = OperationRegistry::new();
         assert!(registry.cancel("missing").is_err());
+    }
+
+    fn resolved(name: &str) -> operations::ResolvedEntry {
+        operations::ResolvedEntry {
+            id: format!("id-{name}"),
+            name: name.to_owned(),
+            kind: crate::contract::EntryKind::File,
+            source: std::path::PathBuf::from(format!("C:\\from\\{name}")),
+            destination: std::path::PathBuf::from(format!("C:\\to\\{name}")),
+        }
+    }
+
+    fn progress(
+        completed: u32,
+        total: u32,
+        failures: Vec<crate::contract::OperationFailure>,
+    ) -> OperationProgress {
+        OperationProgress {
+            operation_id: "op".to_owned(),
+            kind: OperationKind::Move,
+            state: TransactionState::PartiallyCompleted,
+            completed,
+            failed: u32::try_from(failures.len()).unwrap_or(u32::MAX),
+            total,
+            current_name: String::new(),
+            failures,
+        }
+    }
+
+    #[test]
+    fn completed_moves_only_includes_entries_that_actually_moved() {
+        let entries = vec![resolved("a.txt"), resolved("b.txt"), resolved("c.txt")];
+        let snapshot = progress(
+            1,
+            3,
+            vec![crate::contract::OperationFailure {
+                entry_id: "id-b.txt".to_owned(),
+                name: "b.txt".to_owned(),
+                kind: crate::contract::FailureKind::NameConflict,
+                message_key: "ipc.error.operation.nameConflict".to_owned(),
+                holder: None,
+            }],
+        );
+
+        let moved = completed_moves(&entries, &snapshot);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].name, "a.txt");
+        assert_eq!(moved[0].from, std::path::PathBuf::from("C:\\to\\a.txt"));
+        assert_eq!(moved[0].to, std::path::PathBuf::from("C:\\from\\a.txt"));
+    }
+
+    #[test]
+    fn completed_moves_ignores_entries_after_a_cancel() {
+        let entries = vec![resolved("a.txt"), resolved("b.txt"), resolved("c.txt")];
+        let snapshot = OperationProgress {
+            state: TransactionState::Cancelled,
+            ..progress(1, 3, Vec::new())
+        };
+
+        let moved = completed_moves(&entries, &snapshot);
+        assert_eq!(moved.len(), 1, "取消后未处理的条目不得进入撤销栈");
+        assert_eq!(moved[0].name, "a.txt");
     }
 }

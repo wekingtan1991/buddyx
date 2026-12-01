@@ -2,9 +2,10 @@
 
 Windows 文件管理器（BuddyX）——类 Explorer，卖点是 **10 万文件的大目录打开即渲染、滚动 60fps**，内存占用品类第一梯队。Tauri 2 + React 19 + Rust。
 
-**当前状态：阶段 0 · M0 私测包准备期**。脚手架（票 #4）、lint / CI 门禁（票 #5）、主窗口目录枚举（票 #6）、面包屑 / 地址栏（票 #7）与多标签（票 #8）均已落地：
-`src/`（React + i18n + IPC 契约镜像）、`src-tauri/`（Rust 契约、分页枚举与后端排序）可跑通 `pnpm tauri dev`。
-当前票 #9（NSIS 私测包 + 闸门 B）：分发说明见 `docs/private-test/README.md`，判定记录见 `docs/reports/闸门B-留存判定.md`；门禁规则见 `docs/ci-gates.md`。
+**当前状态：阶段 1 · M1 能力建设**。M0 全部落地（脚手架 #4、CI 门禁 #5、目录枚举 #6、面包屑/地址栏 #7、多标签 #8、私测包与闸门 B #9）；
+M1 已落地复制/移动后台队列（#10）与「删除→回收站 + 撤销栈」（#11）；下一步是同名冲突与覆盖暂存区（#12）。
+`src/`（React + i18n + IPC 契约镜像）、`src-tauri/`（Rust 契约、分页枚举、文件操作与撤销）可跑通 `pnpm tauri dev`。
+私测分发与闸门 B 判定记录见 `docs/private-test/README.md` 与 `docs/reports/闸门B-留存判定.md`；门禁规则见 `docs/ci-gates.md`。
 
 ## 导航：按此顺序取上下文
 

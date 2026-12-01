@@ -246,6 +246,73 @@ pub enum OperationKind {
     Move,
 }
 
+/// 立即执行的一类变更（删除 / 重命名 / 新建文件夹）：不经过后台队列，
+/// 也不产生进度快照，但同样是 GLOSSARY 里的一个 **Operation**/Transaction。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MutationKind {
+    Delete,
+    Rename,
+    CreateFolder,
+}
+
+/// 撤销步骤的种类；前端用于文案与可访问名称。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UndoKind {
+    Delete,
+    Move,
+    Rename,
+    CreateFolder,
+}
+
+/// 撤销栈状态：前端据此禁用 Ctrl+Z 与展示剩余步数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UndoState {
+    pub can_undo: bool,
+    /// 栈内当前步数（0..=capacity）。
+    pub depth: u32,
+    /// 容量上限（默认 20，见 ADR-0003 补充决策）。
+    pub capacity: u32,
+}
+
+/// 撤销时因原位置被占用而自动改名的条目；只含名称片段，不含路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreRename {
+    /// 期望恢复成的原名。
+    pub from: String,
+    /// 实际恢复成的名称（`原名 (冲突恢复).扩展名`）。
+    pub to: String,
+}
+
+/// 撤销结果：一个 Transaction 一次撤销，条目级失败跳过并汇总。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UndoOutcome {
+    pub kind: UndoKind,
+    pub completed: u32,
+    pub skipped: u32,
+    pub failures: Vec<OperationFailure>,
+    /// 自动改名的条目；非空时前端必须给用户明显提示（ADR-0003）。
+    pub renames: Vec<RestoreRename>,
+    /// 撤销后的栈状态，前端不必再单独查询。
+    pub state: UndoState,
+}
+
+/// 删除 / 重命名 / 新建的结果。`created_name` 仅新建文件夹时有值，
+/// 用于前端定位新条目（名称是单片段，不含路径）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MutationOutcome {
+    pub kind: MutationKind,
+    pub completed: u32,
+    pub skipped: u32,
+    pub failures: Vec<OperationFailure>,
+    pub created_name: Option<String>,
+}
+
 /// 操作条目：只带不透明 id 与后端下发的名称片段，前端永不传路径。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -283,6 +350,10 @@ pub enum FailureKind {
     NameConflict,
     /// 其他 IO 失败。
     IoError,
+    /// 目录非空：撤销「新建文件夹」时不会删除用户后来放进去的内容。
+    DirectoryNotEmpty,
+    /// 回收站里找不到对应条目（已被清空或手动删除）。
+    NotInTrash,
 }
 
 /// 部分失败中的单条记录。`name` 是展示名，不含路径。
@@ -309,6 +380,77 @@ pub struct FileOperationRequest {
     pub entries: Vec<OperationEntry>,
 }
 
+/// 删除请求：目标目录 + 条目 id/名称片段，一起送进回收站。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteRequest {
+    pub target: DirTarget,
+    pub entries: Vec<OperationEntry>,
+}
+
+/// 重命名请求：只改单个条目的名称片段，不移动位置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameRequest {
+    pub target: DirTarget,
+    pub entry: OperationEntry,
+    /// 新名称片段（单组件）；校验与拼路径都在后端。
+    pub new_name: String,
+}
+
+/// 新建文件夹请求：`name` 是建议名，同名时后端自动加序号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateFolderRequest {
+    pub target: DirTarget,
+    /// 建议名称片段；真实名称由后端解析冲突后决定，并通过结果回传。
+    pub name: String,
+}
+
+impl DeleteRequest {
+    /// 校验目标与条目只含逻辑标识。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.target)?;
+        if self.entries.is_empty() {
+            return Err(IpcError::contract_violation("ipc.error.operationEmpty"));
+        }
+        validate_entries(&self.entries)
+    }
+}
+
+impl RenameRequest {
+    /// 校验目标、条目与新名称片段。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.target)?;
+        validate_entries(std::slice::from_ref(&self.entry))?;
+        validate_segment(&self.new_name)
+    }
+}
+
+impl CreateFolderRequest {
+    /// 校验目标与建议名称片段。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.target)?;
+        validate_segment(&self.name)
+    }
+}
+
+/// 校验一组操作条目：id 非空且不重复、名称是单个合法片段。
+///
+/// 重复 id 会让撤销/进度按「前 N 个非失败条目」推断成功集合时漏项或错位
+/// （commands/operations 的 completed 集合推导依赖 id 唯一），契约层直接拒绝。
+fn validate_entries(entries: &[OperationEntry]) -> Result<(), IpcError> {
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.id.is_empty() || !seen.insert(entry.id.as_str()) {
+            return Err(IpcError::contract_violation("ipc.error.entryIdInvalid")
+                .with_param("index", index.to_string()));
+        }
+        validate_segment(&entry.name).map_err(|err| err.with_param("index", index.to_string()))?;
+    }
+    Ok(())
+}
+
 impl FileOperationRequest {
     /// 校验请求只含逻辑标识；条目名称必须是单个合法片段（coding-standards §7）。
     pub fn validate(&self) -> Result<(), IpcError> {
@@ -323,16 +465,7 @@ impl FileOperationRequest {
             return Err(IpcError::contract_violation("ipc.error.operationEmpty"));
         }
 
-        for (index, entry) in self.entries.iter().enumerate() {
-            if entry.id.is_empty() {
-                return Err(IpcError::contract_violation("ipc.error.entryIdInvalid")
-                    .with_param("index", index.to_string()));
-            }
-            validate_segment(&entry.name)
-                .map_err(|err| err.with_param("index", index.to_string()))?;
-        }
-
-        Ok(())
+        validate_entries(&self.entries)
     }
 }
 
@@ -516,5 +649,91 @@ mod tests {
             .validate()
             .expect_err("含分隔符的片段必须被拒");
         assert_eq!(err.params.get("index").map(String::as_str), Some("1"));
+    }
+
+    fn sample_target() -> DirTarget {
+        DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        }
+    }
+
+    #[test]
+    fn delete_request_rejects_empty_entries_and_path_like_names() {
+        let empty = DeleteRequest {
+            target: sample_target(),
+            entries: Vec::new(),
+        };
+        assert!(empty.validate().is_err());
+
+        let smuggled = DeleteRequest {
+            target: sample_target(),
+            entries: vec![OperationEntry {
+                id: "e-1".to_owned(),
+                name: "..\\Windows".to_owned(),
+            }],
+        };
+        assert_eq!(
+            smuggled.validate().map_err(|err| err.code),
+            Err(IpcErrorCode::ContractViolation)
+        );
+    }
+
+    #[test]
+    fn delete_request_rejects_duplicate_entry_ids() {
+        // 撤销/进度的成功集合推导依赖 id 唯一，重复 id 在契约层直接拒绝。
+        let duplicate = DeleteRequest {
+            target: sample_target(),
+            entries: vec![
+                OperationEntry {
+                    id: "e-1".to_owned(),
+                    name: "a.txt".to_owned(),
+                },
+                OperationEntry {
+                    id: "e-1".to_owned(),
+                    name: "b.txt".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(
+            duplicate.validate().map_err(|err| err.code),
+            Err(IpcErrorCode::ContractViolation)
+        );
+    }
+
+    #[test]
+    fn rename_request_requires_a_single_valid_name_segment() {
+        let valid = RenameRequest {
+            target: sample_target(),
+            entry: OperationEntry {
+                id: "e-1".to_owned(),
+                name: "旧名.txt".to_owned(),
+            },
+            new_name: "新名.txt".to_owned(),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        let mut path_like = valid.clone();
+        path_like.new_name = "子目录/新名.txt".to_owned();
+        assert!(path_like.validate().is_err());
+
+        let mut empty_id = valid;
+        empty_id.entry.id = String::new();
+        assert!(empty_id.validate().is_err());
+    }
+
+    #[test]
+    fn create_folder_request_validates_the_suggested_name() {
+        let request = CreateFolderRequest {
+            target: sample_target(),
+            name: "新建文件夹".to_owned(),
+        };
+        assert_eq!(request.validate(), Ok(()));
+
+        let invalid = CreateFolderRequest {
+            target: sample_target(),
+            name: "C:".to_owned(),
+        };
+        assert!(invalid.validate().is_err());
     }
 }

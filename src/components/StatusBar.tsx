@@ -20,6 +20,8 @@ export function StatusBar({ controller }: { controller: BrowserController }) {
           selected: formatCount(controller.selected, locale),
         })}
       </span>
+      {controller.busy ? <span className="text-accent">{t("browser.status.busy")}</span> : null}
+      <span>{t("browser.status.undo", { depth: formatCount(controller.undoDepth, locale) })}</span>
       <span className="ml-auto hidden sm:inline">{t("browser.status.mode")}</span>
     </footer>
   );

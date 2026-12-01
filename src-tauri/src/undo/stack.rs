@@ -1,0 +1,307 @@
+//! 撤销栈：每个窗口一份、会话内有效、默认 20 步（ADR-0003 补充决策）。
+//!
+//! 栈里存的是「反向动作」而不是历史状态：删除记下原路径与删除时刻（撤销时
+//! 去回收站按原路径找回），移动记下源/目标，重命名记下前后名称，新建记下
+//! 目录路径。这样一次撤销 = 一次反向 Transaction，回滚粒度与 GLOSSARY 一致。
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use crate::contract::{EntryKind, UndoKind, UndoState};
+use crate::fs::mutations::{CreatedFolder, DeletedEntry, RenamedEntry};
+
+/// 默认容量：20 步，超出丢弃最旧的一步。
+pub const UNDO_CAPACITY: usize = 20;
+
+/// 一个被删除的条目：撤销时按原路径 + 删除时刻在回收站里匹配。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedItem {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: EntryKind,
+    pub deleted_at: SystemTime,
+}
+
+/// 一次移动的一个条目：`from` 是现在的位置，`to` 是撤销后要回到的位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveBackItem {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub name: String,
+    pub kind: EntryKind,
+}
+
+/// 一次重命名：`from` 是现在的名字，`to` 是原名字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameBackItem {
+    pub parent: PathBuf,
+    pub from: String,
+    pub to: String,
+    pub kind: EntryKind,
+}
+
+/// 一次新建文件夹：撤销时删除它（仅在仍为空时）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveCreatedItem {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+/// 一步撤销的反向动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoAction {
+    RestoreDeleted(Vec<DeletedItem>),
+    MoveBack(Vec<MoveBackItem>),
+    RenameBack(RenameBackItem),
+    RemoveCreated(RemoveCreatedItem),
+}
+
+/// 栈内一步：种类 + 反向动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoStep {
+    pub kind: UndoKind,
+    pub action: UndoAction,
+}
+
+impl UndoStep {
+    /// 由删除结果构造：一次批量删除是**一步**撤销，成功的条目一起回滚。
+    pub fn restore_deleted(deleted_at: SystemTime, entries: Vec<DeletedEntry>) -> Self {
+        let items = entries
+            .into_iter()
+            .map(|entry| DeletedItem {
+                path: entry.path,
+                name: entry.name,
+                kind: entry.kind,
+                deleted_at,
+            })
+            .collect();
+        Self {
+            kind: UndoKind::Delete,
+            action: UndoAction::RestoreDeleted(items),
+        }
+    }
+
+    /// 由移动结果构造：只包含真正完成的条目。
+    pub fn move_back(entries: Vec<MoveBackItem>) -> Self {
+        Self {
+            kind: UndoKind::Move,
+            action: UndoAction::MoveBack(entries),
+        }
+    }
+
+    /// 由重命名结果构造。
+    pub fn rename_back(entry: RenamedEntry) -> Self {
+        Self {
+            kind: UndoKind::Rename,
+            action: UndoAction::RenameBack(RenameBackItem {
+                parent: entry.parent,
+                from: entry.current_name,
+                to: entry.previous_name,
+                kind: entry.kind,
+            }),
+        }
+    }
+
+    /// 由新建结果构造。
+    pub fn remove_created(folder: CreatedFolder) -> Self {
+        Self {
+            kind: UndoKind::CreateFolder,
+            action: UndoAction::RemoveCreated(RemoveCreatedItem {
+                path: folder.path,
+                name: folder.name,
+            }),
+        }
+    }
+}
+
+/// 单窗口的撤销栈。容量满时丢弃最旧的一步——这是票 #11 的验收项。
+#[derive(Debug)]
+pub struct UndoStack {
+    capacity: usize,
+    steps: VecDeque<UndoStep>,
+}
+
+impl UndoStack {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            steps: VecDeque::with_capacity(capacity.min(64)),
+        }
+    }
+
+    pub fn push(&mut self, step: UndoStep) {
+        if self.capacity == 0 {
+            return;
+        }
+        while self.steps.len() >= self.capacity {
+            self.steps.pop_front();
+        }
+        self.steps.push_back(step);
+    }
+
+    pub fn pop(&mut self) -> Option<UndoStep> {
+        self.steps.pop_back()
+    }
+
+    pub fn depth(&self) -> usize {
+        self.steps.len()
+    }
+
+    pub fn state(&self) -> UndoState {
+        UndoState {
+            can_undo: !self.steps.is_empty(),
+            depth: u32::try_from(self.steps.len()).unwrap_or(u32::MAX),
+            capacity: u32::try_from(self.capacity).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// 全应用共享的撤销服务：按窗口标签隔离栈。
+///
+/// 窗口关闭后栈会留在表里直到进程退出——单窗口 v1 下最多一份，没必要为它
+/// 引入窗口生命周期回调；M3+ 多窗口时在此清理即可。
+pub struct UndoService {
+    capacity: usize,
+    stacks: Mutex<HashMap<String, UndoStack>>,
+}
+
+impl UndoService {
+    pub fn new() -> Self {
+        Self::with_capacity(UNDO_CAPACITY)
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            stacks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 登记一步撤销。
+    pub fn push(&self, window: &str, step: UndoStep) {
+        self.lock_stacks()
+            .entry(window.to_owned())
+            .or_insert_with(|| UndoStack::new(self.capacity))
+            .push(step);
+    }
+
+    /// 取出最近一步；没有可撤销步骤时返回 `None`。
+    pub fn pop(&self, window: &str) -> Option<UndoStep> {
+        let mut stacks = self.lock_stacks();
+        let stack = stacks.get_mut(window)?;
+        let step = stack.pop();
+        if stack.depth() == 0 {
+            stacks.remove(window);
+        }
+        step
+    }
+
+    pub fn state(&self, window: &str) -> UndoState {
+        match self.lock_stacks().get(window) {
+            Some(stack) => stack.state(),
+            None => UndoState {
+                can_undo: false,
+                depth: 0,
+                capacity: u32::try_from(self.capacity).unwrap_or(u32::MAX),
+            },
+        }
+    }
+
+    /// 丢弃某窗口的整个栈（窗口关闭时用）。
+    pub fn clear(&self, window: &str) {
+        self.lock_stacks().remove(window);
+    }
+
+    fn lock_stacks(&self) -> MutexGuard<'_, HashMap<String, UndoStack>> {
+        // 临界区只做容器操作、不会 panic；毒化后继续用旧数据比让撤销整体失效合理。
+        self.stacks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Default for UndoService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn created(index: usize) -> UndoStep {
+        UndoStep {
+            kind: UndoKind::CreateFolder,
+            action: UndoAction::RemoveCreated(RemoveCreatedItem {
+                path: PathBuf::from(format!("C:\\temp\\folder-{index}")),
+                name: format!("folder-{index}"),
+            }),
+        }
+    }
+
+    #[test]
+    fn overflow_drops_the_oldest_step() {
+        let mut stack = UndoStack::new(UNDO_CAPACITY);
+        for index in 0..UNDO_CAPACITY + 5 {
+            stack.push(created(index));
+        }
+
+        assert_eq!(stack.depth(), UNDO_CAPACITY);
+        // 最新的仍在栈顶，最旧的 5 步已被丢弃。
+        let top = stack.pop().expect("栈顶存在");
+        assert_eq!(top, created(UNDO_CAPACITY + 4));
+
+        let mut remaining = Vec::new();
+        while let Some(step) = stack.pop() {
+            remaining.push(step);
+        }
+        assert_eq!(remaining.len(), UNDO_CAPACITY - 1);
+        assert_eq!(remaining.last(), Some(&created(5)));
+    }
+
+    #[test]
+    fn stacks_are_isolated_per_window() {
+        let service = UndoService::with_capacity(4);
+        service.push("main", created(1));
+
+        assert!(service.state("main").can_undo);
+        assert!(!service.state("other").can_undo);
+        assert!(service.pop("other").is_none());
+
+        assert!(service.pop("main").is_some());
+        assert!(!service.state("main").can_undo);
+    }
+
+    #[test]
+    fn state_reports_capacity_and_depth() {
+        let service = UndoService::with_capacity(3);
+        assert_eq!(
+            service.state("main"),
+            UndoState {
+                can_undo: false,
+                depth: 0,
+                capacity: 3,
+            }
+        );
+
+        service.push("main", created(1));
+        service.push("main", created(2));
+        assert_eq!(service.state("main").depth, 2);
+        assert_eq!(service.state("main").capacity, 3);
+    }
+
+    #[test]
+    fn clearing_a_window_keeps_other_windows_untouched() {
+        let service = UndoService::new();
+        service.push("main", created(1));
+        service.push("second", created(2));
+
+        service.clear("main");
+
+        assert!(!service.state("main").can_undo);
+        assert!(service.state("second").can_undo);
+    }
+}

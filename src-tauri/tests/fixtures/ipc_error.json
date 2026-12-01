@@ -1,0 +1,7 @@
+{
+  "code": "CONTRACT_VIOLATION",
+  "messageKey": "ipc.error.operationEmpty",
+  "params": {
+    "index": "1"
+  }
+}
