@@ -18,6 +18,11 @@ on:
 permissions:
   contents: read
 
+# 周检与锁文件 push / 手动触发重入时，取消同 ref 上的旧一次（同 supply-chain 样板）
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   audit:
     name: audit

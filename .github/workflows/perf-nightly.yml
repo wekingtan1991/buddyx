@@ -22,6 +22,10 @@ concurrency:
   group: perf-nightly
   cancel-in-progress: false
 
+# 默认 GITHUB_TOKEN 只给读权限；产物走 upload-artifact，不需要写权限
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
