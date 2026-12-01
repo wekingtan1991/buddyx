@@ -7,6 +7,7 @@ import type {
   CreateFolderRequest,
   DeleteProbe,
   DeleteRequest,
+  DirectoryChange,
   DirListingPage,
   DirListingRequest,
   DirTarget,
@@ -22,6 +23,9 @@ import type {
 
 /** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应。 */
 export const OPERATION_PROGRESS_EVENT = "buddyx://operation-progress";
+
+/** 与 Rust `DIRECTORY_CHANGED_EVENT` 对应（票 #14）。 */
+export const DIRECTORY_CHANGED_EVENT = "buddyx://directory-changed";
 
 /**
  * 前端依赖的 IPC 端口。
@@ -58,6 +62,14 @@ export interface IpcClient {
   undoLast(): Promise<UndoOutcome>;
   /** 查询当前窗口撤销栈状态。 */
   getUndoState(): Promise<UndoState>;
+  /**
+   * 声明当前关心的目录清单（替换语义，空数组表示停止监听）。
+   *
+   * 只传逻辑目标；订阅、去抖与断连降级都在 Rust（票 #14）。
+   */
+  setWatchedDirectories(targets: DirTarget[]): Promise<void>;
+  /** 订阅目录变化事件；返回退订函数。 */
+  onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -130,5 +142,15 @@ export const ipcClient: IpcClient = {
 
   getUndoState(): Promise<UndoState> {
     return invoke<UndoState>("get_undo_state");
+  },
+
+  setWatchedDirectories(targets: DirTarget[]): Promise<void> {
+    return invoke<void>("set_watched_directories", { targets });
+  },
+
+  onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn> {
+    return listen<DirectoryChange>(DIRECTORY_CHANGED_EVENT, (event) => {
+      listener(event.payload);
+    });
   },
 };

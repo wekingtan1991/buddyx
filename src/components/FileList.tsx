@@ -7,6 +7,7 @@ import {
   entryAt,
   isIndexSelected,
   selectionRange,
+  targetKey,
   type BrowserState,
 } from "../features/browser/browserState";
 import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
@@ -38,9 +39,7 @@ export function FileList({ pane }: { pane: PaneController }) {
   const paneRef = useRef(pane);
   paneRef.current = pane;
   const status = resolveStatus(state);
-  const targetKey = pane.target
-    ? `${pane.target.rootId}\u0000${pane.target.segments.join("\u0000")}`
-    : "";
+  const paneTargetKey = pane.target ? targetKey(pane.target) : "";
 
   // TanStack Virtual 返回的函数不满足 React Compiler 的可记忆化前提，编译器会跳过
   // 记忆化本组件；虚拟列表的正确性依赖它自身的订阅机制，这里显式豁免。
@@ -86,14 +85,26 @@ export function FileList({ pane }: { pane: PaneController }) {
     node.scrollTop = offset;
     virtualizer.scrollToOffset(offset);
     paneRef.current.trackScroll(offset);
-  }, [status, tabId, targetKey, state.sort.key, state.sort.direction, virtualizer]);
+  }, [status, tabId, paneTargetKey, state.sort.key, state.sort.direction, virtualizer]);
 
   // 列表首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
+  // 过滤框里正在打字时不能抢：每次击键都会重拉列表，抢焦点会打断输入。
   useEffect(() => {
-    if (status === null && pane.active) {
-      scrollRef.current?.focus();
+    if (status !== null || !pane.active || isTextEntry(document.activeElement)) {
+      return;
     }
-  }, [pane.active, status, targetKey]);
+    scrollRef.current?.focus();
+  }, [pane.active, status, paneTargetKey]);
+
+  // 过滤框发出「焦点交还列表」请求（Esc / Enter）。这条请求可能在列表
+  // 卸载期间发出，所以在这里等列表真正挂载出来再接走焦点。
+  const exitNonce = state.filter.exitNonce;
+  useEffect(() => {
+    if (exitNonce === 0 || status !== null || !pane.active) {
+      return;
+    }
+    scrollRef.current?.focus();
+  }, [exitNonce, pane.active, status]);
 
   /** 拖出行：拖选中行带走整个选区，拖未选中的行只带该行。 */
   const handleDragStart = (index: number, entry: EntrySummary, event: DragEvent) => {
@@ -432,7 +443,21 @@ function resolveStatus(state: BrowserState): string | null {
     return "loadFailed";
   }
   if (state.total === 0) {
-    return "empty";
+    // 有过滤词时空目录另有说法：错说「文件夹为空」会让用户以为找错了地方。
+    return state.filter.applied === "" ? "empty" : "noMatches";
   }
   return null;
+}
+
+/** 焦点是否在文本控件里（过滤框、地址栏、重命名输入）。 */
+function isTextEntry(target: Element | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT" ||
+    target.isContentEditable
+  );
 }

@@ -1,5 +1,6 @@
 {
   "defaultPageSize": 200,
+  "maxFilterLen": 256,
   "maxPageSize": 500,
   "maxSegmentDepth": 64,
   "stagingMaxAgeDays": 30,

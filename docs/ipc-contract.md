@@ -32,6 +32,7 @@
 | `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                    |
 | `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                  |
 | `get_undo_state`             | 查询当前窗口撤销栈深度/容量，前端据此禁用 Ctrl+Z            |
+| `set_watched_directories`    | 声明当前关心的目录（替换语义）；订阅与去抖在 Rust（票 #14） |
 
 ## 枚举语义（票 #6）
 
@@ -63,6 +64,17 @@
 - **保留两者**：目标改名 `原名 (2).ext`（序号插在扩展名前），不碰暂存区。
 - **不可回收介质**：`probe_delete_target` 返回 `permanent=true` 时前端弹强确认并明示「不可恢复」；确认后 `delete_entries` 带 `allowPermanent=true` 永久删除，不进回收站、不进撤销栈。
 
+## 当前目录过滤与文件监听（票 #14）
+
+- **过滤在后端**：`DirListingRequest.filter` 只是「要在名称里找的文本」，不是路径、不是索引。后端在当前目录的已排序结果上单趟匹配：大小写不敏感、空白分隔的多个词按「全部命中」，`total` 随之变成命中数；`None` / 空白等同于不过滤。
+- **过滤不进缓存键**：目录内容与排序结果按「根 + 片段 + 排序」缓存，过滤只作用于下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍。过滤是 `O(n)` 但发生在后端、在阻塞线程池里，前端只拿一页。
+- **长度上限**：`MAX_FILTER_LEN = 256`（字符数）；超限 `CONTRACT_VIOLATION` / `ipc.error.filterTooLong`，含 `\0` 判 `ipc.error.filterInvalid`。
+- **只监听可见目录**：前端按可见栏（未分屏 = 活动栏）调 `set_watched_directories(targets)`，后端子线程用 `notify` 非递归订阅；清单外的订阅会被摘掉。同目录多栏去重后只订阅一次。
+- **去抖**：一次突发（复制 100 个文件会打出成百上千个事件）在 250ms 窗口内按目录合并，前端最多收一次刷新；不重试、不轮询。
+- **事件**：`buddyx://directory-changed` 下发 `DirectoryChange { changed, degraded }`——只有逻辑目标，没有路径、没有事件明细。前端按目标匹配标签刷新，保留过滤词与滚动位置。
+- **断连降级**：网络盘断连、路径打不开时订阅失败只进 `degraded`，前端状态栏提示「自动刷新已暂停」，列表与手动操作照常；重新进入目录或重试才会再次尝试订阅。命令是异步 + `spawn_blocking`，订阅阻塞不会冻结 UI。
+- **上限**：同时监听 ≤ `MAX_WATCH_TARGETS`（8）个目录，超限 `ipc.error.watchTargetLimit`。
+
 ## 改契约的流程
 
 1. 先改 Rust 权威定义（结构、字段、枚举、上限）。
@@ -75,10 +87,11 @@
 
 - **请求只描述意图**：`DirTarget { rootId, segments }`——后端发放的根标识 + 相对名称片段。任何完整路径字段（`path` / `fullName` / `absolutePath`）都禁止出现；`contract_snapshot.rs` 有测试专门守这条。
 - **前端不拼路径、不假设分隔符**：片段里出现 `/`、`\`、`:`、`..` 一律被 `DirListingRequest::validate()` 判为契约违规。
-- **分页是硬约束**：`limit` 上限 `MAX_PAGE_SIZE`（500），没有「一次拉全目录」的 API（ADR-0005 架构红线）。
+- **分页是硬约束**：`limit` 上限 `MAX_PAGE_SIZE`（500），没有「一次拉全目录」的 API（ADR-0005 架构红线）。过滤同理：筛选也在后端，前端不为了「输入即筛」把整目录拿下来。
 - **错误不带路径**：`IpcError` 只有 `code` + `messageKey` + 非路径类 `params`；原始系统错误与绝对路径只进本地日志。
 - **条目只有不透明 id**：`EntrySummary.id` 是后端铸造的，后续操作前端回传 id，不回传路径。
 - **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
 - **条目 id 验伪（无会话状态）**：id 是「根 + 片段 + 名称 + 种类」的确定性哈希（`fs/listing.rs::mint_entry_id`）。变更请求由后端按**磁盘真实种类**重算 id 比对：与重算值不符判 `CONTRACT_VIOLATION`（`ipc.error.entryMismatch`），条目已不在盘上判 `NOT_FOUND`（`ipc.error.entryHandleExpired`），前端重新枚举即可。原「句柄注册表」（FIFO 容量 2 万）已于 2026-11-30 退役——10 万目录的全量扫描会把注册表冲到只剩尾部，前段条目永远不可操作。
 - **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
+- **监听事件**：`buddyx://directory-changed` 下发 `DirectoryChange`，同样只有逻辑目标；`contract_snapshot.rs` 有测试守「不带 path / 不带盘符」。
 - **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属与语义见「撤销与变更（票 #11）」，事件只承担进度与终态。

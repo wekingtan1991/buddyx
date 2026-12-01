@@ -15,6 +15,9 @@ export const DEFAULT_PAGE_SIZE = 200;
 /** 相对层级深度上限，对应 Rust `contract::MAX_SEGMENT_DEPTH`。 */
 export const MAX_SEGMENT_DEPTH = 64;
 
+/** 过滤词长度上限，对应 Rust `contract::MAX_FILTER_LEN`（票 #14）。 */
+export const MAX_FILTER_LEN = 256;
+
 /** 覆盖暂存区条目上限，对应 Rust `contract::STAGING_MAX_ITEMS`（票 #12）。 */
 export const STAGING_MAX_ITEMS = 100;
 
@@ -56,6 +59,14 @@ export interface DirListingRequest {
   target: DirTarget;
   page: PageRequest;
   sort: SortSpec;
+  /**
+   * 当前目录的实时过滤词（票 #14）。
+   *
+   * 只是要在名称里找的文本，不是路径：后端在当前目录的已排序结果上做大小写
+   * 不敏感匹配（空白分隔的多个词按「全部命中」），不建索引、不递归。空串或
+   * 缺省表示不过滤。
+   */
+  filter?: string | null;
 }
 
 /** 后端发放的浏览根（M0 为盘符根）。`label` 是语言无关标签，如 `C:`。 */
@@ -103,9 +114,21 @@ export interface EntrySummary {
 
 export interface DirListingPage {
   entries: EntrySummary[];
+  /** 当前目录条目总数；有过滤词时是命中数。 */
   total: number;
   /** null 表示已到末尾。 */
   nextOffset: number | null;
+}
+
+/**
+ * 目录监听下发的一次变化（票 #14）。
+ *
+ * 只带逻辑目标：前端不需要、也不允许知道路径。`degraded` 表示该目录的
+ * 自动刷新已失效（网络盘断连等），前端降级为手动刷新并给出提示。
+ */
+export interface DirectoryChange {
+  changed: DirTarget[];
+  degraded: DirTarget[];
 }
 
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`。 */

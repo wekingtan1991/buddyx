@@ -39,6 +39,15 @@
       "cancel": "Cancel editing (Esc)",
       "jump": "Go to {{label}}"
     },
+    "filter": {
+      "label": "Filter this folder",
+      "placeholder": "Filter this folder…",
+      "clear": "Clear filter (Esc)"
+    },
+    "watch": {
+      "degraded": "Auto-refresh paused",
+      "hint": "This location may be disconnected (network drive or permissions). Reopen the folder or retry to resume auto-refresh."
+    },
     "sidebar": {
       "label": "Navigation pane",
       "quickAccess": "Quick access",
@@ -67,6 +76,8 @@
     "status": {
       "total": "{{total}} items",
       "selected": "{{selected}} selected",
+      "filter": "Filter: {{query}}",
+      "filterHint": "Ctrl+F focuses the filter box; Esc clears it and restores the full list",
       "busy": "Working…",
       "undo": "{{depth}} undoable",
       "mode": "Virtualized list · paged backend"
@@ -96,6 +107,7 @@
     "state": {
       "loading": "Reading folder…",
       "empty": "This folder is empty",
+      "noMatches": "No matching items",
       "bootFailed": "Could not load the drive list",
       "loadFailed": "Could not read this folder",
       "noRoots": "No drives to browse"
@@ -162,6 +174,10 @@
       "rootIdInvalid": "Unknown directory source.",
       "segmentInvalid": "Invalid path segment.",
       "pageLimitInvalid": "Paging parameters are out of range.",
+      "filterTooLong": "The filter text is too long ({{max}} characters max).",
+      "filterInvalid": "The filter text contains invalid characters.",
+      "watchTargetLimit": "Too many folders are being watched at once ({{max}} max).",
+      "watchUnavailable": "Auto-refresh is unavailable right now. Retry manually.",
       "depthExceeded": "The directory hierarchy is too deep.",
       "notDirectory": "The target is not a folder.",
       "addressEmpty": "Enter an address to open.",

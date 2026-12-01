@@ -6,6 +6,7 @@ import conflictProbeFixture from "../../src-tauri/tests/fixtures/conflict_probe.
 import createFolderRequestFixture from "../../src-tauri/tests/fixtures/create_folder_request.json";
 import deleteProbeFixture from "../../src-tauri/tests/fixtures/delete_probe.json";
 import deleteRequestFixture from "../../src-tauri/tests/fixtures/delete_request.json";
+import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_change.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import ipcErrorFixture from "../../src-tauri/tests/fixtures/ipc_error.json";
@@ -20,6 +21,7 @@ import undoStateFixture from "../../src-tauri/tests/fixtures/undo_state.json";
 
 import {
   DEFAULT_PAGE_SIZE,
+  MAX_FILTER_LEN,
   MAX_PAGE_SIZE,
   MAX_SEGMENT_DEPTH,
   STAGING_MAX_AGE_DAYS,
@@ -30,6 +32,7 @@ import {
   type CreateFolderRequest,
   type DeleteProbe,
   type DeleteRequest,
+  type DirectoryChange,
   type DirListingPage,
   type DirListingRequest,
   type FileOperationRequest,
@@ -50,6 +53,17 @@ const sampleRequest: DirListingRequest = {
   },
   page: { offset: 0, limit: DEFAULT_PAGE_SIZE },
   sort: { key: "name", direction: "asc" },
+  filter: "报告 😀",
+};
+
+const sampleDirectoryChange: DirectoryChange = {
+  changed: [
+    {
+      rootId: "drive-c",
+      segments: ["Users", "示例 用户", "Documents"],
+    },
+  ],
+  degraded: [{ rootId: "drive-z", segments: ["备份"] }],
 };
 
 const samplePage: DirListingPage = {
@@ -233,6 +247,10 @@ describe("IPC 契约镜像", () => {
     expect(sampleView).toEqual(viewFixture);
   });
 
+  it("目录变化事件形状与 Rust 快照一致", () => {
+    expect(sampleDirectoryChange).toEqual(directoryChangeFixture);
+  });
+
   it("文件操作请求形状与 Rust 快照一致", () => {
     expect(sampleOperationRequest).toEqual(operationRequestFixture);
   });
@@ -286,6 +304,7 @@ describe("IPC 契约镜像", () => {
       maxPageSize: MAX_PAGE_SIZE,
       defaultPageSize: DEFAULT_PAGE_SIZE,
       maxSegmentDepth: MAX_SEGMENT_DEPTH,
+      maxFilterLen: MAX_FILTER_LEN,
       stagingMaxAgeDays: STAGING_MAX_AGE_DAYS,
       stagingMaxBytes: STAGING_MAX_BYTES,
       stagingMaxItems: STAGING_MAX_ITEMS,

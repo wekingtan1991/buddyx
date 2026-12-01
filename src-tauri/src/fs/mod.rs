@@ -14,3 +14,4 @@ pub mod paths;
 pub mod roots;
 pub mod staging;
 pub mod trash;
+pub mod watch;

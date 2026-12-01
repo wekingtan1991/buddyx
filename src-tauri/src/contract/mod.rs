@@ -19,6 +19,12 @@ pub const MAX_SEGMENT_DEPTH: usize = 64;
 /// 单个名称片段的字符上限（Windows 单路径组件上限 255）。
 const MAX_SEGMENT_LEN: usize = 255;
 
+/// 过滤词的长度上限（字符数，票 #14）。
+///
+/// 只为防御超长载荷；过滤只在后端当前目录的已排序结果上做子串匹配，
+/// 不解析路径、不建索引。
+pub const MAX_FILTER_LEN: usize = 256;
+
 /// 根标识的长度上限，仅为防御性约束（正常标识形如 `drive-local`）。
 const MAX_ROOT_ID_LEN: usize = 64;
 
@@ -31,7 +37,7 @@ pub const STAGING_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// 暂存条目超过多少天未被撤销则清理（长会话兜底，票 #12 定稿）。
 pub const STAGING_MAX_AGE_DAYS: u64 = 30;
 
-/// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排」。
+/// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排 + 过滤词」。
 ///
 /// 契约红线（coding-standards §7）：这里没有、也不允许出现完整路径字段。
 /// 前端只描述意图；拼路径、判盘符与 UNC 全由后端完成。
@@ -41,6 +47,14 @@ pub struct DirListingRequest {
     pub target: DirTarget,
     pub page: PageRequest,
     pub sort: SortSpec,
+    /// 当前目录的实时过滤词（票 #14）。
+    ///
+    /// 只是「要在名称里找的文本」，不是路径：后端在已排序结果上做
+    /// 大小写不敏感的子串匹配（空白分隔的多个词按「全部命中」处理），
+    /// 不建索引、不递归子目录。`None` / 空白表示不过滤，旧前端不带该字段
+    /// 时同样按不过滤处理。
+    #[serde(default)]
+    pub filter: Option<String>,
 }
 
 /// 枚举目标：后端发放的根标识 + 相对片段，永远不是拼接好的路径。
@@ -165,9 +179,22 @@ pub struct EntrySummary {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirListingPage {
     pub entries: Vec<EntrySummary>,
-    /// 当前目录条目总数（后端计数，前端不自行累加）。
+    /// 当前目录条目总数（后端计数，前端不自行累加）；有过滤词时是命中数。
     pub total: u64,
     pub next_offset: Option<u32>,
+}
+
+/// 目录监听下发的一次变化（票 #14）。
+///
+/// 只带逻辑目标，不带路径，也不带事件明细：前端只需要知道「哪个目录可能变了」。
+/// 后端把一次突发里的多次文件系统事件去抖合并后再下发，避免刷新风暴。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryChange {
+    /// 内容可能已变化的目录；前端据此刷新对应标签。
+    pub changed: Vec<DirTarget>,
+    /// 监听失效的目录（网络盘断连、路径不可访问等）；前端降级为手动刷新。
+    pub degraded: Vec<DirTarget>,
 }
 
 /// 错误分类：前端据此决定交互分支，文案一律走 i18n key。
@@ -624,7 +651,27 @@ impl DirListingRequest {
                 .with_param("max", MAX_PAGE_SIZE.to_string()));
         }
 
+        if let Some(filter) = &self.filter {
+            if filter.chars().count() > MAX_FILTER_LEN {
+                return Err(IpcError::contract_violation("ipc.error.filterTooLong")
+                    .with_param("max", MAX_FILTER_LEN.to_string()));
+            }
+            if filter.contains('\0') {
+                return Err(IpcError::contract_violation("ipc.error.filterInvalid"));
+            }
+        }
+
         Ok(())
+    }
+
+    /// 归一化后的过滤词；空白表示不过滤。
+    ///
+    /// 大小写折叠与分词都留在 `fs::listing`（唯一的匹配实现）。
+    pub fn filter_query(&self) -> Option<&str> {
+        self.filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
     }
 }
 
@@ -695,6 +742,7 @@ mod tests {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
             },
+            filter: None,
         }
     }
 
@@ -758,6 +806,30 @@ mod tests {
         let mut request = request_with_segments(&[]);
         request.target.segments = deep;
         assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn accepts_a_filter_with_cjk_text_and_normalizes_blank_as_none() {
+        let mut request = request_with_segments(&["Users"]);
+        request.filter = Some("  报告 😀  ".to_owned());
+        assert_eq!(request.validate(), Ok(()));
+        assert_eq!(request.filter_query(), Some("报告 😀"));
+
+        request.filter = Some("   ".to_owned());
+        assert_eq!(request.filter_query(), None);
+
+        request.filter = None;
+        assert_eq!(request.filter_query(), None);
+    }
+
+    #[test]
+    fn rejects_an_over_long_filter() {
+        let mut request = request_with_segments(&["Users"]);
+        request.filter = Some("a".repeat(MAX_FILTER_LEN + 1));
+        assert_eq!(
+            request.validate().map_err(|err| err.code),
+            Err(IpcErrorCode::ContractViolation)
+        );
     }
 
     #[test]

@@ -39,7 +39,9 @@ import {
   selectedCount,
   selectionRange,
   sameTarget,
+  targetKey,
 } from "./browserState";
+import { type FilterState, normalizeFilter } from "./filterState";
 import {
   activeTab,
   createTabsState,
@@ -266,6 +268,20 @@ export interface BrowserController {
   retry: () => void;
   /** 重新拉取根列表（启动信息失败时用）。 */
   reload: () => void;
+  /** 活动栏的过滤状态（草稿 + 已生效词 + 焦点请求，票 #14）。 */
+  filter: FilterState;
+  /** 击键：只更新草稿，去抖到期才真正筛选。 */
+  setFilterDraft: (text: string) => void;
+  /** 提交草稿（去抖到期 / Enter）。 */
+  commitFilter: () => void;
+  /** Ctrl+F：聚焦过滤框。 */
+  focusFilter: () => void;
+  /** Esc：清空过滤并恢复全列表，焦点交还列表。 */
+  clearFilter: () => void;
+  /** Enter：保留过滤，把焦点交给列表。 */
+  focusList: () => void;
+  /** 活动栏所在目录的自动刷新是否已降级（网络盘断连等，票 #14）。 */
+  watchDegraded: boolean;
 }
 
 /** 单个标签的分页请求去重桶：同代同页只发一次请求。 */
@@ -322,6 +338,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const bucketsRef = useRef(new Map<string, PageBucket>());
   /** 已发起过地址文本解析的 `${tabId}:${generation}`，失败不重试造成风暴。 */
   const describedRef = useRef(new Set<string>());
+  /** 自动刷新降级的目录键；只影响提示，不影响浏览本身。 */
+  const [watchDegraded, setWatchDegraded] = useState<ReadonlySet<string>>(() => new Set());
+  /** 手动重试计数：让「重新订阅」也走同一条声明式通道。 */
+  const [watchNonce, setWatchNonce] = useState(0);
+  const sentWatchRef = useRef({ key: "", nonce: -1 });
 
   const dispatchClipboard = useCallback((action: Parameters<typeof clipboardReducer>[1]) => {
     const next = clipboardReducer(clipboardRef.current, action);
@@ -455,6 +476,109 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     }
   }, [client, dispatchAt, tabsState]);
 
+  // 只监听可见栏所在目录（票 #14）：不在清单里的目录会被后端摘掉订阅，
+  // 既不多占句柄，也不会因为看不到的目录在变而反复刷新。
+  useEffect(() => {
+    const visible = isSplit(tabsState) ? tabsState.panes : [tabsState.activeId];
+    const targets: DirTarget[] = [];
+    const seen = new Set<string>();
+    for (const tabId of visible) {
+      const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
+      const next = tab ? currentTarget(tab.browser) : null;
+      if (!next) {
+        continue;
+      }
+      const key = targetKey(next);
+      if (!seen.has(key)) {
+        seen.add(key);
+        targets.push(next);
+      }
+    }
+
+    const key = targets.map(targetKey).join("|");
+    const sent = sentWatchRef.current;
+    if (key === sent.key && watchNonce === sent.nonce) {
+      return;
+    }
+    sentWatchRef.current = { key, nonce: watchNonce };
+    // 目标清单变了：上一轮的降级结论不再成立，清空提示重来。
+    setWatchDegraded((previous) => (previous.size === 0 ? previous : new Set()));
+
+    void client.setWatchedDirectories(targets).catch((error: unknown) => {
+      // 订阅失败只丢自动刷新，浏览与手动刷新照旧；留一条诊断线索即可。
+      console.warn("[buddyx] 目录监听订阅失败", error);
+    });
+  }, [client, tabsState, watchNonce]);
+
+  // 外部改动（资源管理器/别的进程）刷新对应标签：事件只带逻辑目标，
+  // 由前端按目标匹配标签，后端不需要知道标签结构（票 #14）。
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void client
+      .onDirectoryChanged((change) => {
+        if (!active) {
+          return;
+        }
+        const changedKeys = new Set(change.changed.map(targetKey));
+        const degradedKeys = change.degraded.map(targetKey);
+        if (changedKeys.size > 0 || degradedKeys.length > 0) {
+          setWatchDegraded((previous) => {
+            const next = new Set(previous);
+            // 能收到变化说明监听恢复了；降级只在没有变化时保留。
+            for (const key of changedKeys) {
+              next.delete(key);
+            }
+            for (const key of degradedKeys) {
+              next.add(key);
+            }
+            return next.size === previous.size && [...next].every((key) => previous.has(key))
+              ? previous
+              : next;
+          });
+        }
+
+        for (const tab of tabsStateRef.current.tabs) {
+          const tabTarget = currentTarget(tab.browser);
+          if (!tabTarget || !changedKeys.has(targetKey(tabTarget))) {
+            continue;
+          }
+          // 正在内联改名的行可能被刷新抹掉：等改名提交/取消后再补刷新。
+          if (renamingRef.current && tab.id === tabsStateRef.current.activeId) {
+            continue;
+          }
+          dispatchAt(tab.id, { type: "refresh" });
+        }
+      })
+      .then((dispose) => {
+        if (active) {
+          unlisten = dispose;
+        } else {
+          dispose();
+        }
+      })
+      .catch((error: unknown) => {
+        // 订阅失败不打断浏览，但要让用户知道「自动刷新」不可用（降级而非冻结）。
+        console.warn("[buddyx] 目录变化事件订阅失败", error);
+        setWatchDegraded((previous) => {
+          const next = new Set(previous);
+          for (const tab of tabsStateRef.current.tabs) {
+            const nextTarget = currentTarget(tab.browser);
+            if (nextTarget) {
+              next.add(targetKey(nextTarget));
+            }
+          }
+          return next.size === previous.size ? previous : next;
+        });
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [client, dispatchAt]);
+
   const requestPage = useCallback(
     (tabId: string, pageIndex: number) => {
       const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
@@ -466,6 +590,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       if (!tabTarget) {
         return;
       }
+      const filter = tab.browser.filter.applied;
       const key = `${tabId}:${generation}`;
       let bucket = bucketsRef.current.get(key);
       if (!bucket) {
@@ -488,6 +613,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         target: tabTarget,
         page: { offset, limit: PAGE_SIZE },
         sort,
+        // 空过滤词发 null：后端按不过滤处理，缓存也照旧命中。
+        filter: filter === "" ? null : filter,
       };
 
       void client
@@ -558,6 +685,26 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     dispatch({ type: "focusAddress" });
   }, [dispatch]);
 
+  /** Ctrl+F：只请求聚焦，不改过滤词（输入框自己在空态时可直接打字）。 */
+  const focusFilter = useCallback(() => {
+    dispatch({ type: "filter", action: { type: "focus" } });
+  }, [dispatch]);
+
+  const setFilterDraft = useCallback(
+    (text: string) => {
+      dispatch({ type: "filter", action: { type: "draft", text } });
+    },
+    [dispatch],
+  );
+
+  const clearFilter = useCallback(() => {
+    dispatch({ type: "filter", action: { type: "clear" } });
+  }, [dispatch]);
+
+  const focusList = useCallback(() => {
+    dispatch({ type: "filter", action: { type: "listFocus" } });
+  }, [dispatch]);
+
   /** 在指定栏里打开条目（双击/Enter 进入子目录）。 */
   const openIndexAt = useCallback(
     (tabId: string, index: number) => {
@@ -605,6 +752,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       requestPage(activeId, 0);
     }
     setRetryNonce((value) => value + 1);
+    // 降级过的目录借这次重试重新订阅一次（仍是声明式，不做后台轮询）。
+    setWatchNonce((value) => value + 1);
   }, [activeId, dispatch, requestPage]);
 
   const reload = useCallback(() => {
@@ -866,6 +1015,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     renamingRef.current = null;
     setRenaming(null);
   }, []);
+
+  /**
+   * 提交过滤词（去抖到期 / Enter）。
+   *
+   * 过滤一旦生效，正在改名的行可能被筛掉：先结束改名，避免提交到空行。
+   */
+  const commitFilter = useCallback(() => {
+    const current = stateRef.current.filter;
+    if (normalizeFilter(current.draft) !== current.applied) {
+      cancelRename();
+    }
+    dispatch({ type: "filter", action: { type: "commit" } });
+  }, [cancelRename, dispatch]);
 
   const commitRename = useCallback(
     async (name: string) => {
@@ -1172,6 +1334,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         return;
       }
 
+      // Ctrl+F 同理：在地址栏或过滤框里也要能重新聚焦过滤框（票 #14）。
+      if (event.ctrlKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        focusFilter();
+        return;
+      }
+
       // F5/F6 跨栏搬运：任何时候都要拦下 WebView2 的刷新默认行为，
       // 未分屏或没有选区时按了等于无事发生。
       if (event.key === "F5") {
@@ -1280,10 +1449,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           dispatch({ type: "goUp" });
           break;
         case "Escape":
-          // 操作进行中时 Esc 优先取消操作；否则清空选区（键盘优先验收线）。
+          // 优先级：取消进行中的操作 → 清空过滤（恢复全列表）→ 清空选区。
           if (progress && (progress.state === "queued" || progress.state === "running")) {
             event.preventDefault();
             cancelOperation();
+          } else if (state.filter.applied !== "" || state.filter.draft !== "") {
+            event.preventDefault();
+            dispatch({ type: "filter", action: { type: "clear" } });
           } else {
             dispatch({ type: "clearSelection" });
           }
@@ -1310,12 +1482,15 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       cycleTab,
       deleteSelection,
       dispatch,
+      focusFilter,
       moveSelectionToOtherPane,
       newTab,
       openIndex,
       pasteIntoCurrent,
       progress,
       state.cursor,
+      state.filter.applied,
+      state.filter.draft,
       state.total,
       toggleSplit,
       undoLast,
@@ -1394,6 +1569,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     goUp,
     retry,
     reload,
+    filter: state.filter,
+    setFilterDraft,
+    commitFilter,
+    focusFilter,
+    clearFilter,
+    focusList,
+    watchDegraded: target !== null && watchDegraded.has(targetKey(target)),
   };
 }
 

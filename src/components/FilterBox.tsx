@@ -1,0 +1,113 @@
+import { useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
+
+import type { BrowserController } from "../features/browser/useDirectoryBrowser";
+
+/**
+ * 输入停顿多久才真正筛选。
+ *
+ * 后端在已排序结果上做单趟匹配，10 万条目也就几毫秒；120ms 只是为了不在
+ * 一次连打里把列表重拉十几遍，肉眼仍是「输入即筛」（票 #14）。
+ */
+export const FILTER_DEBOUNCE_MS = 120;
+
+/**
+ * 当前目录的实时过滤框（票 #14）。
+ *
+ * 键盘一路到底：Ctrl+F 聚焦 → 打字即筛 → Enter/Esc 把焦点交还列表，
+ * 之后继续用方向键、F2、Del。过滤只作用于当前目录，不建索引。
+ */
+export function FilterBox({ controller }: { controller: BrowserController }) {
+  const { t } = useTranslation();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { filter, setFilterDraft, commitFilter, clearFilter, focusList } = controller;
+  const { draft, applied, focusNonce } = filter;
+
+  // Ctrl+F 的聚焦请求：聚焦并全选，接着打字就是换词而不是追加。
+  useEffect(() => {
+    if (focusNonce === 0) {
+      return;
+    }
+    const input = inputRef.current;
+    if (!input) {
+      return;
+    }
+    input.focus();
+    input.select();
+  }, [focusNonce]);
+
+  // 草稿变化后去抖提交；已生效词相同则提交是空操作（reducer 保证）。
+  useEffect(() => {
+    if (draft === applied) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      commitFilter();
+    }, FILTER_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [draft, applied, commitFilter]);
+
+  return (
+    <div className="relative flex w-56 shrink-0 items-center">
+      <span aria-hidden="true" className="pointer-events-none absolute left-2 text-text-muted">
+        ⌕
+      </span>
+      <input
+        ref={inputRef}
+        type="text"
+        role="searchbox"
+        aria-label={t("browser.filter.label")}
+        className="w-full rounded-md border border-border bg-surface py-1 pr-7 pl-6 text-sm placeholder:text-text-muted focus:border-accent focus:outline-none"
+        placeholder={t("browser.filter.placeholder")}
+        value={draft}
+        onChange={(event) => {
+          setFilterDraft(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          // 过滤框里的按键不再冒泡给全局列表快捷键（F5/F6、Alt+方向键等）。
+          event.stopPropagation();
+          if (event.ctrlKey && event.key.toLowerCase() === "f") {
+            // 焦点已经在这里：Ctrl+F 的语义退化为「选中当前词」。
+            event.preventDefault();
+            event.currentTarget.select();
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (draft === "" && applied === "") {
+              event.currentTarget.blur();
+              return;
+            }
+            // 先松手再清空：清空会触发重拉，列表在重拉期间卸载又挂载，
+            // 焦点由 FileList 挂载后接走，输入框不能一直占着焦点。
+            event.currentTarget.blur();
+            clearFilter();
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            // 先落定过滤词，再把焦点交给列表：不用再按 Tab 才能用方向键。
+            commitFilter();
+            event.currentTarget.blur();
+            focusList();
+          }
+        }}
+      />
+      {applied !== "" ? (
+        <button
+          type="button"
+          className="absolute right-1 rounded px-1 text-text-muted hover:bg-surface-hover hover:text-text"
+          aria-label={t("browser.filter.clear")}
+          title={t("browser.filter.clear")}
+          onClick={() => {
+            clearFilter();
+            inputRef.current?.blur();
+            focusList();
+          }}
+        >
+          ×
+        </button>
+      ) : null}
+    </div>
+  );
+}

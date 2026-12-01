@@ -6,12 +6,13 @@
 
 use buddyx_lib::contract::{
     BrowserHome, ConflictEntry, ConflictProbe, CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteProbe,
-    DeleteRequest, DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary,
-    FailureKind, FileOperationRequest, IpcError, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
-    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
-    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
-    RootDescriptor, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection,
-    SortKey, SortSpec, StorageMedium, TransactionState, UndoKind, UndoOutcome, UndoState,
+    DeleteRequest, DirListingPage, DirListingRequest, DirTarget, DirectoryChange, EntryKind,
+    EntrySummary, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE,
+    MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView, OperationAccepted,
+    OperationEntry, OperationFailure, OperationKind, OperationProgress, PageRequest,
+    QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, STAGING_MAX_AGE_DAYS,
+    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, StorageMedium,
+    TransactionState, UndoKind, UndoOutcome, UndoState,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -19,6 +20,7 @@ const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
+const DIRECTORY_CHANGE_FIXTURE: &str = include_str!("fixtures/directory_change.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
@@ -50,6 +52,7 @@ fn sample_request() -> DirListingRequest {
             key: SortKey::Name,
             direction: SortDirection::Asc,
         },
+        filter: Some("报告 😀".to_owned()),
     }
 }
 
@@ -129,6 +132,16 @@ fn sample_view() -> NavigationTargetView {
     }
 }
 
+fn sample_directory_change() -> DirectoryChange {
+    DirectoryChange {
+        changed: vec![sample_target()],
+        degraded: vec![DirTarget {
+            root_id: "drive-z".to_owned(),
+            segments: vec!["备份".to_owned()],
+        }],
+    }
+}
+
 /// 快照按 JSON 语义比较，不把检出时的换行符差异算成契约变更。
 /// Windows 上 `core.autocrlf=true` 会把 fixture 检出成 CRLF，而 `serde_json::to_string_pretty`
 /// 只会产出 LF——不归一化的话，同一份代码在本机能过、在另一个 checkout 就红。
@@ -175,6 +188,31 @@ fn navigation_target_view_serialization_matches_snapshot() {
         &format!("{json}\n"),
         VIEW_FIXTURE,
         "navigation_target_view.json",
+    );
+}
+
+#[test]
+fn directory_change_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_directory_change()).expect("目录变化事件必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DIRECTORY_CHANGE_FIXTURE,
+        "directory_change.json",
+    );
+}
+
+#[test]
+fn directory_change_exposes_no_path_field() {
+    let json = serde_json::to_value(sample_directory_change()).expect("可序列化");
+    let text = json.to_string().to_lowercase();
+    assert!(
+        !text.contains("path"),
+        "红线：目录变化事件只带逻辑目标，不得出现路径字段"
+    );
+    assert!(
+        !text.contains("c:\\\\") && !text.contains("c:/"),
+        "红线：目录变化事件不得夹带盘符路径"
     );
 }
 
@@ -533,6 +571,7 @@ fn paging_limits_match_snapshot() {
         "maxPageSize": MAX_PAGE_SIZE,
         "defaultPageSize": DEFAULT_PAGE_SIZE,
         "maxSegmentDepth": MAX_SEGMENT_DEPTH,
+        "maxFilterLen": MAX_FILTER_LEN,
         "stagingMaxItems": STAGING_MAX_ITEMS,
         "stagingMaxBytes": STAGING_MAX_BYTES,
         "stagingMaxAgeDays": STAGING_MAX_AGE_DAYS,

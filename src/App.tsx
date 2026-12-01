@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AddressBar } from "./components/AddressBar";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { FileList } from "./components/FileList";
+import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OperationPanel } from "./components/OperationPanel";
@@ -69,6 +70,7 @@ function App({ client = ipcClient }: AppProps) {
         <span className="shrink-0 text-sm font-semibold tracking-tight">{t("app.name")}</span>
         <Toolbar controller={browser} />
         <AddressBar controller={browser} />
+        <FilterBox controller={browser} />
         <LanguageSwitcher />
       </header>
 

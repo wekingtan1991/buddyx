@@ -14,5 +14,6 @@
   "sort": {
     "key": "name",
     "direction": "asc"
-  }
+  },
+  "filter": "报告 😀"
 }
