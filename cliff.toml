@@ -1,0 +1,73 @@
+# git-cliff 配置——CHANGELOG 唯一生成器（票 #36 / coding-standards §9 / ADR-0004）
+#
+# 生成只发生在 tag 触发的 .github/workflows/release.yml：
+#   - Release notes = git-cliff --latest（该 tag 段落）
+#   - 全量 CHANGELOG.md 作为 Release 资产挂 GitHub Releases（不提交进仓库：main 禁直推）
+# 仓库内禁止手写 CHANGELOG。
+#
+# 分节轴 = Conventional Commits scope（与 coding-standards §9 的 scope 集一致）；
+# 无 scope 或规范外 scope 的提交归入「其他」；破坏性提交置顶标记。
+# 产物形态上 NSIS 安装包与 latest.json 属 ADR-0004 的「完整 Release CI」，
+# 待代码签名方案拍板后补齐，本配置不受影响。
+
+[changelog]
+header = """
+<!-- 由 git-cliff 生成（cliff.toml + release.yml），不手写。 -->
+# Changelog
+
+"""
+body = '''
+{%- if version %}
+## {{ version }}（{{ timestamp | date(format="%Y-%m-%d") }}）
+{%- else %}
+## 未发布
+{%- endif %}
+
+{%- set known = ["ipc", "ui", "fs", "undo", "ci", "docs"] %}
+
+{%- for scope in known %}
+  {%- set scoped = commits | filter(attribute="scope", value=scope) %}
+  {%- if scoped | length > 0 %}
+### {{ scope }}
+
+    {%- for commit in scoped %}
+      {%- if commit.breaking %}
+- ⚠ **破坏性**：{{ commit.message | split(pat="\n") | first }}
+      {%- else %}
+- {{ commit.message | split(pat="\n") | first }}
+      {%- endif %}
+    {%- endfor %}
+  {%- endif %}
+{%- endfor %}
+
+{%- set_global others = [] %}
+{%- for commit in commits %}
+  {%- if not commit.scope in known %}
+    {%- set_global others = others | concat(with=commit) %}
+  {%- endif %}
+{%- endfor %}
+{%- if others | length > 0 %}
+### 其他
+
+  {%- for commit in others %}
+    {%- if commit.breaking %}
+- ⚠ **破坏性**：{{ commit.message | split(pat="\n") | first }}
+    {%- else %}
+- {{ commit.message | split(pat="\n") | first }}
+    {%- endif %}
+  {%- endfor %}
+{%- endif %}
+'''
+footer = ""
+trim = true
+
+[git]
+# 仓库统一 Conventional Commits；非规范提交（极少）原样落入「其他」，不静默丢弃
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+ignore_tags = ""
+topo_order = false
+sort_commits = "oldest"

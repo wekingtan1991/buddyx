@@ -1,0 +1,75 @@
+# Release / CHANGELOG —— tag 触发（票 #36，产物形态遵循 ADR-0004）
+#
+# 本工作流只落 CHANGELOG 生成链路：
+#   - Release notes = git-cliff --latest（该 tag 段落，cliff.toml 按 scope 分节）
+#   - 全量 CHANGELOG.md 作为 Release 资产挂 GitHub Releases
+#   - CHANGELOG.md 不提交进仓库（main 禁直推，以 Release 资产为准）
+# NSIS 安装包与 latest.json 属 ADR-0004 的「完整 Release CI」（签名 → 产物 → latest.json），
+# 待代码签名方案拍板后在 release 步骤中补挂安装包资产。
+#
+# workflow_dispatch = 干跑：生成 notes 与 CHANGELOG、写进 job summary 并挂 artifact，
+# 不创建 Release——验收「生成器在跑」可以不砍 tag 直接验证。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Release 创建到一半不取消，宁可排队
+  cancel-in-progress: false
+
+permissions:
+  contents: write # 创建 Release 与上传资产
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        # git-cliff 需要完整提交历史与全部 tag
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      # 版本钉死：与本地验收（2.14.2）同一版本，避免 dlx 拉新版改变输出
+      - name: 生成全量 CHANGELOG.md
+        run: pnpm dlx git-cliff@2.14.2 --output CHANGELOG.md
+
+      - name: 生成该版本 Release notes
+        run: pnpm dlx git-cliff@2.14.2 --latest --strip header > release-notes.md
+
+      - name: 创建 GitHub Release（tag 推送时）
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            CHANGELOG.md \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release-notes.md
+
+      - name: 干跑——notes 写入 job summary（手动触发时）
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 干跑产物
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: changelog-dry-run
+          path: |
+            CHANGELOG.md
+            release-notes.md
+          if-no-files-found: error
+          retention-days: 7
