@@ -1,0 +1,351 @@
+//! 目录监听：notify 后台线程 + 去抖合并 + 断连降级（票 #14）。
+//!
+//! 三条硬约束决定了这里的形状：
+//! - **不能冻结 UI**：网络盘断开时订阅/读事件可能阻塞数秒，因此监听跑在
+//!   独立线程，命令层只投递目标清单；失败降级成「手动刷新」，不重试风暴。
+//! - **一次突发合成一次刷新**：复制 100 个文件会打出成百上千个事件，去抖
+//!   窗口内按目录合并，前端只收到「哪个目录可能变了」。
+//! - **只监听可见目录且非递归**：与「不建索引」的红线一致；进入子目录时
+//!   前端会重新下发目标清单，深层变化不需要常驻订阅。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::contract::{DirTarget, DirectoryChange, IpcError, validate_target};
+use crate::fs::roots;
+
+/// 一次突发里的多次文件系统事件合并成同一个刷新窗口。
+pub const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// 同时监听的目录上限：分屏栏数的防御性上限，异常请求直接拒绝。
+pub const MAX_WATCH_TARGETS: usize = 8;
+
+/// 等待监听线程确认「订阅已尝试」的上限。
+///
+/// 超时不算失败：订阅可能已经生效，只是确认迟到了；调用方也不等它。
+const ACK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 没有待发事件时工作线程的等待上限（只为定期醒来，不做任何事）。
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 事件出口：生产环境是发往前端的 Tauri emit，测试里是 channel。
+pub type DirectoryChangeSink = Arc<dyn Fn(DirectoryChange) + Send + Sync>;
+
+/// 目录监听服务：前端声明「现在关心哪些目录」，后端负责订阅与合并刷新。
+pub struct WatchService {
+    commands: Sender<WorkerMessage>,
+}
+
+impl WatchService {
+    /// 按默认去抖窗口启动监听线程。
+    pub fn spawn(sink: DirectoryChangeSink) -> Self {
+        Self::with_debounce(sink, DEBOUNCE)
+    }
+
+    /// 指定去抖窗口启动监听线程；测试用它把窗口拉长，避免时序抖动。
+    ///
+    /// # 错误
+    /// 线程启动失败只记录本地日志：没有自动刷新不等于浏览不可用，
+    /// 不能让启动期故障升级成整个应用不可开。
+    pub fn with_debounce(sink: DirectoryChangeSink, debounce: Duration) -> Self {
+        let (commands, receiver) = mpsc::channel();
+        let events = commands.clone();
+        let spawned = std::thread::Builder::new()
+            .name("buddyx-directory-watch".to_owned())
+            .spawn(move || run_worker(receiver, events, sink, debounce));
+        if let Err(error) = spawned {
+            eprintln!("[buddyx][watch] 监听线程启动失败：{error}");
+        }
+        Self { commands }
+    }
+
+    /// 用给定目录清单替换当前订阅（声明式：不在清单里的订阅会被摘除）。
+    ///
+    /// 只传逻辑目标；拼路径与校验都在后端（coding-standards §7）。
+    ///
+    /// # 错误
+    /// 目标超过 [`MAX_WATCH_TARGETS`] 或不合契约返回 `CONTRACT_VIOLATION`；
+    /// 监听线程不可用返回 `IO_ERROR`。单个目录订阅失败不报错，走
+    /// `DirectoryChange.degraded` 降级通知。
+    pub fn set_targets(&self, targets: Vec<DirTarget>) -> Result<(), IpcError> {
+        if targets.len() > MAX_WATCH_TARGETS {
+            return Err(IpcError::contract_violation("ipc.error.watchTargetLimit")
+                .with_param("max", MAX_WATCH_TARGETS.to_string()));
+        }
+
+        let mut resolved = Vec::with_capacity(targets.len());
+        for target in targets {
+            validate_target(&target)?;
+            let path = roots::resolve_target(&target)?;
+            resolved.push(WatchedTarget { target, path });
+        }
+
+        let (done, acknowledged) = mpsc::channel();
+        if self
+            .commands
+            .send(WorkerMessage::Targets {
+                targets: resolved,
+                done,
+            })
+            .is_err()
+        {
+            return Err(IpcError::io_error("ipc.error.watchUnavailable"));
+        }
+
+        // 只等「订阅已尝试」：拿到确认后测试与命令层都能确定下一次文件改动
+        // 会被看到；超时也不影响正确性，事件会迟到或降级。
+        let _ = acknowledged.recv_timeout(ACK_TIMEOUT);
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for WatchService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchService").finish_non_exhaustive()
+    }
+}
+
+/// 一个逻辑目标 + 它的真实路径（路径不跨 IPC）。
+struct WatchedTarget {
+    target: DirTarget,
+    path: PathBuf,
+}
+
+enum WorkerMessage {
+    Targets {
+        targets: Vec<WatchedTarget>,
+        done: Sender<()>,
+    },
+    Fs(notify::Result<Event>),
+}
+
+fn run_worker(
+    receiver: Receiver<WorkerMessage>,
+    events: Sender<WorkerMessage>,
+    sink: DirectoryChangeSink,
+    debounce: Duration,
+) {
+    let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        // 线程收尾后发送失败是正常现象，不产生日志噪音。
+        let _ = events.send(WorkerMessage::Fs(result));
+    });
+    if let Err(error) = &watcher {
+        eprintln!("[buddyx][watch] 初始化文件监听失败：{error}");
+    }
+
+    let mut worker = Worker {
+        watcher: watcher.ok(),
+        watched: BTreeMap::new(),
+        dirty: BTreeSet::new(),
+        degraded: BTreeSet::new(),
+        deadline: None,
+        debounce,
+        sink,
+    };
+    worker.run(receiver);
+}
+
+struct WatchedEntry {
+    target: DirTarget,
+    path: PathBuf,
+}
+
+struct Worker {
+    /// 创建失败时保持 `None`：所有目标都按降级处理，浏览功能不受影响。
+    watcher: Option<RecommendedWatcher>,
+    watched: BTreeMap<String, WatchedEntry>,
+    dirty: BTreeSet<String>,
+    degraded: BTreeSet<String>,
+    deadline: Option<Instant>,
+    debounce: Duration,
+    sink: DirectoryChangeSink,
+}
+
+impl Worker {
+    fn run(&mut self, receiver: Receiver<WorkerMessage>) {
+        loop {
+            match receiver.recv_timeout(self.next_timeout()) {
+                Ok(WorkerMessage::Targets { targets, done }) => {
+                    self.apply_targets(targets);
+                    // 确认在订阅尝试之后发出：测试据此消除竞态。
+                    let _ = done.send(());
+                }
+                Ok(WorkerMessage::Fs(Ok(event))) => self.mark_event(&event),
+                Ok(WorkerMessage::Fs(Err(error))) => self.mark_error(&error),
+                Err(RecvTimeoutError::Timeout) => self.flush(),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.arm();
+        }
+    }
+
+    fn next_timeout(&self) -> Duration {
+        match self.deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+            None => IDLE_TIMEOUT,
+        }
+    }
+
+    /// 有待发事件时点燃去抖窗口；窗口已点燃则不改期（先到先发）。
+    fn arm(&mut self) {
+        let pending = !self.dirty.is_empty() || !self.degraded.is_empty();
+        if pending && self.deadline.is_none() {
+            self.deadline = Some(Instant::now() + self.debounce);
+        }
+    }
+
+    /// 把当前窗口内累计的变化合并成一次通知。
+    fn flush(&mut self) {
+        self.deadline = None;
+        if self.dirty.is_empty() && self.degraded.is_empty() {
+            return;
+        }
+
+        let change = DirectoryChange {
+            changed: self.targets_of(&self.dirty),
+            degraded: self.targets_of(&self.degraded),
+        };
+        self.dirty.clear();
+        self.degraded.clear();
+
+        if change.changed.is_empty() && change.degraded.is_empty() {
+            return;
+        }
+        (self.sink)(change);
+    }
+
+    fn targets_of(&self, keys: &BTreeSet<String>) -> Vec<DirTarget> {
+        keys.iter()
+            .filter_map(|key| self.watched.get(key))
+            .map(|entry| entry.target.clone())
+            .collect()
+    }
+
+    fn apply_targets(&mut self, targets: Vec<WatchedTarget>) {
+        let wanted: BTreeMap<String, WatchedTarget> = targets
+            .into_iter()
+            .map(|entry| (target_key(&entry.target), entry))
+            .collect();
+
+        // 先摘掉不再关心的订阅，再为新增/降级目标重试订阅。
+        let stale: Vec<String> = self
+            .watched
+            .keys()
+            .filter(|key| !wanted.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(entry) = self.watched.remove(&key) {
+                let still_used = self.watched.values().any(|other| other.path == entry.path);
+                if !still_used {
+                    self.unwatch(&entry.path);
+                }
+            }
+            self.degraded.remove(&key);
+            self.dirty.remove(&key);
+        }
+
+        for (key, entry) in wanted {
+            let retry = match self.watched.get(&key) {
+                Some(_) => self.degraded.contains(&key),
+                None => true,
+            };
+            if !retry {
+                continue;
+            }
+            let subscribed = self.subscribe(&entry.path);
+            if subscribed {
+                self.degraded.remove(&key);
+            } else {
+                self.degraded.insert(key.clone());
+            }
+            self.watched.insert(
+                key,
+                WatchedEntry {
+                    target: entry.target,
+                    path: entry.path,
+                },
+            );
+        }
+    }
+
+    fn subscribe(&mut self, path: &Path) -> bool {
+        let Some(watcher) = self.watcher.as_mut() else {
+            return false;
+        };
+        match watcher.watch(path, RecursiveMode::NonRecursive) {
+            Ok(()) => true,
+            Err(error) => {
+                // 路径打不开（网络盘断连最常见）就降级，不在这里重试：
+                // 重试风暴比「暂时没有自动刷新」更糟。
+                eprintln!("[buddyx][watch] 订阅失败：{error}");
+                false
+            }
+        }
+    }
+
+    fn unwatch(&mut self, path: &Path) {
+        if let Some(watcher) = self.watcher.as_mut() {
+            let _ = watcher.unwatch(path);
+        }
+    }
+
+    fn mark_event(&mut self, event: &Event) {
+        if event.paths.is_empty() {
+            for key in self.watched.keys() {
+                self.dirty.insert(key.clone());
+            }
+            return;
+        }
+
+        for path in &event.paths {
+            for (key, entry) in &self.watched {
+                if path == &entry.path || path.starts_with(&entry.path) {
+                    self.dirty.insert(key.clone());
+                }
+            }
+        }
+    }
+
+    fn mark_error(&mut self, error: &notify::Error) {
+        eprintln!("[buddyx][watch] 监听错误，降级为手动刷新：{error}");
+
+        let affected: Vec<String> = if error.paths.is_empty() {
+            self.watched.keys().cloned().collect()
+        } else {
+            self.watched
+                .iter()
+                .filter(|(_, entry)| {
+                    error
+                        .paths
+                        .iter()
+                        .any(|path| path == &entry.path || path.starts_with(&entry.path))
+                })
+                .map(|(key, _)| key.clone())
+                .collect()
+        };
+
+        for key in affected {
+            // 摘掉坏订阅，避免对已失效的句柄反复操作拖慢工作线程。
+            if let Some(entry) = self.watched.get(&key) {
+                let path = entry.path.clone();
+                self.unwatch(&path);
+            }
+            self.degraded.insert(key);
+        }
+    }
+}
+
+fn target_key(target: &DirTarget) -> String {
+    let mut key = target.root_id.clone();
+    for segment in &target.segments {
+        key.push('\u{0}');
+        key.push_str(segment);
+    }
+    key
+}

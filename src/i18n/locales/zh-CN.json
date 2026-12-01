@@ -39,6 +39,15 @@
       "cancel": "取消编辑（Esc）",
       "jump": "跳转到 {{label}}"
     },
+    "filter": {
+      "label": "筛选当前文件夹",
+      "placeholder": "筛选当前文件夹…",
+      "clear": "清除筛选（Esc）"
+    },
+    "watch": {
+      "degraded": "自动刷新已暂停",
+      "hint": "该位置可能已断开（网络盘断连或权限变化）。重新进入文件夹或重试可恢复自动刷新。"
+    },
     "sidebar": {
       "label": "导航窗格",
       "quickAccess": "快速访问",
@@ -67,6 +76,8 @@
     "status": {
       "total": "共 {{total}} 项",
       "selected": "已选中 {{selected}} 项",
+      "filter": "筛选：{{query}}",
+      "filterHint": "Ctrl+F 聚焦筛选框，Esc 清除并恢复全列表",
       "busy": "正在处理…",
       "undo": "可撤销 {{depth}} 步",
       "mode": "虚拟列表 · 后端分页"
@@ -96,6 +107,7 @@
     "state": {
       "loading": "正在读取目录…",
       "empty": "此文件夹为空",
+      "noMatches": "没有匹配的项目",
       "bootFailed": "无法读取驱动器列表",
       "loadFailed": "无法读取此文件夹",
       "noRoots": "当前没有可浏览的驱动器"
@@ -162,6 +174,10 @@
       "rootIdInvalid": "目录来源无效。",
       "segmentInvalid": "路径片段不合法。",
       "pageLimitInvalid": "分页参数超出允许范围。",
+      "filterTooLong": "筛选词过长（最多 {{max}} 个字符）。",
+      "filterInvalid": "筛选词包含无效字符。",
+      "watchTargetLimit": "同时监听的目录过多（最多 {{max}} 个）。",
+      "watchUnavailable": "自动刷新暂不可用，可手动重试。",
       "depthExceeded": "目录层级过深。",
       "notDirectory": "目标不是文件夹。",
       "addressEmpty": "请输入要打开的地址。",

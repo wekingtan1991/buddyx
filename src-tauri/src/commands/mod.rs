@@ -3,3 +3,4 @@
 pub mod directory;
 pub mod mutations;
 pub mod operations;
+pub mod watch;

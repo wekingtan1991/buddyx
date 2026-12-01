@@ -37,7 +37,14 @@ fn request_for(
         target,
         page: PageRequest { offset, limit },
         sort: SortSpec { key, direction },
+        filter: None,
     }
+}
+
+fn filtered_request_at(path: &Path, filter: &str) -> DirListingRequest {
+    let mut request = request_at(path, SortKey::Name, SortDirection::Asc);
+    request.filter = Some(filter.to_owned());
+    request
 }
 
 fn request_at(path: &Path, key: SortKey, direction: SortDirection) -> DirListingRequest {
@@ -345,5 +352,113 @@ fn cache_picks_up_entries_added_after_the_first_page() {
         names(&after),
         vec!["已有.txt", "新增.txt"],
         "M0 名称排序按码位（已 U+5DF2 < 新 U+65B0），不做拼音排序"
+    );
+}
+
+#[test]
+fn filters_the_current_directory_without_touching_the_disk() {
+    let dir = temp_dir();
+    for name in [
+        "Report 2026-Q4.pdf",
+        "report draft.txt",
+        "notes.md",
+        "报告 😀.txt",
+    ] {
+        write_file(dir.path(), name, 1);
+    }
+
+    let service = ListingService::new();
+    let page = service
+        .page(&filtered_request_at(dir.path(), "REPORT"))
+        .expect("大小写不敏感的子串过滤");
+
+    assert_eq!(page.total, 2, "total 是命中数，不是目录条目数");
+    assert_eq!(names(&page), vec!["Report 2026-Q4.pdf", "report draft.txt"]);
+
+    let cjk = service
+        .page(&filtered_request_at(dir.path(), "报告"))
+        .expect("中文过滤词");
+    assert_eq!(names(&cjk), vec!["报告 😀.txt"]);
+}
+
+#[test]
+fn filter_tokens_must_all_match_and_paginate_over_matches() {
+    let dir = temp_dir();
+    for index in 0..5 {
+        write_file(dir.path(), &format!("报告 {index}.txt"), index + 1);
+    }
+    write_file(dir.path(), "报告 附录.txt", 1);
+
+    let service = ListingService::new();
+    let mut request = filtered_request_at(dir.path(), "报告 txt");
+    request.page = PageRequest {
+        offset: 0,
+        limit: 2,
+    };
+
+    let first = service.page(&request).expect("过滤分页");
+    assert_eq!(first.total, 6);
+    assert_eq!(first.entries.len(), 2);
+    assert_eq!(first.next_offset, Some(2));
+
+    request.page = PageRequest {
+        offset: 4,
+        limit: 2,
+    };
+    let last = service.page(&request).expect("过滤分页尾页");
+    assert_eq!(last.total, 6);
+    assert_eq!(
+        names(&last),
+        vec!["报告 4.txt", "报告 附录.txt"],
+        "过滤后分页仍按名称自然序（数字在中文之前）"
+    );
+    assert_eq!(last.next_offset, None);
+}
+
+#[test]
+fn filter_without_matches_reports_zero_total_and_never_leaks_all_entries() {
+    let dir = temp_dir();
+    for index in 0..3 {
+        write_file(dir.path(), &format!("file-{index}.txt"), 1);
+    }
+
+    let service = ListingService::new();
+    let page = service
+        .page(&filtered_request_at(dir.path(), "找不到的名字"))
+        .expect("无命中不是错误");
+
+    assert_eq!(page.total, 0);
+    assert!(page.entries.is_empty());
+    assert_eq!(page.next_offset, None);
+}
+
+#[test]
+fn blank_filter_behaves_like_no_filter_and_reuses_the_cache() {
+    let dir = temp_dir();
+    write_file(dir.path(), "一.txt", 1);
+    write_file(dir.path(), "二.txt", 1);
+
+    let service = ListingService::new();
+    let unfiltered = service
+        .page(&request_at(dir.path(), SortKey::Name, SortDirection::Asc))
+        .expect("不过滤");
+    let blank = service
+        .page(&filtered_request_at(dir.path(), "   "))
+        .expect("空白过滤词等同于不过滤");
+
+    assert_eq!(blank.total, unfiltered.total);
+    assert_eq!(names(&blank), names(&unfiltered));
+    // 过滤词不参与缓存键：换过滤词不该让目录重新扫描（同一批 id 原样返回）。
+    assert_eq!(
+        blank
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        unfiltered
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>()
     );
 }

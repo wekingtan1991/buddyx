@@ -6,6 +6,7 @@ import type {
   CreateFolderRequest,
   DeleteProbe,
   DeleteRequest,
+  DirectoryChange,
   DirListingPage,
   DirListingRequest,
   DirTarget,
@@ -42,6 +43,10 @@ export class StubIpcClient implements IpcClient {
   conflictProbe: ConflictProbe = { conflicts: [], medium: "fixed" };
   /** 测试注入的删除介质探测；默认固定盘（走回收站）。 */
   deleteProbe: DeleteProbe = { medium: "fixed", permanent: false };
+  /** 测试注入的目录变化监听器；调用它模拟后端推送（票 #14）。 */
+  directoryListener: ((change: DirectoryChange) => void) | null = null;
+  /** 每次 `setWatchedDirectories` 的目标清单，供断言「只监听可见目录」。 */
+  readonly watchRequests: DirTarget[][] = [];
 
   constructor(
     private readonly home: BrowserHome,
@@ -55,7 +60,37 @@ export class StubIpcClient implements IpcClient {
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
     this.calls.push(request);
     const page = this.pages.get(targetKey(request.target.rootId, request.target.segments));
-    return page ? Promise.resolve(page) : Promise.reject(new Error("测试夹具缺少该目录的页面"));
+    if (!page) {
+      return Promise.reject(new Error("测试夹具缺少该目录的页面"));
+    }
+    // 过滤在替身里同样生效：UI 断言要能看到「筛掉」的效果。真实匹配语义
+    // （大小写、多词、分页窗口）由 `src-tauri/tests/directory_listing.rs` 覆盖。
+    const entries = page.entries.filter((entry) => matchesFilter(entry.name, request.filter));
+    return Promise.resolve({
+      entries,
+      total: entries.length,
+      nextOffset: null,
+    });
+  }
+
+  /** 改夹具页：模拟外部进程增删文件后后端给出新一页。 */
+  setDirectoryPage(target: DirTarget, page: DirListingPage): void {
+    this.pages.set(targetKey(target.rootId, target.segments), page);
+  }
+
+  setWatchedDirectories(targets: DirTarget[]): Promise<void> {
+    this.watchRequests.push(targets);
+    return Promise.resolve();
+  }
+
+  onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn> {
+    this.directoryListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+
+  /** 模拟后端推送一次目录变化。 */
+  emitDirectoryChange(change: DirectoryChange): void {
+    this.directoryListener?.(change);
   }
 
   /**
@@ -208,6 +243,16 @@ export class StubIpcClient implements IpcClient {
 
 function noopUnlisten(): void {
   // 测试替身没有真实事件源，退订是空操作。
+}
+
+/** 与后端同语义的过滤：空白分词、全部命中、大小写不敏感。 */
+function matchesFilter(name: string, filter: string | null | undefined): boolean {
+  const tokens = (filter ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return true;
+  }
+  const lowered = name.toLowerCase();
+  return tokens.every((token) => lowered.includes(token));
 }
 
 function addressError(messageKey: string): Error & IpcError {

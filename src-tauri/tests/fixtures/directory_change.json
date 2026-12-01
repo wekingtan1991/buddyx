@@ -1,0 +1,20 @@
+{
+  "changed": [
+    {
+      "rootId": "drive-c",
+      "segments": [
+        "Users",
+        "示例 用户",
+        "Documents"
+      ]
+    }
+  ],
+  "degraded": [
+    {
+      "rootId": "drive-z",
+      "segments": [
+        "备份"
+      ]
+    }
+  ]
+}

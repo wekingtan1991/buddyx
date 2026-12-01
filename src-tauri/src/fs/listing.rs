@@ -53,9 +53,12 @@ impl ListingService {
         // 拿不到 mtime 时不走缓存，宁可每次重扫也不返回永久过期数据。
         let modified = metadata.modified().ok();
         let key = CacheKey::from_request(request);
+        // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
+        // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
+        let query = FilterQuery::parse(request.filter_query());
 
         if let Some(entries) = modified.and_then(|modified| self.cached(&key, modified)) {
-            return Ok(page_from(&entries, request.page));
+            return Ok(page_from(&entries, request.page, &query));
         }
 
         let mut entries = scan_directory(&request.target, &path)?;
@@ -66,7 +69,7 @@ impl ListingService {
             self.store(key, modified, Arc::clone(&entries));
         }
 
-        Ok(page_from(&entries, request.page))
+        Ok(page_from(&entries, request.page, &query))
     }
 
     fn cached(&self, key: &CacheKey, modified: SystemTime) -> Option<Arc<Vec<EntrySummary>>> {
@@ -204,24 +207,67 @@ fn is_placeholder(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-fn page_from(entries: &[EntrySummary], page: PageRequest) -> DirListingPage {
-    let total = entries.len() as u64;
-    let start = usize::try_from(page.offset)
-        .unwrap_or(usize::MAX)
-        .min(entries.len());
-    let end = start
-        .saturating_add(usize::from(page.limit))
-        .min(entries.len());
-    let next_offset = if end < entries.len() {
+fn page_from(entries: &[EntrySummary], page: PageRequest, query: &FilterQuery) -> DirListingPage {
+    let start = usize::try_from(page.offset).unwrap_or(usize::MAX);
+    let limit = usize::from(page.limit);
+    let mut total: u64 = 0;
+    let mut selected: Vec<EntrySummary> = Vec::with_capacity(limit.min(entries.len()));
+
+    // 单趟扫描：`total` 是命中总数（不受分页影响），但只克隆落进本页窗口的
+    // 条目——10 万条目不进前端（ADR-0005）。
+    for entry in entries {
+        if !query.matches(&entry.name) {
+            continue;
+        }
+        let index = usize::try_from(total).unwrap_or(usize::MAX);
+        if index >= start && index < start.saturating_add(limit) {
+            selected.push(entry.clone());
+        }
+        total += 1;
+    }
+
+    let end = start.saturating_add(limit);
+    let next_offset = if total > u64::try_from(end).unwrap_or(u64::MAX) {
         u32::try_from(end).ok()
     } else {
         None
     };
 
     DirListingPage {
-        entries: entries[start..end].to_vec(),
+        entries: selected,
         total,
         next_offset,
+    }
+}
+
+/// 归一化的过滤词：按空白切分的词元，全部小写（票 #14）。
+///
+/// 语义与 Explorer 的搜索框一致：多个词是「全部命中」而不是整串子串；
+/// 大小写不敏感只做简单 `to_lowercase`，不引入 Unicode 全量大小写折叠依赖。
+#[derive(Debug, Clone, Default)]
+struct FilterQuery {
+    tokens: Vec<String>,
+}
+
+impl FilterQuery {
+    fn parse(query: Option<&str>) -> Self {
+        let tokens = query
+            .map(|text| {
+                text.split_whitespace()
+                    .map(str::to_lowercase)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Self { tokens }
+    }
+
+    /// 空过滤词恒真；否则每个词元都必须是名称的子串。
+    fn matches(&self, name: &str) -> bool {
+        if self.tokens.is_empty() {
+            return true;
+        }
+        let lowered = name.to_lowercase();
+        self.tokens.iter().all(|token| lowered.contains(token))
     }
 }
 
@@ -251,6 +297,7 @@ mod tests {
     #[test]
     fn page_reports_next_offset_until_the_end() {
         let entries: Vec<_> = (0..5).map(|index| entry(&format!("e{index}"))).collect();
+        let no_filter = FilterQuery::default();
 
         let first = page_from(
             &entries,
@@ -258,6 +305,7 @@ mod tests {
                 offset: 0,
                 limit: 2,
             },
+            &no_filter,
         );
         assert_eq!(first.total, 5);
         assert_eq!(first.next_offset, Some(2));
@@ -269,6 +317,7 @@ mod tests {
                 offset: 4,
                 limit: 2,
             },
+            &no_filter,
         );
         assert_eq!(last.next_offset, None);
         assert_eq!(last.entries.len(), 1);
@@ -283,9 +332,76 @@ mod tests {
                 offset: 10,
                 limit: 2,
             },
+            &FilterQuery::default(),
         );
 
         assert_eq!(page.total, 1);
+        assert!(page.entries.is_empty());
+        assert_eq!(page.next_offset, None);
+    }
+
+    #[test]
+    fn filter_counts_all_matches_but_only_slices_the_requested_page() {
+        let entries: Vec<_> = (0..9)
+            .map(|index| entry(&format!("报告-{index}.txt")))
+            .collect();
+        let query = FilterQuery::parse(Some("报告"));
+
+        let page = page_from(
+            &entries,
+            PageRequest {
+                offset: 4,
+                limit: 2,
+            },
+            &query,
+        );
+
+        assert_eq!(page.total, 9, "total 是命中总数，不是本页条数");
+        assert_eq!(page.next_offset, Some(6));
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["报告-4.txt", "报告-5.txt"]
+        );
+    }
+
+    #[test]
+    fn filter_is_case_insensitive_and_requires_every_token() {
+        let entries = vec![
+            entry("Report 2026-Q4.PDF"),
+            entry("report draft.txt"),
+            entry("notes.txt"),
+        ];
+        let query = FilterQuery::parse(Some("REPORT q4"));
+
+        let page = page_from(
+            &entries,
+            PageRequest {
+                offset: 0,
+                limit: 10,
+            },
+            &query,
+        );
+
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].name, "Report 2026-Q4.PDF");
+    }
+
+    #[test]
+    fn no_match_yields_zero_total_and_no_next_offset() {
+        let entries = vec![entry("a.txt")];
+        let page = page_from(
+            &entries,
+            PageRequest {
+                offset: 0,
+                limit: 10,
+            },
+            &FilterQuery::parse(Some("找不到")),
+        );
+
+        assert_eq!(page.total, 0);
         assert!(page.entries.is_empty());
         assert_eq!(page.next_offset, None);
     }

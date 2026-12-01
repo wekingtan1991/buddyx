@@ -10,6 +10,12 @@ import type {
   SortSpec,
 } from "../../ipc/contract";
 import { DEFAULT_PAGE_SIZE } from "../../ipc/contract";
+import {
+  type FilterAction,
+  type FilterState,
+  filterReducer,
+  initialFilterState,
+} from "./filterState";
 
 /** 每页条目数，与 Rust 契约的缺省页大小一致。 */
 export const PAGE_SIZE = DEFAULT_PAGE_SIZE;
@@ -62,6 +68,8 @@ export interface BrowserState {
   cursor: number | null;
   /** 多选锚点：与 cursor 组成连续选区。 */
   anchor: number | null;
+  /** 当前目录的实时过滤状态（票 #14）；随标签独立。 */
+  filter: FilterState;
 }
 
 export type BrowserAction =
@@ -82,7 +90,9 @@ export type BrowserAction =
   | { type: "moveCursor"; delta: number; extend: boolean }
   | { type: "setCursor"; index: number; extend: boolean }
   | { type: "selectAll" }
-  | { type: "clearSelection" };
+  | { type: "clearSelection" }
+  /** 过滤状态迁移（草稿 / 提交 / 清空 / 换目录重置）。 */
+  | { type: "filter"; action: FilterAction };
 
 export const initialBrowserState: BrowserState = {
   boot: "loading",
@@ -101,6 +111,7 @@ export const initialBrowserState: BrowserState = {
   error: null,
   cursor: null,
   anchor: null,
+  filter: initialFilterState,
 };
 
 export function browserReducer(state: BrowserState, action: BrowserAction): BrowserState {
@@ -108,7 +119,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
     case "homeLoaded": {
       const target = action.home.initialTarget;
       return {
-        ...resetListing(state),
+        ...resetListing(withFilterReset(state)),
         boot: "ready",
         bootError: null,
         roots: action.home.roots,
@@ -143,12 +154,12 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "goBack":
       return state.historyIndex > 0
-        ? resetListing({ ...state, historyIndex: state.historyIndex - 1 })
+        ? resetListing(withFilterReset({ ...state, historyIndex: state.historyIndex - 1 }))
         : state;
 
     case "goForward":
       return state.historyIndex < state.history.length - 1
-        ? resetListing({ ...state, historyIndex: state.historyIndex + 1 })
+        ? resetListing(withFilterReset({ ...state, historyIndex: state.historyIndex + 1 }))
         : state;
 
     case "goUp": {
@@ -246,6 +257,19 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
     case "clearSelection":
       return { ...state, cursor: null, anchor: null };
 
+    case "filter": {
+      const filter = filterReducer(state.filter, action.action);
+      if (filter === state.filter) {
+        return state;
+      }
+      if (filter.applied === state.filter.applied) {
+        // 只有草稿/焦点在变：列表与选区保持不动。
+        return { ...state, filter };
+      }
+      // 过滤词变了：旧页与选区都可能不成立，按「换目录」同款重置重拉。
+      return resetListing({ ...state, filter });
+    }
+
     default:
       return state;
   }
@@ -326,17 +350,33 @@ function resetListing(state: BrowserState): BrowserState {
   };
 }
 
+/**
+ * 换目录时清空过滤：搜索框的语义是「在这个文件夹里找」，跟着跨目录漂移
+ * 会让用户到了新目录却只看到一堆空结果。
+ */
+function withFilterReset(state: BrowserState): BrowserState {
+  const filter = filterReducer(state.filter, { type: "reset" });
+  return filter === state.filter ? state : { ...state, filter };
+}
+
+/** 逻辑目标的稳定键：用于比较事件目标、栏位目标，不还原路径。 */
+export function targetKey(target: DirTarget): string {
+  return [target.rootId, ...target.segments].join("\u0000");
+}
+
 function navigateTo(state: BrowserState, target: DirTarget): BrowserState {
   if (sameTarget(currentTarget(state), target)) {
     return state;
   }
 
   const history = [...state.history.slice(0, state.historyIndex + 1), target];
-  return resetListing({
-    ...state,
-    history,
-    historyIndex: history.length - 1,
-  });
+  return resetListing(
+    withFilterReset({
+      ...state,
+      history,
+      historyIndex: history.length - 1,
+    }),
+  );
 }
 
 function clampToTotal(index: number | null, total: number): number | null {
