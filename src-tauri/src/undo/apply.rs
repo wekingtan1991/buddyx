@@ -122,6 +122,9 @@ fn restore_deleted(items: Vec<super::stack::DeletedItem>) -> UndoReport {
     // 按路径深度升序，稳定排序保持同深度内的原始顺序。
     let mut items = items;
     items.sort_by_key(|item| item.path.components().count());
+    // 整批共用一个回收站索引：逐条定位会对同一卷做 N 次全量 read_dir，
+    // 10 万条的大选区撤销会退化成 O(n²) 的 IO（票 #33）。
+    let mut trash_index = trash::TrashIndex::new();
     for (index, item) in items.into_iter().enumerate() {
         let Some(parent) = item.path.parent() else {
             report.record_failure(index, &item.name, EntryFailure::source_missing());
@@ -133,7 +136,7 @@ fn restore_deleted(items: Vec<super::stack::DeletedItem>) -> UndoReport {
             continue;
         }
 
-        let Some(location) = trash::locate(&item.path, item.deleted_at) else {
+        let Some(location) = trash_index.find(&item.path, item.deleted_at) else {
             report.record_failure(index, &item.name, EntryFailure::not_in_trash());
             continue;
         };

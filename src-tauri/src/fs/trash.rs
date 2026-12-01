@@ -9,6 +9,8 @@
 //! `$I` 布局（Vista 起稳定，版本 1/2 前 28 字节一致）：
 //! `u64 版本 | u64 原始大小 | u64 删除时间(FILETIME) | u32 路径长度(UTF-16 单元) | UTF-16 路径`。
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -175,22 +177,125 @@ fn same_location(a: &Path, b: &Path) -> bool {
 
 /// 按原路径与删除时间在回收站里找回条目。
 ///
-/// `deleted_at` 是发起删除前记录的时间；早于它（含容差）的条目视为
-/// 更早的同名删除，不参与匹配。同名多次删除时取最新的一条。
-/// 路径匹配用 [`same_location`]：字面形态不同但指向同一目录的路径（8.3 短名、
-/// verbatim 前缀）也算命中。
-pub fn locate(original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation> {
-    let bin_root = recycle_bin_root(original)?;
-    let cutoff = unix_seconds(deleted_at).saturating_sub(DELETE_TIME_TOLERANCE_SECONDS);
+/// 一次撤销要还原整批条目，逐个定位会对同一卷的回收站做 N 次全量 `read_dir`：
+/// 10 万条的大选区撤销因此退化成 O(n²) 的 IO（票 #33）。索引按卷缓存一份
+/// 快照，一次扫描服务整批；卷在首次查询时才读盘，没碰过回收站的操作零成本。
+pub struct TrashIndex {
+    volumes: HashMap<PathBuf, VolumeIndex>,
+}
 
-    let mut best: Option<TrashedLocation> = None;
-    for entry in std::fs::read_dir(verbose_path(&bin_root)).ok()?.flatten() {
-        let subdir = entry.path();
-        if !subdir.is_dir() {
+impl TrashIndex {
+    /// 建一个空索引；卷在首次查询时扫描。
+    pub fn new() -> Self {
+        Self {
+            volumes: HashMap::new(),
+        }
+    }
+
+    /// 按原路径与删除时间找回条目，语义与原逐条定位完全一致。
+    ///
+    /// `deleted_at` 是发起删除前记录的时间；早于它（含容差）的条目视为
+    /// 更早的同名删除，不参与匹配。同名多次删除时取最新的一条。
+    pub fn find(&mut self, original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation> {
+        let bin_root = recycle_bin_root(original)?;
+        let volume = match self.volumes.entry(bin_root.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(build_volume(&bin_root)),
+        };
+        volume.find(original, deleted_at)
+    }
+}
+
+impl Default for TrashIndex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 一个卷的回收站快照：同一份条目按原路径与文件名各分一次桶。
+struct VolumeIndex {
+    /// 原路径（整串小写）→ 该路径的全部回收站记录。
+    by_path: HashMap<String, Vec<IndexedLocation>>,
+    /// 文件名（小写）→ 记录：字面路径不同但指向同一位置时（8.3 短名、verbatim
+    /// 前缀）用它把候选集收窄到「名字相同」的少数几条，再交给 `same_location`
+    /// 判定——`same_location` 本来就先比名字，按名字预筛不改变语义。
+    by_name: HashMap<String, Vec<IndexedLocation>>,
+}
+
+struct IndexedLocation {
+    /// `$I` 里记录的原路径；与 [`TrashedLocation`] 分开存，兜底匹配要用。
+    original: PathBuf,
+    location: TrashedLocation,
+}
+
+impl VolumeIndex {
+    fn insert(&mut self, indexed: IndexedLocation) {
+        self.by_path
+            .entry(path_key(&indexed.original))
+            .or_default()
+            .push(IndexedLocation {
+                original: indexed.original.clone(),
+                location: indexed.location.clone(),
+            });
+        if let Some(name) = indexed.original.file_name() {
+            self.by_name
+                .entry(name.to_string_lossy().to_lowercase())
+                .or_default()
+                .push(indexed);
+        }
+    }
+
+    fn find(&self, original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation> {
+        let cutoff = unix_seconds(deleted_at).saturating_sub(DELETE_TIME_TOLERANCE_SECONDS);
+
+        // 快路：原路径逐字相同（大小写不敏感）。撤销 10 万条时它命中绝大多数，
+        // 必须是 O(1)——否则同名文件一多就退化成 O(n²)。
+        let exact = self
+            .by_path
+            .get(&path_key(original))
+            .into_iter()
+            .flatten()
+            .map(|indexed| &indexed.location)
+            .filter(|candidate| candidate.deleted_at_unix >= cutoff)
+            // `max_by_key` 相等时取最后一个，与逐条定位的「同名多次删除取最新」一致。
+            .max_by_key(|candidate| candidate.deleted_at_unix);
+        if exact.is_some() {
+            return exact.cloned();
+        }
+
+        // 兜底：字面形态不同但指向同一位置（8.3 短名、verbatim 前缀）。只在
+        // 快路落空时进这条——名字先对上能收窄候选，语义仍由 `same_location` 判。
+        let name = original.file_name()?;
+        self.by_name
+            .get(&name.to_string_lossy().to_lowercase())?
+            .iter()
+            .filter(|indexed| same_location(&indexed.original, original))
+            .map(|indexed| &indexed.location)
+            .filter(|candidate| candidate.deleted_at_unix >= cutoff)
+            .max_by_key(|candidate| candidate.deleted_at_unix)
+            .cloned()
+    }
+}
+
+/// 扫描一个卷的回收站，把全部 `$I` 记录装进索引。
+///
+/// 读不到的子目录（别的用户的 SID）静默跳过，与逐条定位时的行为一致。
+fn build_volume(bin_root: &Path) -> VolumeIndex {
+    let mut volume = VolumeIndex {
+        by_path: HashMap::new(),
+        by_name: HashMap::new(),
+    };
+
+    let Ok(subdirs) = std::fs::read_dir(verbose_path(bin_root)) else {
+        return volume;
+    };
+    for subdir in subdirs.flatten() {
+        let dir = subdir.path();
+        if !dir.is_dir() {
             continue;
         }
         // 每个 SID 子目录一份；读不到的（别的用户）直接跳过。
-        let Ok(items) = std::fs::read_dir(verbose_path(&subdir)) else {
+        let Ok(items) = std::fs::read_dir(verbose_path(&dir)) else {
             continue;
         };
         for item in items.flatten() {
@@ -201,26 +306,26 @@ pub fn locate(original: &Path, deleted_at: SystemTime) -> Option<TrashedLocation
             let Some(rest) = file_name.strip_prefix("$I") else {
                 continue;
             };
-            let Some((original_path, deleted)) = read_info(&info_path) else {
+            let Some((original, deleted)) = read_info(&info_path) else {
                 continue;
             };
-            if deleted < cutoff || !same_location(&original_path, original) {
-                continue;
-            }
-            let candidate = TrashedLocation {
-                data_path: subdir.join(format!("$R{rest}")),
-                info_path,
-                deleted_at_unix: deleted,
-            };
-            let newer = best
-                .as_ref()
-                .is_none_or(|current| candidate.deleted_at_unix >= current.deleted_at_unix);
-            if newer {
-                best = Some(candidate);
-            }
+            volume.insert(IndexedLocation {
+                location: TrashedLocation {
+                    data_path: dir.join(format!("$R{rest}")),
+                    info_path,
+                    deleted_at_unix: deleted,
+                },
+                original,
+            });
         }
     }
-    best
+    volume
+}
+
+/// 路径键：整串小写。Windows 文件系统大小写不敏感，建桶与查询必须同构
+/// （与 [`same_path_ignoring_case`] 的归一化方式一致）。
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 /// 把回收站条目还原到 `desired`（调用方保证该路径空闲）。
@@ -339,6 +444,97 @@ fn unix_seconds(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// 造一个 `$I` 元数据文件：版本 2 + 原始大小 + FILETIME + UTF-16 原路径。
+    fn write_info(path: &Path, original: &str, deleted_unix: i64) {
+        /// 1601-01-01 到 1970-01-01 的 100ns 数。
+        const EPOCH_DIFFERENCE: u64 = 116_444_736_000_000_000;
+        let units: Vec<u16> = original.encode_utf16().chain(Some(0)).collect();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&1024u64.to_le_bytes());
+        bytes.extend_from_slice(
+            &(EPOCH_DIFFERENCE + u64::try_from(deleted_unix).unwrap() * 10_000_000).to_le_bytes(),
+        );
+        bytes.extend_from_slice(&(units.len() as u32).to_le_bytes());
+        bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+        std::fs::write(path, &bytes).expect("写入 $I");
+    }
+
+    fn at(unix_seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(unix_seconds)
+    }
+
+    #[test]
+    fn index_takes_the_newest_record_for_the_same_path() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let sid = dir.path().join("S-1-5-21-示例");
+        std::fs::create_dir_all(&sid).expect("SID 子目录");
+        let original = "C:\\Users\\示例\\报告.txt";
+        // 同一路径删过两次：旧记录必须被删除时间容差排除，取新的一条。
+        write_info(&sid.join("$IOLD"), original, 1_000);
+        write_info(&sid.join("$INEW"), original, 2_000);
+        write_info(&sid.join("$IOTHER"), "C:\\Users\\示例\\其他.txt", 2_000);
+
+        let volume = build_volume(dir.path());
+
+        let found = volume
+            .find(Path::new(original), at(2_000))
+            .expect("必须找回条目");
+        assert_eq!(
+            found.info_path.file_name().and_then(|name| name.to_str()),
+            Some("$INEW"),
+            "同名多次删除时取最新的一条"
+        );
+        assert_eq!(
+            found.data_path.file_name().and_then(|name| name.to_str()),
+            Some("$RNEW"),
+            "$R 数据文件必须与 $I 同后缀"
+        );
+        assert_eq!(found.deleted_at_unix, 2_000);
+
+        // 大小写不敏感：索引建桶与查询用同一套归一化。
+        assert!(
+            volume
+                .find(Path::new("c:\\users\\示例\\报告.txt"), at(2_000))
+                .is_some()
+        );
+
+        // 名字对不上就是另一条路径，兜底匹配不能把它算进来。
+        assert!(
+            volume
+                .find(Path::new("C:\\Users\\示例\\缺失.txt"), at(2_000))
+                .is_none()
+        );
+
+        // 删除时间远晚于全部记录：都早于容差窗口，视为已不在回收站。
+        assert!(volume.find(Path::new(original), at(9_999)).is_none());
+    }
+
+    #[test]
+    fn index_falls_back_to_same_location_when_the_literal_path_differs() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let sid = dir.path().join("S-1-5-21-示例");
+        std::fs::create_dir_all(&sid).expect("SID 子目录");
+        // 回收站里记的是 verbatim 形态，调用方持普通形态：字面比较必然落空，
+        // 只能靠「文件名相同 + 父目录 canonicalize 后相同」的兜底命中。
+        let canonical = dir.path().join("报告.txt");
+        write_info(
+            &sid.join("$IVERB"),
+            &format!(r"\\?\{}", canonical.display()),
+            2_000,
+        );
+
+        let volume = build_volume(dir.path());
+        let found = volume
+            .find(&canonical, at(2_000))
+            .expect("字面形态不同也必须找回条目");
+        assert_eq!(
+            found.info_path.file_name().and_then(|name| name.to_str()),
+            Some("$IVERB")
+        );
+    }
 
     #[test]
     fn parses_version_two_info_header() {

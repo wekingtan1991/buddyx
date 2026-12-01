@@ -12,7 +12,7 @@ use buddyx_lib::contract::{
     OperationEntry, OperationFailure, OperationKind, OperationProgress, PageRequest,
     QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, STAGING_MAX_AGE_DAYS,
     STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, StorageMedium,
-    TransactionState, UndoKind, UndoOutcome, UndoState,
+    TransactionState, UndoKind, UndoOutcome, UndoState, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -28,6 +28,9 @@ const MUTATION_OUTCOME_FIXTURE: &str = include_str!("fixtures/mutation_outcome.j
 const UNDO_OUTCOME_FIXTURE: &str = include_str!("fixtures/undo_outcome.json");
 const UNDO_STATE_FIXTURE: &str = include_str!("fixtures/undo_state.json");
 const DELETE_REQUEST_FIXTURE: &str = include_str!("fixtures/delete_request.json");
+const DELETE_REQUEST_RANGE_FIXTURE: &str = include_str!("fixtures/delete_request_range.json");
+const OPERATION_REQUEST_RANGE_FIXTURE: &str =
+    include_str!("fixtures/file_operation_request_range.json");
 const RENAME_REQUEST_FIXTURE: &str = include_str!("fixtures/rename_request.json");
 const CREATE_FOLDER_REQUEST_FIXTURE: &str = include_str!("fixtures/create_folder_request.json");
 const IPC_ERROR_FIXTURE: &str = include_str!("fixtures/ipc_error.json");
@@ -242,6 +245,42 @@ fn sample_operation_request() -> FileOperationRequest {
                 name: "report 😀 2026.pdf".to_owned(),
             },
         ],
+        range: None,
+        conflict_policy: Default::default(),
+    }
+}
+
+/// 区间形态的操作请求（票 #33）：`entries` 为空、`range` 描述 source 视图的行号。
+///
+/// 旧前端只发 `entries`，新前端跨未加载页时改发 `range`；两种形状共用同一份
+/// 契约，`range` 只在非空时出现，所以旧快照逐字节不变。
+fn sample_operation_request_range() -> FileOperationRequest {
+    FileOperationRequest {
+        operation_id: "op-range".to_owned(),
+        kind: OperationKind::Move,
+        source: DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        },
+        destination: DirTarget {
+            root_id: "drive-c".to_owned(),
+            segments: vec![
+                "Users".to_owned(),
+                "示例 用户".to_owned(),
+                "归档".to_owned(),
+            ],
+        },
+        entries: Vec::new(),
+        range: Some(ViewRange {
+            start: 0,
+            end: 99_999,
+            expected_total: 100_000,
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: Some("报告 😀".to_owned()),
+        }),
         conflict_policy: Default::default(),
     }
 }
@@ -381,6 +420,26 @@ fn sample_delete_request() -> DeleteRequest {
     DeleteRequest {
         target: sample_target(),
         entries: sample_operation_request().entries,
+        range: None,
+        allow_permanent: false,
+    }
+}
+
+/// 区间形态的删除请求（票 #33）：无过滤词的视图，单行选区。
+fn sample_delete_request_range() -> DeleteRequest {
+    DeleteRequest {
+        target: sample_target(),
+        entries: Vec::new(),
+        range: Some(ViewRange {
+            start: 40,
+            end: 40,
+            expected_total: 137,
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        }),
         allow_permanent: false,
     }
 }
@@ -415,6 +474,48 @@ fn delete_request_serialization_matches_snapshot() {
         DELETE_REQUEST_FIXTURE,
         "delete_request.json",
     );
+}
+
+#[test]
+fn delete_request_range_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_delete_request_range()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DELETE_REQUEST_RANGE_FIXTURE,
+        "delete_request_range.json",
+    );
+}
+
+#[test]
+fn file_operation_request_range_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_operation_request_range()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPERATION_REQUEST_RANGE_FIXTURE,
+        "file_operation_request_range.json",
+    );
+}
+
+#[test]
+fn explicit_entry_requests_still_serialize_without_a_range_key() {
+    // 旧前端与旧快照看到的形状必须逐字节不变：`range` 为 None 时不出现在线上。
+    for (name, json) in [
+        (
+            "delete",
+            serde_json::to_value(sample_delete_request()).expect("可序列化"),
+        ),
+        (
+            "operation",
+            serde_json::to_value(sample_operation_request()).expect("可序列化"),
+        ),
+    ] {
+        assert!(
+            json.get("range").is_none(),
+            "红线：{name} 的清单形态不得新增 range 键：{json}"
+        );
+    }
 }
 
 #[test]
@@ -520,6 +621,31 @@ fn undo_and_mutation_results_expose_no_path_field() {
         assert!(
             !text.contains("C:\\\\"),
             "红线：变更/撤销结果不得夹带盘符路径"
+        );
+    }
+}
+
+#[test]
+fn range_requests_expose_no_path_field() {
+    // 红线不变：区间只是行号 + 排序 + 过滤词，仍然不含任何路径字段。
+    for (name, json) in [
+        (
+            "delete",
+            serde_json::to_value(sample_delete_request_range()).expect("可序列化"),
+        ),
+        (
+            "operation",
+            serde_json::to_value(sample_operation_request_range()).expect("可序列化"),
+        ),
+    ] {
+        let text = json.to_string().to_lowercase();
+        assert!(
+            !text.contains("path"),
+            "红线：{name} 区间请求不得出现 path 字段"
+        );
+        assert!(
+            !text.contains("c:\\\\") && !text.contains("c:/"),
+            "红线：{name} 区间请求不得夹带盘符路径"
         );
     }
 }

@@ -6,6 +6,7 @@ import conflictProbeFixture from "../../src-tauri/tests/fixtures/conflict_probe.
 import createFolderRequestFixture from "../../src-tauri/tests/fixtures/create_folder_request.json";
 import deleteProbeFixture from "../../src-tauri/tests/fixtures/delete_probe.json";
 import deleteRequestFixture from "../../src-tauri/tests/fixtures/delete_request.json";
+import deleteRequestRangeFixture from "../../src-tauri/tests/fixtures/delete_request_range.json";
 import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_change.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
@@ -15,6 +16,7 @@ import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.j
 import acceptedFixture from "../../src-tauri/tests/fixtures/operation_accepted.json";
 import progressFixture from "../../src-tauri/tests/fixtures/operation_progress.json";
 import operationRequestFixture from "../../src-tauri/tests/fixtures/file_operation_request.json";
+import operationRequestRangeFixture from "../../src-tauri/tests/fixtures/file_operation_request_range.json";
 import mutationFixture from "../../src-tauri/tests/fixtures/mutation_outcome.json";
 import undoOutcomeFixture from "../../src-tauri/tests/fixtures/undo_outcome.json";
 import undoStateFixture from "../../src-tauri/tests/fixtures/undo_state.json";
@@ -207,6 +209,39 @@ const sampleDeleteRequest: DeleteRequest = {
   allowPermanent: false,
 };
 
+// 票 #33：跨未加载页的选区只发视图行号，条目清单为空。
+const sampleOperationRequestRange: FileOperationRequest = {
+  operationId: "op-range",
+  kind: "move",
+  source: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+  destination: { rootId: "drive-c", segments: ["Users", "示例 用户", "归档"] },
+  entries: [],
+  range: {
+    start: 0,
+    end: 99999,
+    expectedTotal: 100000,
+    sort: { key: "name", direction: "asc" },
+    filter: "报告 😀",
+  },
+  conflictPolicy: { default: "skip", overrides: {} },
+};
+
+const sampleDeleteRequestRange: DeleteRequest = {
+  target: {
+    rootId: "drive-c",
+    segments: ["Users", "示例 用户", "Documents"],
+  },
+  entries: [],
+  range: {
+    start: 40,
+    end: 40,
+    expectedTotal: 137,
+    sort: { key: "name", direction: "asc" },
+    filter: null,
+  },
+  allowPermanent: false,
+};
+
 const sampleRenameRequest: RenameRequest = {
   target: {
     rootId: "drive-c",
@@ -285,6 +320,14 @@ describe("IPC 契约镜像", () => {
 
   it("删除请求形状与 Rust 快照一致", () => {
     expect(sampleDeleteRequest).toEqual(deleteRequestFixture);
+  });
+
+  it("文件操作请求的区间形态与 Rust 快照一致", () => {
+    expect(sampleOperationRequestRange).toEqual(operationRequestRangeFixture);
+  });
+
+  it("删除请求的区间形态与 Rust 快照一致", () => {
+    expect(sampleDeleteRequestRange).toEqual(deleteRequestRangeFixture);
   });
 
   it("重命名请求形状与 Rust 快照一致", () => {

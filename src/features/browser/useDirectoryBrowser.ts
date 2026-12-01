@@ -23,6 +23,7 @@ import type {
   RestoreRename,
   SortKey,
   UndoState,
+  ViewRange,
 } from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
 import { clipboardMatchesTarget, clipboardReducer, initialClipboardState } from "./clipboardState";
@@ -30,6 +31,7 @@ import {
   type AddressFocusRequest,
   type BrowserAction,
   type BrowserState,
+  type SelectionIntent,
   canGoBack,
   canGoForward,
   canGoUp,
@@ -37,6 +39,7 @@ import {
   entryAt,
   PAGE_SIZE,
   selectedCount,
+  selectionIntent,
   selectionRange,
   sameTarget,
   targetKey,
@@ -112,11 +115,16 @@ export interface PaneController {
   activate: () => void;
 }
 
-/** 跨栏拖拽载荷：只有逻辑标识（根 + 片段 + 条目 id），不夹带路径字符串。 */
+/**
+ * 跨栏拖拽载荷：只有逻辑标识（根 + 片段 + 条目 id / 视图行号），不夹带路径。
+ *
+ * 跨未加载页的选区拿不到条目 id，只能带 `range`（票 #33）；两者严格二选一。
+ */
 export interface PaneDropPayload {
   sourceTabId: string;
   source: DirTarget;
   entries: OperationEntry[];
+  range?: ViewRange | null;
 }
 
 /** 地址栏提交结果：成功时带后端生成的显示文本，失败时带结构化错误。 */
@@ -392,6 +400,27 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       dispatchAt(tabId, { type: "refresh" });
     }
   }, [activeId, dispatchAt, tabsState]);
+
+  /**
+   * 提交类错误的统一出口（票 #33）。
+   *
+   * 选区过期（`selectionExpired`）不是普通失败：行号已经对不上用户看到的条目，
+   * 必须刷新列表（`resetListing` 会连带清空选区）并让用户重选，而不是把
+   * 一条看不懂的错误丢进横幅。
+   */
+  const reportError = useCallback(
+    (error: unknown) => {
+      const ipcError = toIpcError(error);
+      if (ipcError.messageKey === "ipc.error.selectionExpired") {
+        setOperationError(null);
+        refreshVisible();
+        showNotice("browser.notice.selectionExpired", [], []);
+        return;
+      }
+      setOperationError(ipcError);
+    },
+    [refreshVisible, showNotice],
+  );
 
   /** 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。 */
   useEffect(() => {
@@ -768,45 +797,24 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [dispatch],
   );
 
-  /** 当前选区对应的条目（只取 id 与展示名）；外页未加载的行不参与操作。 */
-  const selectedEntries = useCallback(
-    (current: BrowserState, currentTarget: DirTarget | null): { id: string; name: string }[] => {
-      const range = selectionRange(current);
-      if (!range || !currentTarget) {
-        return [];
-      }
-      const entries: { id: string; name: string }[] = [];
-      for (let index = range.start; index <= range.end; index += 1) {
-        const entry = entryAt(current.pages, index);
-        if (entry) {
-          entries.push({ id: entry.id, name: entry.name });
-        }
-      }
-      return entries;
-    },
-    [],
-  );
-
   const copySelection = useCallback(() => {
     // 从 ref 读最新状态：连续按键（如 Ctrl+X 紧跟 Ctrl+V）时闭包可能还是上一帧。
-    const currentState = stateRef.current;
     const currentTarget = targetRef.current;
-    const entries = selectedEntries(currentState, currentTarget);
-    if (entries.length === 0 || !currentTarget) {
+    const selection = selectionIntent(stateRef.current);
+    if (selection === null || !currentTarget) {
       return;
     }
-    dispatchClipboard({ type: "copy", source: currentTarget, entries });
-  }, [dispatchClipboard, selectedEntries]);
+    dispatchClipboard({ type: "copy", source: currentTarget, selection });
+  }, [dispatchClipboard]);
 
   const cutSelection = useCallback(() => {
-    const currentState = stateRef.current;
     const currentTarget = targetRef.current;
-    const entries = selectedEntries(currentState, currentTarget);
-    if (entries.length === 0 || !currentTarget) {
+    const selection = selectionIntent(stateRef.current);
+    if (selection === null || !currentTarget) {
       return;
     }
-    dispatchClipboard({ type: "cut", source: currentTarget, entries });
-  }, [dispatchClipboard, selectedEntries]);
+    dispatchClipboard({ type: "cut", source: currentTarget, selection });
+  }, [dispatchClipboard]);
 
   /** 真正提交一个 Transaction（探测通过 / 用户决策后用）。 */
   const submitOperation = useCallback(
@@ -820,8 +828,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         kind: request.kind,
         state: "queued",
         completed: 0,
+        // 区间形态的条目数就是行数：后端解析后会在回执/进度里给权威值。
+        total: request.range ? request.range.end - request.range.start + 1 : request.entries.length,
         failed: 0,
-        total: request.entries.length,
         currentName: "",
         failures: [],
       });
@@ -837,10 +846,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       } catch (error: unknown) {
         // 提交失败必须让用户看见：静默吞掉等于「按了 Ctrl+V 什么都没发生」。
         setProgress(null);
-        setOperationError(toIpcError(error));
+        reportError(error);
       }
     },
-    [client, dispatchClipboard],
+    [client, dispatchClipboard, reportError],
   );
 
   /**
@@ -852,10 +861,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       kind: OperationKind,
       source: DirTarget,
       destination: DirTarget,
-      entries: OperationEntry[],
+      selection: SelectionIntent,
       clearClipboardOnSubmit: boolean,
     ): Promise<void> => {
-      if (entries.length === 0 || sameTarget(source, destination)) {
+      if (selection.entries.length === 0 && selection.range === null) {
+        return;
+      }
+      if (sameTarget(source, destination)) {
         return;
       }
       operationIdRef.current += 1;
@@ -865,7 +877,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         kind,
         source,
         destination,
-        entries,
+        entries: selection.entries,
+        range: selection.range,
       };
 
       try {
@@ -877,10 +890,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         }
         await submitOperation(request, { default: "skip", overrides: {} }, clearClipboardOnSubmit);
       } catch (error: unknown) {
-        setOperationError(toIpcError(error));
+        reportError(error);
       }
     },
-    [client, submitOperation],
+    [client, reportError, submitOperation],
   );
 
   const pasteIntoCurrent = useCallback(async () => {
@@ -892,7 +905,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     if (clipboardMatchesTarget(payload, currentTarget)) {
       return; // 同目录粘贴无意义。
     }
-    await submitTransfer(payload.kind, payload.source, currentTarget, payload.entries, true);
+    await submitTransfer(
+      payload.kind,
+      payload.source,
+      currentTarget,
+      { entries: payload.entries, range: payload.range ?? null },
+      true,
+    );
   }, [submitTransfer]);
 
   const resolveConflicts = useCallback(
@@ -933,13 +952,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       try {
         await action();
       } catch (error: unknown) {
-        setOperationError(toIpcError(error));
+        reportError(error);
       } finally {
         busyRef.current = false;
         setBusy(null);
       }
     },
-    [],
+    [reportError],
   );
 
   /** 变更成功后统一收尾：可见栏列表重拉、撤销栈刷新、跳过项提示。 */
@@ -956,15 +975,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
 
   const deleteSelection = useCallback(async () => {
     const currentTarget = targetRef.current;
-    const entries = selectedEntries(stateRef.current, currentTarget);
-    if (!currentTarget || entries.length === 0) {
+    const selection = selectionIntent(stateRef.current);
+    if (!currentTarget || selection === null) {
       return;
     }
     await runMutation("delete", async () => {
       const probe = await client.probeDeleteTarget(currentTarget);
       const request: DeleteRequest = {
         target: currentTarget,
-        entries,
+        entries: selection.entries,
+        range: selection.range,
         allowPermanent: false,
       };
       if (probe.permanent) {
@@ -975,7 +995,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       const outcome = await client.deleteEntries(request);
       afterMutation(outcome);
     });
-  }, [afterMutation, client, runMutation, selectedEntries]);
+  }, [afterMutation, client, runMutation]);
 
   const confirmPermanentDelete = useCallback(async () => {
     const pending = permanentDeletePrompt;
@@ -1178,20 +1198,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       if (!isSplit(tabsState)) {
         return;
       }
-      const currentState = stateRef.current;
+      const selection = selectionIntent(stateRef.current);
       const currentTargetValue = targetRef.current;
       const destTabId = transferDestinationId(tabsState);
       const destTab = destTabId
         ? tabsState.tabs.find((candidate) => candidate.id === destTabId)
         : undefined;
       const destTarget = destTab ? currentTarget(destTab.browser) : null;
-      const entries = selectedEntries(currentState, currentTargetValue);
-      if (!currentTargetValue || !destTarget || entries.length === 0) {
+      if (!currentTargetValue || !destTarget || selection === null) {
         return;
       }
-      await submitTransfer(kind, currentTargetValue, destTarget, entries, false);
+      await submitTransfer(kind, currentTargetValue, destTarget, selection, false);
     },
-    [selectedEntries, submitTransfer, tabsState],
+    [submitTransfer, tabsState],
   );
 
   /** 拖放跨栏：激活目的栏后提交搬运（目的栏刷新由 refreshVisible 兜住）。 */
@@ -1207,7 +1226,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         copy ? "copy" : "move",
         payload.source,
         destTarget,
-        payload.entries,
+        { entries: payload.entries, range: payload.range ?? null },
         false,
       );
     },

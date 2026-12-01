@@ -171,13 +171,48 @@ export interface OperationEntry {
   name: string;
 }
 
+/**
+ * 按视图行号描述的选区（票 #33）。
+ *
+ * 前端只持可见窗口：Ctrl+A 或跨页 Shift 选区覆盖的行绝大多数根本没有加载，
+ * 逐条回传 `OperationEntry` 等于静默丢掉它们。这时改为描述「当前视图的第几行
+ * 到第几行」，由后端按同一份排序缓存与过滤规则解析成具体条目——整目录清单
+ * 不过 IPC（ADR-0005 红线），路径也仍然只在后端。
+ */
+export interface ViewRange {
+  /** 起始行（含），从 0 开始。 */
+  start: number;
+  /** 结束行（含）。 */
+  end: number;
+  /**
+   * 选区所依据的视图总数（有过滤词时是命中数）。
+   *
+   * 乐观并发守卫：后端解析出的视图总数与之不符，说明目录在选区之后变过，
+   * 行号已经对不上用户看到的条目——整单拒绝（`ipc.error.selectionExpired`），
+   * 前端刷新后让用户重选，绝不按过期行号动手。
+   */
+  expectedTotal: number;
+  /** 选区所依据的排序；行号只在这个排序下有意义。 */
+  sort: SortSpec;
+  /** 选区所依据的过滤词；语义与 `DirListingRequest.filter` 完全相同。 */
+  filter?: string | null;
+}
+
 /** 文件操作请求：源/目标都是逻辑目标，后端负责拼路径与越界校验。 */
 export interface FileOperationRequest {
   operationId: string;
   kind: OperationKind;
   source: DirTarget;
   destination: DirTarget;
+  /** 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。 */
   entries: OperationEntry[];
+  /**
+   * 按 `source` 视图行号的选区（票 #33）；与 `entries` 二选一。
+   *
+   * 选区完全落在已缓存页时照旧发 `entries`；跨未加载页（Ctrl+A、Shift+End、
+   * 跨页 Shift 点击）只能发它——前端拿不到那些条目的 id。
+   */
+  range?: ViewRange | null;
   /** 缺省时后端按 `skip` 处理（兼容票 #10 的旧前端）。 */
   conflictPolicy?: ConflictPolicy;
 }
@@ -225,11 +260,18 @@ export interface OperationProgress {
   failures: OperationFailure[];
 }
 
-/** 文件的剪贴板载荷：记住的是逻辑目标 + 条目 id，不是路径。 */
+/**
+ * 文件的剪贴板载荷：记住的是逻辑目标 + 条目 id，不是路径。
+ *
+ * 纯前端类型（不过 IPC）。条目表达与请求一致（票 #33）：跨未加载页的选区
+ * 只记 `range`，粘贴时才由后端解析成具体条目。
+ */
 export interface ClipboardPayload {
   kind: OperationKind;
   source: DirTarget;
   entries: OperationEntry[];
+  /** 按 `source` 视图行号的选区；非空时 `entries` 为空。 */
+  range?: ViewRange | null;
 }
 
 /** 立即执行的变更类型（不经过后台队列）。 */
@@ -271,10 +313,17 @@ export interface MutationOutcome {
   createdName: string | null;
 }
 
-/** 删除请求：目标目录 + 条目 id/名称片段。 */
+/**
+ * 删除请求：目标目录 + 条目 id/名称片段。
+ *
+ * 条目表达与 `FileOperationRequest` 相同（票 #33）：`entries` 与 `range` 二选一。
+ */
 export interface DeleteRequest {
   target: DirTarget;
+  /** 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。 */
   entries: OperationEntry[];
+  /** 按目标视图行号的选区（票 #33）；与 `entries` 二选一。 */
+  range?: ViewRange | null;
   /** 仅不可回收介质 + 用户强确认后置 true；固定盘忽略。 */
   allowPermanent?: boolean;
 }

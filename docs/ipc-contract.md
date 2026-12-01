@@ -75,6 +75,16 @@
 - **断连降级**：网络盘断连、路径打不开时订阅失败只进 `degraded`，前端状态栏提示「自动刷新已暂停」，列表与手动操作照常；重新进入目录或重试才会再次尝试订阅。命令是异步 + `spawn_blocking`，订阅阻塞不会冻结 UI。
 - **上限**：同时监听 ≤ `MAX_WATCH_TARGETS`（8）个目录，超限 `ipc.error.watchTargetLimit`。
 
+## 选区意图（票 #33）
+
+- **为什么需要**：前端只持可见窗口（ADR-0005），Ctrl+A、Shift+End、跨页 Shift 点击产生的选区绝大多数行**根本没加载**；逐条回传 `OperationEntry` 等于静默丢掉它们，用户看到「全选 10 万条」，实际只删了几个。这时前端改为描述「当前视图的第几行到第几行」。
+- **两种表达，二选一**：`FileOperationRequest` / `DeleteRequest` 的条目要么是显式 `entries`，要么是 `range: ViewRange { start, end, expectedTotal, sort, filter? }`。两者都不给是 `ipc.error.operationEmpty`，都给是 `ipc.error.rangeInvalid`。
+- **前端规则**：选区覆盖的页全在缓存里 → 照旧发 `entries`（行为零变化）；跨未加载页 → 只发 `range`。剪贴板与跨栏拖拽载荷同样是二选一（`entries` 为空、`range` 有值）。
+- **行号只在同一视图下有意义**：`range.sort` / `range.filter` 是选区所依据的排序与过滤词，后端用它们取**同一份**排序结果；`start`/`end` 在命中集上计数（有过滤词时不是全量位置）。
+- **乐观并发守卫**：`expectedTotal` 与后端解析出的视图总数不符（目录在选区之后变过）→ 整单拒绝，`NOT_FOUND` / `ipc.error.selectionExpired`；前端刷新列表（连带清空选区）并提示重选。**绝不按过期行号动手**。
+- **红线未变**：`ViewRange` 只有行号、排序与过滤词，没有路径字段；解析在 Rust 侧用 `fs::listing` 的完整排序缓存完成（`ListingService::resolve_range`），整目录清单不过 IPC。`contract_snapshot.rs` 有专门测试守「区间请求不带 path 字段」。
+- **i18n**：新增 `ipc.error.selectionExpired`、`ipc.error.rangeInvalid`，前端提示 `browser.notice.selectionExpired`。
+
 ## 改契约的流程
 
 1. 先改 Rust 权威定义（结构、字段、枚举、上限）。
@@ -90,7 +100,7 @@
 - **分页是硬约束**：`limit` 上限 `MAX_PAGE_SIZE`（500），没有「一次拉全目录」的 API（ADR-0005 架构红线）。过滤同理：筛选也在后端，前端不为了「输入即筛」把整目录拿下来。
 - **错误不带路径**：`IpcError` 只有 `code` + `messageKey` + 非路径类 `params`；原始系统错误与绝对路径只进本地日志。
 - **条目只有不透明 id**：`EntrySummary.id` 是后端铸造的，后续操作前端回传 id，不回传路径。
-- **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
+- **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`（或等价的视图行号区间，见「选区意图（票 #33）」）。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
 - **条目 id 验伪（无会话状态）**：id 是「根 + 片段 + 名称 + 种类」的确定性哈希（`fs/listing.rs::mint_entry_id`）。变更请求由后端按**磁盘真实种类**重算 id 比对：与重算值不符判 `CONTRACT_VIOLATION`（`ipc.error.entryMismatch`），条目已不在盘上判 `NOT_FOUND`（`ipc.error.entryHandleExpired`），前端重新枚举即可。原「句柄注册表」（FIFO 容量 2 万）已于 2026-11-30 退役——10 万目录的全量扫描会把注册表冲到只剩尾部，前段条目永远不可操作。
 - **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
 - **监听事件**：`buddyx://directory-changed` 下发 `DirectoryChange`，同样只有逻辑目标；`contract_snapshot.rs` 有测试守「不带 path / 不带盘符」。

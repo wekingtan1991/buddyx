@@ -13,6 +13,7 @@ use crate::contract::{
     MutationKind, MutationOutcome, OperationFailure, RenameRequest, UndoOutcome,
 };
 use crate::fs::failures::EntryFailure;
+use crate::fs::listing::ListingService;
 use crate::fs::media;
 use crate::fs::mutations;
 use crate::fs::paths::{verbose_exists, verbose_path};
@@ -20,18 +21,24 @@ use crate::fs::roots;
 use crate::undo::UndoStep;
 use crate::undo::apply as undo_apply;
 
-/// 把一个阻塞的变更任务搬到后台线程池执行，并统一转换 join 失败。
-async fn run_blocking<T, F>(task: F) -> Result<T, IpcError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, IpcError> + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| {
-            eprintln!("[buddyx][mutation] blocking task failed: {error}");
-            IpcError::io_error("ipc.error.ioError")
-        })?
+use super::run_blocking;
+
+/// 把 `range` 形式的选区物化成显式条目清单（票 #33）。
+///
+/// 前端只持可见窗口，Ctrl+A 覆盖的行绝大多数没加载过；`range` 让后端用枚举
+/// 缓存里的**同一份**排序结果解析行号，整目录清单因此不必过 IPC（ADR-0005）。
+/// 过期（`expectedTotal` 对不上）的错误原样上抛，由前端刷新后让用户重选。
+///
+/// 区间一旦解析成功，后续路径与既有 `entries` 流程完全一致——下游仍会按
+/// 磁盘真实种类重算 id 验伪，行号来源不同不改变任何校验。
+fn materialize_delete(
+    listings: &ListingService,
+    mut request: DeleteRequest,
+) -> Result<DeleteRequest, IpcError> {
+    if let Some(range) = request.range.take() {
+        request.entries = listings.resolve_range(&request.target, &range)?;
+    }
+    Ok(request)
 }
 
 /// 删除前探测目标介质：前端据此弹强确认并明示「不可恢复」（票 #12）。
@@ -51,9 +58,12 @@ pub async fn delete_entries(
     request: DeleteRequest,
 ) -> Result<MutationOutcome, IpcError> {
     let undo = Arc::clone(&state.undo);
+    let listings = Arc::clone(&state.listings);
     let label = window.label().to_owned();
 
     run_blocking(move || {
+        // 票 #33：跨页选区只带视图行号，先物化成条目再走既有删除流程。
+        let request = materialize_delete(&listings, request)?;
         let root = roots::resolve_target(&request.target)?;
         let permanent = !media::medium_of(&root).is_recyclable();
 
