@@ -5,5 +5,7 @@
   "maxSegmentDepth": 64,
   "stagingMaxAgeDays": 30,
   "stagingMaxBytes": 536870912,
-  "stagingMaxItems": 100
+  "stagingMaxItems": 100,
+  "undoStepMaxBytes": 4194304,
+  "undoStepMaxItems": 20000
 }

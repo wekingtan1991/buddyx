@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 // 控制器用 useTranslation 取「新建文件夹」的建议名，测试里先初始化 i18n 实例。
 import "../../i18n";
-import type { MutationOutcome, UndoOutcome } from "../../ipc/contract";
+import type { OperationProgress, UndoOutcome } from "../../ipc/contract";
 import { createBrowserStub } from "../../test/browserStub";
 import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
 
@@ -52,7 +52,20 @@ describe("浏览控制器的删除与撤销", () => {
     expect(request?.entries).toEqual([{ id: "dir-docs", name: "docs" }]);
     expect(JSON.stringify(request)).not.toContain("C:\\");
 
-    // 删除后列表重拉，选区被清空（避免对着已不存在的条目继续操作）。
+    // 票 #44：提交后不立即改列表；终态进度到达才重拉并清空选区。
+    act(() => {
+      client.emitOperationProgress({
+        operationId: request?.operationId ?? "",
+        kind: "delete",
+        state: "completed",
+        completed: 1,
+        failed: 0,
+        total: 1,
+        currentName: "",
+        failures: [],
+        undoDegraded: false,
+      });
+    });
     await waitFor(() => {
       expect(result.current.selected).toBe(0);
     });
@@ -71,32 +84,69 @@ describe("浏览控制器的删除与撤销", () => {
 
   it("删除有跳过项时给出可视提示", async () => {
     const { client, result } = await mountBrowser();
-    const skipped: MutationOutcome = {
-      kind: "delete",
-      completed: 0,
-      skipped: 1,
-      failures: [
-        {
-          entryId: "dir-docs",
-          name: "docs",
-          kind: "FILE_LOCKED",
-          messageKey: "ipc.error.operation.fileLocked",
-          holder: "explorer.exe",
-        },
-      ],
-      createdName: null,
+    const failure: OperationProgress["failures"][number] = {
+      entryId: "dir-docs",
+      name: "docs",
+      kind: "FILE_LOCKED",
+      messageKey: "ipc.error.operation.fileLocked",
+      holder: "explorer.exe",
     };
-    client.nextMutationOutcome = skipped;
     selectFirst(result);
 
     act(() => {
       result.current.onKeyDown(key("Delete"));
+    });
+    await waitFor(() => {
+      expect(client.deletions).toHaveLength(1);
+    });
+
+    act(() => {
+      client.emitOperationProgress({
+        operationId: client.deletions[0]?.operationId ?? "",
+        kind: "delete",
+        state: "partiallyCompleted",
+        completed: 0,
+        failed: 1,
+        total: 1,
+        currentName: "",
+        failures: [failure],
+        undoDegraded: false,
+      });
     });
 
     await waitFor(() => {
       expect(result.current.notice?.messageKey).toBe("browser.notice.skipped");
     });
     expect(result.current.notice?.failures[0]?.name).toBe("docs");
+  });
+
+  it("删除撤销步被降级时明确告知用户不可撤销", async () => {
+    const { client, result } = await mountBrowser();
+    selectFirst(result);
+    act(() => {
+      result.current.onKeyDown(key("Delete"));
+    });
+    await waitFor(() => {
+      expect(client.deletions).toHaveLength(1);
+    });
+
+    act(() => {
+      client.emitOperationProgress({
+        operationId: client.deletions[0]?.operationId ?? "",
+        kind: "delete",
+        state: "completed",
+        completed: 1,
+        failed: 0,
+        total: 1,
+        currentName: "",
+        failures: [],
+        undoDegraded: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.notice?.messageKey).toBe("browser.notice.undoDegraded");
+    });
   });
 
   it("撤销栈为空时 Ctrl+Z 不调用后端", async () => {

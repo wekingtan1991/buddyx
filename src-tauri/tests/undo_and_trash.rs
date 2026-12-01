@@ -66,6 +66,7 @@ fn entries_for(target: &DirTarget, dir: &Path, names: &[&str]) -> Vec<OperationE
 
 fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteRequest {
     DeleteRequest {
+        operation_id: "op-test-delete".to_owned(),
         target: target.clone(),
         entries,
         range: None,

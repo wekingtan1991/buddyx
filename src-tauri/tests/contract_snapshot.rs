@@ -12,7 +12,8 @@ use buddyx_lib::contract::{
     OperationEntry, OperationFailure, OperationKind, OperationProgress, PageRequest,
     QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, STAGING_MAX_AGE_DAYS,
     STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, StorageMedium,
-    TransactionState, UndoKind, UndoOutcome, UndoState, ViewRange,
+    TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState,
+    ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -301,6 +302,7 @@ fn sample_operation_progress() -> OperationProgress {
             message_key: "ipc.error.operation.fileLocked".to_owned(),
             holder: Some("explorer.exe".to_owned()),
         }],
+        undo_degraded: false,
     }
 }
 
@@ -418,6 +420,7 @@ fn sample_target() -> DirTarget {
 
 fn sample_delete_request() -> DeleteRequest {
     DeleteRequest {
+        operation_id: "op-delete".to_owned(),
         target: sample_target(),
         entries: sample_operation_request().entries,
         range: None,
@@ -428,6 +431,7 @@ fn sample_delete_request() -> DeleteRequest {
 /// 区间形态的删除请求（票 #33）：无过滤词的视图，单行选区。
 fn sample_delete_request_range() -> DeleteRequest {
     DeleteRequest {
+        operation_id: "op-delete-range".to_owned(),
         target: sample_target(),
         entries: Vec::new(),
         range: Some(ViewRange {
@@ -701,6 +705,8 @@ fn paging_limits_match_snapshot() {
         "stagingMaxItems": STAGING_MAX_ITEMS,
         "stagingMaxBytes": STAGING_MAX_BYTES,
         "stagingMaxAgeDays": STAGING_MAX_AGE_DAYS,
+        "undoStepMaxBytes": UNDO_STEP_MAX_BYTES,
+        "undoStepMaxItems": UNDO_STEP_MAX_ITEMS,
     });
     let pretty = serde_json::to_string_pretty(&json).expect("上限值必须可序列化");
     assert_snapshot(

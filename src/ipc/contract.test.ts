@@ -29,6 +29,8 @@ import {
   STAGING_MAX_AGE_DAYS,
   STAGING_MAX_BYTES,
   STAGING_MAX_ITEMS,
+  UNDO_STEP_MAX_BYTES,
+  UNDO_STEP_MAX_ITEMS,
   type BrowserHome,
   type ConflictProbe,
   type CreateFolderRequest,
@@ -155,6 +157,7 @@ const sampleOperationProgress: OperationProgress = {
       holder: "explorer.exe",
     },
   ],
+  undoDegraded: false,
 };
 
 const sampleAccepted: OperationAccepted = {
@@ -198,6 +201,7 @@ const sampleUndoOutcome: UndoOutcome = {
 };
 
 const sampleDeleteRequest: DeleteRequest = {
+  operationId: "op-delete",
   target: {
     rootId: "drive-c",
     segments: ["Users", "示例 用户", "Documents"],
@@ -227,6 +231,7 @@ const sampleOperationRequestRange: FileOperationRequest = {
 };
 
 const sampleDeleteRequestRange: DeleteRequest = {
+  operationId: "op-delete-range",
   target: {
     rootId: "drive-c",
     segments: ["Users", "示例 用户", "Documents"],
@@ -351,6 +356,8 @@ describe("IPC 契约镜像", () => {
       stagingMaxAgeDays: STAGING_MAX_AGE_DAYS,
       stagingMaxBytes: STAGING_MAX_BYTES,
       stagingMaxItems: STAGING_MAX_ITEMS,
+      undoStepMaxBytes: UNDO_STEP_MAX_BYTES,
+      undoStepMaxItems: UNDO_STEP_MAX_ITEMS,
     }).toEqual(limitsFixture);
   });
 });

@@ -52,8 +52,11 @@ export interface IpcClient {
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn>;
   /** 删除前探测介质；不可回收时前端必须强确认。 */
   probeDeleteTarget(target: DirTarget): Promise<DeleteProbe>;
-  /** 删除选中条目到回收站（不可回收介质需 allowPermanent）。 */
-  deleteEntries(request: DeleteRequest): Promise<MutationOutcome>;
+  /**
+   * 提交删除 Transaction：立即回执，进度走 `buddyx://operation-progress`（票 #44）。
+   * 不可回收介质需 `allowPermanent`；未确认会被后端拒绝。
+   */
+  deleteEntries(request: DeleteRequest): Promise<OperationAccepted>;
   /** 重命名单个条目。 */
   renameEntry(request: RenameRequest): Promise<MutationOutcome>;
   /** 新建文件夹；实际名称（含冲突序号）由后端回传。 */
@@ -124,8 +127,8 @@ export const ipcClient: IpcClient = {
     return invoke<DeleteProbe>("probe_delete_target", { target });
   },
 
-  deleteEntries(request: DeleteRequest): Promise<MutationOutcome> {
-    return invoke<MutationOutcome>("delete_entries", { request });
+  deleteEntries(request: DeleteRequest): Promise<OperationAccepted> {
+    return invoke<OperationAccepted>("delete_entries", { request });
   },
 
   renameEntry(request: RenameRequest): Promise<MutationOutcome> {

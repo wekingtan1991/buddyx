@@ -1,4 +1,5 @@
 {
+  "operationId": "op-delete-range",
   "target": {
     "rootId": "drive-c",
     "segments": [

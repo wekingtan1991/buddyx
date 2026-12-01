@@ -27,6 +27,12 @@ export const STAGING_MAX_BYTES = 536870912;
 /** 暂存条目超期天数，对应 Rust `contract::STAGING_MAX_AGE_DAYS`。 */
 export const STAGING_MAX_AGE_DAYS = 30;
 
+/** 单步撤销的估算字节上限，对应 Rust `contract::UNDO_STEP_MAX_BYTES`（票 #44）。 */
+export const UNDO_STEP_MAX_BYTES = 4194304;
+
+/** 单步撤销的条目数上限，对应 Rust `contract::UNDO_STEP_MAX_ITEMS`（票 #44）。 */
+export const UNDO_STEP_MAX_ITEMS = 20000;
+
 export type EntryKind = "directory" | "file";
 
 export type SortKey = "name" | "modified" | "kind" | "size";
@@ -131,8 +137,8 @@ export interface DirectoryChange {
   degraded: DirTarget[];
 }
 
-/** 一次文件操作的类型，对应 Rust `contract::OperationKind`。 */
-export type OperationKind = "copy" | "move";
+/** 一次文件操作的类型，对应 Rust `contract::OperationKind`（票 #44 加入 delete）。 */
+export type OperationKind = "copy" | "move" | "delete";
 
 /** 同名冲突的单条决定（票 #12）。 */
 export type ConflictResolution = "skip" | "overwrite" | "keepBoth";
@@ -258,6 +264,8 @@ export interface OperationProgress {
   total: number;
   currentName: string;
   failures: OperationFailure[];
+  /** 操作成功但撤销步因超限降级为不可撤销（票 #44）；前端终态据此提示。 */
+  undoDegraded: boolean;
 }
 
 /**
@@ -319,6 +327,8 @@ export interface MutationOutcome {
  * 条目表达与 `FileOperationRequest` 相同（票 #33）：`entries` 与 `range` 二选一。
  */
 export interface DeleteRequest {
+  /** 本次删除的 Transaction 标识；与复制/移动共用进度与取消队列（票 #44）。 */
+  operationId: string;
   target: DirTarget;
   /** 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。 */
   entries: OperationEntry[];

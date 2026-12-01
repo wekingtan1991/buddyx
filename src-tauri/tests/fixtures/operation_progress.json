@@ -14,5 +14,6 @@
       "messageKey": "ipc.error.operation.fileLocked",
       "holder": "explorer.exe"
     }
-  ]
+  ],
+  "undoDegraded": false
 }

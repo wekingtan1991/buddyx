@@ -27,7 +27,7 @@
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效             |
 | `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`               |
 | `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                    |
-| `delete_entries`             | 固定盘进回收站；不可回收介质须 `allowPermanent` 才永久删除  |
+| `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）        |
 | `rename_entry`               | 重命名单个条目（单名称片段）                                |
 | `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                    |
 | `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                  |
@@ -46,7 +46,7 @@
 
 ## 撤销与变更（票 #11）
 
-- **删除进回收站**：`delete_entries` 走 `trash` crate；成功的条目登记为**一步**撤销，失败的跳过并汇总（`MutationOutcome`），部分完成仍可整体回滚。
+- **删除进回收站**：`delete_entries` 走 `trash` crate；提交后立即返回 `OperationAccepted`，进度经 `buddyx://operation-progress` 推送，可用 `cancel_file_operation` 取消（票 #44）。回收站删除按 `DELETE_CHUNK_SIZE` 分批提交 Shell，取消在批边界生效、已删的不回滚。成功的条目登记为**一步**撤销，失败的跳过并汇总在进度快照里，部分完成仍可整体回滚。
 - **撤销栈归属**：每窗口一个栈（窗口标签为键），同一窗口内标签页与分屏栏共享；默认 20 步、会话内有效、不跨重启（ADR-0003 补充决策）。超出容量丢弃最旧步骤。
 - **可撤销的四类**：删除（回收站还原）、移动（反向移动）、重命名（改回原名）、新建文件夹（仅当仍为空时删除）。复制不产生撤销（ADR-0003）。
 - **还原冲突**：原路径被占用时自动改名 `原名 (冲突恢复).扩展名`（仍撞则递增序号），并在 `UndoOutcome.renames` 回传改名清单，前端必须给出明显提示；绝不覆盖占用者。
@@ -62,7 +62,15 @@
 - **暂存区参数**：100 项 / 512 MiB 双上限（FIFO 淘汰最旧）、30 天兜底清理、会话内有效（重启即清）。撤销步被挤出栈时同步丢弃对应备份。
 - **覆盖撤销**：`UndoKind = overwrite`；旧文件从暂存区移回，原位被占用则改名 `原名 (冲突恢复).ext` 并回传 `renames`，**新文件保留**。移动+覆盖合成一步撤销。
 - **保留两者**：目标改名 `原名 (2).ext`（序号插在扩展名前），不碰暂存区。
-- **不可回收介质**：`probe_delete_target` 返回 `permanent=true` 时前端弹强确认并明示「不可恢复」；确认后 `delete_entries` 带 `allowPermanent=true` 永久删除，不进回收站、不进撤销栈。
+- **不可回收介质**：`probe_delete_target` 返回 `permanent=true` 时前端弹强确认并明示「不可恢复」；确认后 `delete_entries` 带 `allowPermanent=true` 永久删除，不进回收站、不进撤销栈。未确认就提交 `allowPermanent=false` 会被后端以契约违规拒绝，绝不「先删了再说」。
+
+## 大批量删除与撤销（票 #44）
+
+- **删除与复制/移动同构**：`DeleteRequest.operation_id` 是必填的 Transaction 标识；提交后立即返回 `OperationAccepted { operationId, total }`，长耗时动作不占 IPC 线程。前端用同一个 `OperationPanel` 展示进度与取消入口，Esc 与面板按钮都走 `cancel_file_operation`。
+- **取消粒度**：回收站删除按批提交 Shell（`DELETE_CHUNK_SIZE = 128`），取消在批边界生效——当前批删完即停，已删部分不回滚（GLOSSARY：失败条目跳过、不改变回滚粒度）。不可回收介质的永久删除逐条处理，取消粒度更细。
+- **终态快照只推一次**：中间进度由执行器逐批 emit；终态等撤销步登记完（含降级判定）后由命令层统一 emit 一份带 `undoDegraded` 的快照。前端据此刷新撤销栈、列表与提示，避免「先看到完成再看到降级」的两份状态。
+- **单步撤销内存上限**：`UNDO_STEP_MAX_BYTES = 4 MiB` / `UNDO_STEP_MAX_ITEMS = 20000`（谁先触发谁生效）。超限的撤销步**不入栈**，终态快照标 `undoDegraded=true`，前端提示「本次操作无法撤销」。上限适用于删除/移动/覆盖所有撤销步，不挤掉栈里已有步骤（GLOSSARY：一个 Operation 一步撤销的语义不变，只是超限那步不可撤销）。
+- **大批量撤销实测**：1k / 10k / 100k 三档真实 IO 数据见 `docs/reports/大规模删除与撤销性能.md`；测试入口 `src-tauri/tests/undo_perf.rs`（ignored，本地手动跑）。
 
 ## 当前目录过滤与文件监听（票 #14）
 

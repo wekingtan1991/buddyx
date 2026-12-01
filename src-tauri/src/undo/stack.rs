@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use crate::contract::{EntryKind, UndoKind, UndoState};
+use crate::contract::{EntryKind, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoState};
 use crate::fs::mutations::{CreatedFolder, DeletedEntry, RenamedEntry};
 
 /// 默认容量：20 步，超出丢弃最旧的一步。
@@ -151,6 +151,94 @@ impl UndoStep {
             action: UndoAction::OverwriteAndMoveBack { overwritten, moved },
         }
     }
+
+    /// 这一步撤销占据的条目数。
+    pub fn item_count(&self) -> usize {
+        match &self.action {
+            UndoAction::RestoreDeleted(items) => items.len(),
+            UndoAction::MoveBack(items) => items.len(),
+            UndoAction::RestoreOverwritten(items) => items.len(),
+            UndoAction::OverwriteAndMoveBack { overwritten, moved } => {
+                overwritten.len() + moved.len()
+            }
+            UndoAction::RenameBack(_) | UndoAction::RemoveCreated(_) => 1,
+        }
+    }
+
+    /// 估算这一步撤销在内存里占的字节数（票 #44）。
+    ///
+    /// 统计每条反向动作里实际持有的字符串与路径字节，加上结构固定开销。
+    /// 不做精确 sizeof：目的是把「一步 10 万条 = 20MB」这类量级挡在栈外，
+    /// 宁可高估也不能让内存被撤销栈打穿（ADR-0005）。
+    pub fn estimated_bytes(&self) -> usize {
+        match &self.action {
+            UndoAction::RestoreDeleted(items) => items
+                .iter()
+                .map(|item| estimate_strings(&[item.path.to_string_lossy().as_ref(), &item.name]))
+                .sum(),
+            UndoAction::MoveBack(items) => items
+                .iter()
+                .map(|item| {
+                    estimate_strings(&[
+                        item.from.to_string_lossy().as_ref(),
+                        item.to.to_string_lossy().as_ref(),
+                        &item.name,
+                    ])
+                })
+                .sum(),
+            UndoAction::RestoreOverwritten(items) => items
+                .iter()
+                .map(|item| {
+                    estimate_strings(&[
+                        &item.staging_key,
+                        item.path.to_string_lossy().as_ref(),
+                        &item.name,
+                    ])
+                })
+                .sum(),
+            UndoAction::OverwriteAndMoveBack { overwritten, moved } => {
+                overwritten
+                    .iter()
+                    .map(|item| {
+                        estimate_strings(&[
+                            &item.staging_key,
+                            item.path.to_string_lossy().as_ref(),
+                            &item.name,
+                        ])
+                    })
+                    .sum::<usize>()
+                    + moved
+                        .iter()
+                        .map(|item| {
+                            estimate_strings(&[
+                                item.from.to_string_lossy().as_ref(),
+                                item.to.to_string_lossy().as_ref(),
+                                &item.name,
+                            ])
+                        })
+                        .sum::<usize>()
+            }
+            UndoAction::RenameBack(item) => {
+                estimate_strings(&[item.parent.to_string_lossy().as_ref(), &item.from, &item.to])
+            }
+            UndoAction::RemoveCreated(item) => {
+                estimate_strings(&[item.path.to_string_lossy().as_ref(), &item.name])
+            }
+        }
+    }
+
+    /// 是否超出单步撤销的内存/条目上限（票 #44）。
+    pub fn exceeds_limit(&self) -> bool {
+        self.item_count() > UNDO_STEP_MAX_ITEMS || self.estimated_bytes() > UNDO_STEP_MAX_BYTES
+    }
+}
+
+/// 一组字符串持有成本：字节点数 + 每项固定结构开销（票 #44）。
+fn estimate_strings(parts: &[&str]) -> usize {
+    const PATH_OVERHEAD: usize = 96; // PathBuf / String 的控制结构
+    const ITEM_OVERHEAD: usize = 64; // 枚举标签 / 时间戳等字段
+    parts.iter().map(|part| part.len()).sum::<usize>()
+        + (PATH_OVERHEAD + ITEM_OVERHEAD) * parts.len()
 }
 
 /// 单窗口的撤销栈。容量满时丢弃最旧的一步——这是票 #11 的验收项。
@@ -232,7 +320,14 @@ impl UndoService {
     }
 
     /// 登记一步撤销；容量满时被挤出的最旧步骤会触发清理回调。
-    pub fn push(&self, window: &str, step: UndoStep) {
+    ///
+    /// 单步超过内存/条目上限时**拒绝入栈**并原样返回该步骤（票 #44），调用方
+    /// 据此在进度终态里标 `undo_degraded` 提示用户。这一步不占撤销栈名额，
+    /// 也不会挤掉已有的步骤。
+    pub fn push(&self, window: &str, step: UndoStep) -> Option<UndoStep> {
+        if step.exceeds_limit() {
+            return Some(step);
+        }
         let evicted = self
             .lock_stacks()
             .entry(window.to_owned())
@@ -241,6 +336,7 @@ impl UndoService {
         if let (Some(step), Some(hook)) = (evicted, &self.on_evict) {
             hook(&step);
         }
+        None
     }
 
     /// 取出最近一步；没有可撤销步骤时返回 `None`。
@@ -347,6 +443,57 @@ mod tests {
         service.push("main", created(2));
         assert_eq!(service.state("main").depth, 2);
         assert_eq!(service.state("main").capacity, 3);
+    }
+
+    #[test]
+    fn oversized_undo_step_is_rejected_without_evicting_existing_steps() {
+        let service = UndoService::new();
+        service.push("main", created(0));
+        let before = service.state("main").depth;
+
+        // 造一个条目数超上限的删除步：不能入栈，也不能挤掉已有的一步。
+        let deleted = (0..UNDO_STEP_MAX_ITEMS + 1)
+            .map(|index| crate::fs::mutations::DeletedEntry {
+                path: PathBuf::from(format!("C:\\temp\\{index}")),
+                name: format!("file-{index}"),
+                kind: EntryKind::File,
+            })
+            .collect();
+        let rejected = service.push(
+            "main",
+            UndoStep::restore_deleted(SystemTime::now(), deleted),
+        );
+
+        assert!(rejected.is_some(), "超限步骤必须原样退回");
+        assert!(rejected.expect("被拒步骤").exceeds_limit());
+        assert_eq!(service.state("main").depth, before, "超限步不占栈名额");
+        assert!(service.pop("main").is_some(), "原有步骤不能被挤掉");
+    }
+
+    #[test]
+    fn estimated_bytes_tracks_the_payload_it_holds() {
+        let small = UndoStep::restore_deleted(
+            SystemTime::now(),
+            vec![crate::fs::mutations::DeletedEntry {
+                path: PathBuf::from("C:\\temp\\a.txt"),
+                name: "a.txt".to_owned(),
+                kind: EntryKind::File,
+            }],
+        );
+        let large = UndoStep::restore_deleted(
+            SystemTime::now(),
+            vec![
+                crate::fs::mutations::DeletedEntry {
+                    path: PathBuf::from("C:\\temp\\a-very-long-directory-name\\b.txt"),
+                    name: "b.txt".to_owned(),
+                    kind: EntryKind::File,
+                };
+                2
+            ],
+        );
+        assert!(large.estimated_bytes() > small.estimated_bytes());
+        assert_eq!(large.item_count(), 2);
+        assert!(!small.exceeds_limit());
     }
 
     #[test]
