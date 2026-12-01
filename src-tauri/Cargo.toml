@@ -1,6 +1,6 @@
 [package]
 name = "buddyx"
-version = "0.1.0"
+version = "0.1.1"
 description = "BuddyX——为十万级目录打造的 Windows 文件管理器"
 authors = ["wekingtan1991"]
 edition = "2024"
