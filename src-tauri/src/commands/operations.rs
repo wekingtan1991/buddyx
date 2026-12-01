@@ -63,6 +63,7 @@ impl OperationRegistry {
             total,
             current_name: String::new(),
             failures: Vec::new(),
+            undo_degraded: false,
         };
         entries.insert(
             id.to_owned(),
@@ -210,7 +211,7 @@ pub async fn start_file_operation(
                 }
             },
         );
-        let final_progress = outcome.progress;
+        let mut final_progress = outcome.progress;
 
         // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
         let overwritten: Vec<OverwrittenItem> = outcome
@@ -243,14 +244,21 @@ pub async fn start_file_operation(
             Vec::new()
         };
 
-        match (overwritten.is_empty(), moved.is_empty()) {
-            (true, true) => {}
+        let rejected = match (overwritten.is_empty(), moved.is_empty()) {
+            (true, true) => None,
             (false, true) => undo.push(&window_label, UndoStep::restore_overwritten(overwritten)),
             (true, false) => undo.push(&window_label, UndoStep::move_back(moved)),
             (false, false) => undo.push(
                 &window_label,
                 UndoStep::overwrite_and_move_back(overwritten, moved),
             ),
+        };
+        if let Some(step) = rejected {
+            eprintln!(
+                "[buddyx][operation] undo step degraded: operation={operation_id} bytes={}",
+                step.estimated_bytes()
+            );
+            final_progress.undo_degraded = true;
         }
 
         registry.update(&operation_id, &final_progress);

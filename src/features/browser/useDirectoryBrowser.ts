@@ -422,6 +422,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [refreshVisible, showNotice],
   );
 
+  /** 变更/撤销后的提示条：改名恢复与跳过项必须让用户看见（ADR-0003）。 */
+  const showMutationNotice = useCallback(
+    (progress: OperationProgress) => {
+      if (progress.undoDegraded) {
+        showNotice("browser.notice.undoDegraded", [], progress.failures);
+      } else if (progress.failed > 0) {
+        showNotice("browser.notice.skipped", [], progress.failures);
+      }
+    },
+    [showNotice],
+  );
+
   /** 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。 */
   useEffect(() => {
     let active = true;
@@ -431,10 +443,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       .onOperationProgress((next) => {
         if (active) {
           setProgress(next);
-          // 移动完成后后端已登记撤销步骤；复制不产生撤销（ADR-0003）。
           const settled = next.state === "completed" || next.state === "partiallyCompleted";
-          if (settled && next.kind === "move") {
+          // 终态（含取消）后撤销栈可能已变化，重新查询让 Ctrl+Z 及时可用。
+          if (next.state === "cancelled" || settled) {
             refreshUndoState();
+          }
+          // 删除是票 #44 后唯一会走到进度面板的变更：终态重拉列表 + 提示
+          // 跳过项 / 撤销降级。重复终态事件（订阅重放）由后端保证只推一次。
+          if (settled && next.kind === "delete") {
+            refreshVisible();
+            showMutationNotice(next);
           }
         }
       })
@@ -454,7 +472,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       active = false;
       unlisten?.();
     };
-  }, [client, refreshUndoState]);
+  }, [client, refreshUndoState, refreshVisible, showMutationNotice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -833,6 +851,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         failed: 0,
         currentName: "",
         failures: [],
+        undoDegraded: false,
       });
       setOperationError(null);
 
@@ -973,15 +992,48 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [refreshUndoState, refreshVisible, showNotice],
   );
 
+  /**
+   * 提交一个删除 Transaction（票 #44）：与复制/移动同构的立即回执，
+   * 进度与取消走同一个 OperationPanel；失败直接可见，不静默吞掉。
+   */
+  const submitDelete = useCallback(
+    async (request: DeleteRequest) => {
+      setProgress({
+        operationId: request.operationId,
+        kind: "delete",
+        state: "queued",
+        completed: 0,
+        total: request.range ? request.range.end - request.range.start + 1 : request.entries.length,
+        failed: 0,
+        currentName: "",
+        failures: [],
+        undoDegraded: false,
+      });
+      setOperationError(null);
+      try {
+        await client.deleteEntries(request);
+      } catch (error: unknown) {
+        setProgress(null);
+        reportError(error);
+      }
+    },
+    [client, reportError],
+  );
+
   const deleteSelection = useCallback(async () => {
     const currentTarget = targetRef.current;
     const selection = selectionIntent(stateRef.current);
     if (!currentTarget || selection === null) {
       return;
     }
-    await runMutation("delete", async () => {
+    // 已有进行中的 Operation 时不重复提交：面板只表达一个 Transaction。
+    if (progress && (progress.state === "queued" || progress.state === "running")) {
+      return;
+    }
+    try {
       const probe = await client.probeDeleteTarget(currentTarget);
       const request: DeleteRequest = {
+        operationId: `del-${Date.now()}-${(operationIdRef.current += 1)}`,
         target: currentTarget,
         entries: selection.entries,
         range: selection.range,
@@ -992,10 +1044,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         setPermanentDeletePrompt({ request, medium: probe.medium });
         return;
       }
-      const outcome = await client.deleteEntries(request);
-      afterMutation(outcome);
-    });
-  }, [afterMutation, client, runMutation]);
+      await submitDelete(request);
+    } catch (error: unknown) {
+      reportError(error);
+    }
+  }, [client, progress, reportError, submitDelete]);
 
   const confirmPermanentDelete = useCallback(async () => {
     const pending = permanentDeletePrompt;
@@ -1003,14 +1056,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     if (!pending) {
       return;
     }
-    await runMutation("delete", async () => {
-      const outcome = await client.deleteEntries({
-        ...pending.request,
-        allowPermanent: true,
-      });
-      afterMutation(outcome);
-    });
-  }, [afterMutation, client, permanentDeletePrompt, runMutation]);
+    await submitDelete({ ...pending.request, allowPermanent: true });
+  }, [permanentDeletePrompt, submitDelete]);
 
   const cancelPermanentDelete = useCallback(() => {
     setPermanentDeletePrompt(null);

@@ -97,6 +97,7 @@
       "undone": "Undid the last action",
       "undoRenamed": "The original location was taken, so these items were restored under new names:",
       "undoSkipped": "Some items were skipped while undoing:",
+      "undoDegraded": "Too many items were deleted to keep this step undoable; it cannot be undone.",
       "skipped": "Some items were not completed:",
       "selectionExpired": "The folder changed, so the selection expired. Select again.",
       "renamedItem": "{{from}} → {{to}}",

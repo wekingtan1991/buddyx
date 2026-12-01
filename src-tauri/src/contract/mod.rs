@@ -37,6 +37,16 @@ pub const STAGING_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// 暂存条目超过多少天未被撤销则清理（长会话兜底，票 #12 定稿）。
 pub const STAGING_MAX_AGE_DAYS: u64 = 30;
 
+/// 单步撤销的估算字节上限（票 #44）。
+///
+/// 一步撤销携带全部反向条目（删除 10 万条 ≈ 20MB），20 步就能把内存打穿。
+/// 超过这个上限这一步降级为「不可撤销」，不进撤销栈；估算方法见
+/// `undo::stack::UndoStep::estimated_bytes`。
+pub const UNDO_STEP_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// 单步撤销的条目数上限（票 #44）；与字节上限谁先触发谁生效。
+pub const UNDO_STEP_MAX_ITEMS: usize = 20_000;
+
 /// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排 + 过滤词」。
 ///
 /// 契约红线（coding-standards §7）：这里没有、也不允许出现完整路径字段。
@@ -274,12 +284,15 @@ impl std::fmt::Display for IpcError {
 
 impl std::error::Error for IpcError {}
 
-/// 一次文件操作意图的种类（复制 / 移动）。
+/// 一次文件操作意图的种类（复制 / 移动 / 删除）。
+///
+/// 删除在票 #44 后与复制/移动同构：同一套进度事件、同一个取消入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OperationKind {
     Copy,
     Move,
+    Delete,
 }
 
 /// 同名冲突的单条处理决定（票 #12）。
@@ -512,6 +525,16 @@ pub enum TransactionState {
     Failed,
 }
 
+impl TransactionState {
+    /// 是否为不再推进的终态（前端据此清除取消按钮、后端据此只推一次终态事件）。
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::PartiallyCompleted | Self::Completed | Self::Cancelled | Self::Failed
+        )
+    }
+}
+
 /// 单条失败的分类，前端据此查 i18n 文案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -578,9 +601,12 @@ pub struct FileOperationRequest {
 /// `allow_permanent` 只在探测到不可回收介质、且用户在强确认对话框里明确同意后
 /// 才置 true（票 #12）；固定盘上该字段无意义，后端同样按回收站处理。
 /// 条目表达与 [`FileOperationRequest`] 相同：`entries` 与 `range` 二选一（票 #33）。
+/// `operation_id` 与复制/移动共用一个队列：提交即回执，进度走事件（票 #44）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteRequest {
+    /// 本次删除的 Transaction 标识；用于订阅进度与取消。
+    pub operation_id: String,
     pub target: DirTarget,
     /// 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。
     #[serde(default)]
@@ -615,6 +641,9 @@ impl DeleteRequest {
     /// 校验目标与条目只含逻辑标识；`entries` / `range` 必须且只能给一个。
     pub fn validate(&self) -> Result<(), IpcError> {
         validate_target(&self.target)?;
+        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
+            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
+        }
         validate_selection(&self.entries, self.range.as_ref())
     }
 }
@@ -699,6 +728,11 @@ pub struct OperationProgress {
     /// 当前正在处理的条目展示名；完成时为空。
     pub current_name: String,
     pub failures: Vec<OperationFailure>,
+    /// 操作已完成但撤销步因超过单步内存上限被降级为「不可撤销」（票 #44）。
+    ///
+    /// 仅终态快照为 true；前端据此提示用户「本次操作无法撤销」，不要误以为
+    /// Ctrl+Z 还能生效。复制操作恒为 false（本来就不产生撤销步）。
+    pub undo_degraded: bool,
 }
 
 /// 提交回执：操作已在后台排队，前端用 `operationId` 订阅进度/取消。
@@ -969,6 +1003,7 @@ mod tests {
     #[test]
     fn delete_request_rejects_empty_entries_and_path_like_names() {
         let empty = DeleteRequest {
+            operation_id: "op-empty".to_owned(),
             target: sample_target(),
             entries: Vec::new(),
             range: None,
@@ -983,6 +1018,7 @@ mod tests {
         );
 
         let smuggled = DeleteRequest {
+            operation_id: "op-smuggled".to_owned(),
             target: sample_target(),
             entries: vec![sample_entry("e-1", "..\\Windows")],
             range: None,
@@ -995,9 +1031,34 @@ mod tests {
     }
 
     #[test]
+    fn delete_request_requires_a_valid_operation_id() {
+        let mut request = DeleteRequest {
+            operation_id: String::new(),
+            target: sample_target(),
+            entries: vec![sample_entry("e-1", "a.txt")],
+            range: None,
+            allow_permanent: false,
+        };
+        assert_eq!(
+            request.validate().expect_err("空 id 必须被拒").message_key,
+            "ipc.error.operationIdInvalid"
+        );
+
+        request.operation_id = "x".repeat(129);
+        assert_eq!(
+            request
+                .validate()
+                .expect_err("超长 id 必须被拒")
+                .message_key,
+            "ipc.error.operationIdInvalid"
+        );
+    }
+
+    #[test]
     fn delete_request_rejects_duplicate_entry_ids() {
         // 撤销/进度的成功集合推导依赖 id 唯一，重复 id 在契约层直接拒绝。
         let duplicate = DeleteRequest {
+            operation_id: "op-duplicate".to_owned(),
             target: sample_target(),
             entries: vec![sample_entry("e-1", "a.txt"), sample_entry("e-1", "b.txt")],
             range: None,
@@ -1012,6 +1073,7 @@ mod tests {
     #[test]
     fn range_selection_is_accepted_in_place_of_explicit_entries() {
         let delete = DeleteRequest {
+            operation_id: "op-range".to_owned(),
             target: sample_target(),
             entries: Vec::new(),
             range: Some(sample_range(0, 99_999, 100_000)),
@@ -1082,6 +1144,7 @@ mod tests {
     #[test]
     fn entries_and_range_are_mutually_exclusive() {
         let both = DeleteRequest {
+            operation_id: "op-both".to_owned(),
             target: sample_target(),
             entries: vec![sample_entry("e-1", "a.txt")],
             range: Some(sample_range(0, 0, 1)),
@@ -1108,7 +1171,7 @@ mod tests {
     fn range_deserializes_without_an_entries_field_and_omits_null_when_absent() {
         // 新前端发区间时省略 entries；旧前端只发 entries。两种形态都必须能收。
         let with_range: DeleteRequest = serde_json::from_str(
-            r#"{"target":{"rootId":"drive-c","segments":[]},
+            r#"{"operationId":"op-range","target":{"rootId":"drive-c","segments":[]},
                 "range":{"start":0,"end":9,"expectedTotal":10,
                          "sort":{"key":"name","direction":"asc"}},
                 "allowPermanent":false}"#,
@@ -1118,7 +1181,7 @@ mod tests {
         assert_eq!(with_range.range.map(|range| range.row_count()), Some(10));
 
         let explicit: DeleteRequest = serde_json::from_str(
-            r#"{"target":{"rootId":"drive-c","segments":[]},
+            r#"{"operationId":"op-explicit","target":{"rootId":"drive-c","segments":[]},
                 "entries":[{"id":"e-1","name":"a.txt"}]}"#,
         )
         .expect("清单形态必须可反序列化");

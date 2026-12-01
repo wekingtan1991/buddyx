@@ -113,6 +113,11 @@ export class StubIpcClient implements IpcClient {
     this.directoryListener?.(change);
   }
 
+  /** 模拟后端推送一次操作进度（票 #44：删除也走同一条事件通道）。 */
+  emitOperationProgress(progress: OperationProgress): void {
+    this.progressListener?.(progress);
+  }
+
   /**
    * 测试替身里的地址解析：只识别夹具中的盘符路径。
    * 真实的路径语义（UNC / 相对路径 / 中文片段 / 目录存在性）由
@@ -203,9 +208,17 @@ export class StubIpcClient implements IpcClient {
     return Promise.resolve(this.deleteProbe);
   }
 
-  deleteEntries(request: DeleteRequest): Promise<MutationOutcome> {
+  deleteEntries(request: DeleteRequest): Promise<OperationAccepted> {
     this.deletions.push(request);
-    return this.mutationResult("delete", request.entries.length);
+    if (this.failMutation) {
+      return Promise.reject(
+        Object.assign(new Error(this.failMutation.messageKey), this.failMutation),
+      );
+    }
+    return Promise.resolve({
+      operationId: request.operationId,
+      total: request.range ? request.range.end - request.range.start + 1 : request.entries.length,
+    });
   }
 
   renameEntry(request: RenameRequest): Promise<MutationOutcome> {

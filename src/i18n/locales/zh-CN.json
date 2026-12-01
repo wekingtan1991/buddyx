@@ -97,6 +97,7 @@
       "undone": "已撤销上一步操作",
       "undoRenamed": "原位置已被占用，以下项目已改名恢复：",
       "undoSkipped": "撤销时有项目被跳过：",
+      "undoDegraded": "本次删除的项目过多，已超出撤销步上限，无法撤销。",
       "skipped": "以下项目未完成：",
       "selectionExpired": "文件夹已变化，之前的选择已失效，请重新选择。",
       "renamedItem": "{{from}} → {{to}}",

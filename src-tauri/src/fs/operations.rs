@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::contract::{
     ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, EntryKind, FailureKind,
@@ -21,12 +21,20 @@ use crate::contract::{
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
 use crate::fs::staging::{StagedBackup, StagingArea};
-use crate::fs::{listing, media, mutations, names, roots};
+use crate::fs::{listing, media, mutations, names, roots, trash};
 
 /// 文件被锁时的重试次数（不含首次尝试）。
 const LOCK_RETRY_ATTEMPTS: u32 = 3;
 /// 每次重试前的退避时长；指数增长，避免和占用者抢锁。
 const LOCK_RETRY_BACKOFF_MS: u64 = 40;
+
+/// 回收站删除每批提交给 Shell 的条目数（票 #44）。
+///
+/// Shell 的 `IFileOperation` 一次提交才有批量性能（逐条提交 ~200ms/条），
+/// 但整批 10 万条一次提交既没有进度也无法取消。折中成固定大小的块：
+/// 每块一次 Shell 提交，块与块之间检查取消并上报进度。块大小由性能实测
+/// （`docs/reports/大规模删除与撤销性能.md`）校准，兼顾取消延迟与总时长。
+pub const DELETE_CHUNK_SIZE: usize = 128;
 
 /// 已解析的单个条目：源与目标都是后端拼好的真实路径，前端从未见过。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +100,7 @@ where
         total,
         current_name: String::new(),
         failures: Vec::new(),
+        undo_degraded: false,
     };
     let mut completed_entries = Vec::new();
     on_progress(&progress);
@@ -162,6 +171,11 @@ where
                     })
                 }
                 OperationKind::Move => move_entry(&entry.source, &destination, cancel),
+                // 删除走 execute_delete，不进复制/移动执行器；到这里是调用方错误。
+                OperationKind::Delete => Err(EntryFailure::new(
+                    FailureKind::IoError,
+                    "ipc.error.operation.ioError",
+                )),
             }
         };
 
@@ -215,6 +229,176 @@ where
         progress,
         completed_entries,
     }
+}
+
+/// 删除执行的结果：进度 + 撤销所需快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteExecutionOutcome {
+    pub progress: OperationProgress,
+    /// 发起删除前的时刻；撤销时用它筛掉更早的同名回收站条目。
+    pub deleted_at: SystemTime,
+    /// 真正进了回收站（或被永久删除）的条目；失败/取消的不在内。
+    pub deleted: Vec<mutations::DeletedEntry>,
+}
+
+/// 对已解析的变更条目执行删除（票 #44：可取消、有进度的后台 Transaction）。
+///
+/// 回收站路径按 [`DELETE_CHUNK_SIZE`] 分批提交给 Shell：每批一次 IFileOperation
+/// 批量删除，批与批之间检查 `cancel` 并上报进度——取消在条目边界（批边界）生效，
+/// 已完成的批不回滚。不可回收介质的永久删除逐条处理，取消粒度更细。
+///
+/// 只依赖 Tauri 无关的类型，集成测试能用真实临时目录覆盖进度、取消与部分失败。
+pub fn execute_delete<F>(
+    operation_id: &str,
+    entries: &[mutations::MutationEntry],
+    permanent: bool,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> DeleteExecutionOutcome
+where
+    F: FnMut(&OperationProgress),
+{
+    let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    let mut progress = OperationProgress {
+        operation_id: operation_id.to_owned(),
+        kind: OperationKind::Delete,
+        state: TransactionState::Running,
+        completed: 0,
+        failed: 0,
+        total,
+        current_name: String::new(),
+        failures: Vec::new(),
+        undo_degraded: false,
+    };
+    let deleted_at = SystemTime::now();
+    let mut deleted = Vec::new();
+    on_progress(&progress);
+
+    if permanent {
+        execute_permanent_delete(
+            entries,
+            cancel,
+            &mut progress,
+            &mut deleted,
+            &mut on_progress,
+        );
+    } else {
+        for chunk in entries.chunks(DELETE_CHUNK_SIZE) {
+            if cancel.load(Ordering::Relaxed) {
+                finish_cancelled(&mut progress, &mut on_progress);
+                return DeleteExecutionOutcome {
+                    progress,
+                    deleted_at,
+                    deleted,
+                };
+            }
+            progress.current_name = chunk
+                .first()
+                .map(|entry| entry.name.clone())
+                .unwrap_or_default();
+            on_progress(&progress);
+
+            let paths: Vec<PathBuf> = chunk.iter().map(|entry| entry.path.clone()).collect();
+            let results = trash::delete_to_trash(&paths);
+            for (entry, result) in chunk.iter().zip(results) {
+                match result {
+                    Ok(()) => {
+                        progress.completed += 1;
+                        deleted.push(mutations::DeletedEntry {
+                            path: entry.path.clone(),
+                            name: entry.name.clone(),
+                            kind: entry.kind,
+                        });
+                    }
+                    Err(failure) => record_mutation_failure(&mut progress, entry, failure),
+                }
+            }
+            on_progress(&progress);
+        }
+    }
+
+    progress.current_name.clear();
+    progress.state = if cancel.load(Ordering::Relaxed) {
+        TransactionState::Cancelled
+    } else if progress.failed == 0 {
+        TransactionState::Completed
+    } else if progress.completed > 0 {
+        TransactionState::PartiallyCompleted
+    } else {
+        TransactionState::Failed
+    };
+    on_progress(&progress);
+    DeleteExecutionOutcome {
+        progress,
+        deleted_at,
+        deleted,
+    }
+}
+
+/// 不可回收介质：逐条删除，取消在每条之间生效。
+fn execute_permanent_delete<F>(
+    entries: &[mutations::MutationEntry],
+    cancel: &AtomicBool,
+    progress: &mut OperationProgress,
+    deleted: &mut Vec<mutations::DeletedEntry>,
+    on_progress: &mut F,
+) where
+    F: FnMut(&OperationProgress),
+{
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            finish_cancelled(progress, on_progress);
+            return;
+        }
+        progress.current_name = entry.name.clone();
+        on_progress(progress);
+
+        let result = if entry.path.is_dir() {
+            std::fs::remove_dir_all(verbose_path(&entry.path))
+        } else {
+            std::fs::remove_file(verbose_path(&entry.path))
+        };
+        match result {
+            Ok(()) => {
+                progress.completed += 1;
+                deleted.push(mutations::DeletedEntry {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    kind: entry.kind,
+                });
+            }
+            Err(error) => {
+                let failure = classify(&error, &entry.path);
+                eprintln!("[buddyx][delete] permanent delete failed: {failure:?}");
+                record_mutation_failure(progress, entry, failure);
+            }
+        }
+        on_progress(progress);
+    }
+}
+
+fn finish_cancelled<F>(progress: &mut OperationProgress, on_progress: &mut F)
+where
+    F: FnMut(&OperationProgress),
+{
+    progress.state = TransactionState::Cancelled;
+    progress.current_name.clear();
+    on_progress(progress);
+}
+
+fn record_mutation_failure(
+    progress: &mut OperationProgress,
+    entry: &mutations::MutationEntry,
+    failure: EntryFailure,
+) {
+    progress.failures.push(OperationFailure {
+        entry_id: entry.id.clone(),
+        name: entry.name.clone(),
+        kind: failure.kind,
+        message_key: failure.message_key.to_owned(),
+        holder: failure.holder,
+    });
+    progress.failed += 1;
 }
 
 fn record_failure(progress: &mut OperationProgress, entry: &ResolvedEntry, failure: EntryFailure) {
@@ -716,6 +900,110 @@ mod tests {
         );
         assert!(outcome.completed_entries[0].staged.is_none());
         assert_eq!(staging.usage().items, 0);
+    }
+
+    /// 构造删除用的已解析条目（测试里路径直接拼，生产路径只在 resolve_entries 拼）。
+    fn deletion_entry(dir: &Path, name: &str) -> mutations::MutationEntry {
+        let path = dir.join(name);
+        let kind = mutations::entry_kind_on_disk(&path).expect("夹具必须在盘上");
+        mutations::MutationEntry {
+            id: format!("id-{name}"),
+            name: name.to_owned(),
+            kind,
+            path,
+        }
+    }
+
+    #[test]
+    fn delete_reports_progress_at_chunk_boundaries() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let files: Vec<String> = (0..DELETE_CHUNK_SIZE + 3)
+            .map(|index| format!("f{index:04}.txt"))
+            .collect();
+        for name in &files {
+            std::fs::write(dir.path().join(name), b"payload").expect("写入夹具");
+        }
+        let entries: Vec<_> = files
+            .iter()
+            .map(|name| deletion_entry(dir.path(), name))
+            .collect();
+        let snapshots: std::cell::RefCell<Vec<OperationProgress>> =
+            std::cell::RefCell::new(Vec::new());
+        let outcome = execute_delete(
+            "op-delete",
+            &entries,
+            false,
+            &AtomicBool::new(false),
+            |snapshot| snapshots.borrow_mut().push(snapshot.clone()),
+        );
+
+        assert_eq!(outcome.progress.state, TransactionState::Completed);
+        assert_eq!(outcome.progress.completed as usize, files.len());
+        assert_eq!(outcome.deleted.len(), files.len());
+        assert_eq!(outcome.progress.kind, OperationKind::Delete);
+        // 两批：初始快照 + 每批两张（活动名 + 批完成）+ 终态。
+        assert!(snapshots.borrow().len() >= 5, "每批都要上报进度");
+        assert!(snapshots.borrow().iter().all(|s| !s.undo_degraded));
+    }
+
+    #[test]
+    fn delete_cancel_stops_at_the_next_chunk_boundary() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let files: Vec<String> = (0..DELETE_CHUNK_SIZE * 3)
+            .map(|index| format!("g{index:04}.txt"))
+            .collect();
+        for name in &files {
+            std::fs::write(dir.path().join(name), b"payload").expect("写入夹具");
+        }
+        let entries: Vec<_> = files
+            .iter()
+            .map(|name| deletion_entry(dir.path(), name))
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let outcome = execute_delete("op-cancel", &entries, false, &cancel, |snapshot| {
+            if snapshot.completed as usize >= DELETE_CHUNK_SIZE {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+
+        assert_eq!(outcome.progress.state, TransactionState::Cancelled);
+        assert_eq!(
+            outcome.progress.completed as usize, DELETE_CHUNK_SIZE,
+            "取消后不得继续提交下一批"
+        );
+        assert!(
+            dir.path().join(&files[DELETE_CHUNK_SIZE]).exists(),
+            "取消后的批必须仍在原位"
+        );
+    }
+
+    #[test]
+    fn permanent_delete_removes_entries_and_skips_missing_ones() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(dir.path().join("present.txt"), b"x").expect("写入夹具");
+        let entries = vec![
+            deletion_entry(dir.path(), "present.txt"),
+            mutations::MutationEntry {
+                id: "id-gone".to_owned(),
+                name: "gone.txt".to_owned(),
+                kind: EntryKind::File,
+                path: dir.path().join("gone.txt"),
+            },
+        ];
+
+        let outcome = execute_delete(
+            "op-permanent",
+            &entries,
+            true,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+
+        assert_eq!(outcome.progress.state, TransactionState::PartiallyCompleted);
+        assert_eq!(outcome.progress.completed, 1);
+        assert_eq!(outcome.progress.failed, 1);
+        assert_eq!(outcome.deleted.len(), 1);
+        assert!(!dir.path().join("present.txt").exists());
     }
 
     #[test]

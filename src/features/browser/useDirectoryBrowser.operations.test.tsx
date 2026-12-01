@@ -177,6 +177,7 @@ describe("浏览控制器的文件操作", () => {
         total: 1,
         currentName: "a.txt",
         failures: [],
+        undoDegraded: false,
       });
     });
     await waitFor(() => {
