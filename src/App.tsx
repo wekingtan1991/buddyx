@@ -8,6 +8,7 @@ import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
+import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
 import { Toolbar } from "./components/Toolbar";
@@ -101,7 +102,11 @@ function App({ client = ipcClient }: AppProps) {
       <div className="flex min-h-0 flex-1">
         <Sidebar controller={browser} />
         <div className="flex min-h-0 flex-1 flex-col">
-          <FileList controller={browser} />
+          {browser.isSplit ? (
+            <SplitPanes controller={browser} />
+          ) : (
+            <FileList pane={browser.panes[0]} />
+          )}
           <StatusBar controller={browser} />
         </div>
       </div>

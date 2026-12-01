@@ -1,10 +1,16 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
-import { entryAt, isIndexSelected, type BrowserState } from "../features/browser/browserState";
-import type { BrowserController, RenameTarget } from "../features/browser/useDirectoryBrowser";
+import type { EntryKind, EntrySummary, OperationEntry, SortKey } from "../ipc/contract";
+import {
+  entryAt,
+  isIndexSelected,
+  selectionRange,
+  type BrowserState,
+} from "../features/browser/browserState";
+import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
+import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 
 /** 行高固定，虚拟列表无需逐行测量；M2 做紧凑/舒适密度时可换成动态值。 */
@@ -20,15 +26,20 @@ const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
   { key: "size", labelKey: "browser.columns.size", alignRight: true },
 ];
 
-export function FileList({ controller }: { controller: BrowserController }) {
+/** FileList 渲染一个分屏栏：状态与动作都来自该栏的 PaneController。 */
+export function FileList({ pane }: { pane: PaneController }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { state, activeTabId, scrollTop, trackScroll } = controller;
-  const previousTabId = useRef(activeTabId);
+  const { state, tabId, trackScroll } = pane;
+  const previousTabId = useRef(tabId);
+  // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
+  // 依赖数组只留真正触发还原的稳定值。
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
   const status = resolveStatus(state);
-  const targetKey = controller.target
-    ? `${controller.target.rootId}\u0000${controller.target.segments.join("\u0000")}`
+  const targetKey = pane.target
+    ? `${pane.target.rootId}\u0000${pane.target.segments.join("\u0000")}`
     : "";
 
   // TanStack Virtual 返回的函数不满足 React Compiler 的可记忆化前提，编译器会跳过
@@ -45,7 +56,7 @@ export function FileList({ controller }: { controller: BrowserController }) {
   const virtualItems = virtualizer.getVirtualItems();
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index : 0;
   const lastVisible = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : 0;
-  const { ensurePages, retryNonce } = controller;
+  const { ensurePages, retryNonce } = pane;
 
   useEffect(() => {
     ensurePages(firstVisible, lastVisible);
@@ -58,8 +69,9 @@ export function FileList({ controller }: { controller: BrowserController }) {
     }
   }, [state.cursor, virtualizer]);
 
-  // 目录或排序变化回到顶部；切换标签则还原该标签上次离开时的滚动位置。
-  // 列表在加载态会短暂卸载，所以必须等到新的滚动容器就位（status 为 null）。
+  // 目录或排序变化回到顶部；栏内容换标签（含切栏、分屏交换）则还原该标签
+  // 上次离开时的滚动位置。列表在加载态会短暂卸载，所以必须等到新的滚动
+  // 容器就位（status 为 null）。
   useEffect(() => {
     if (status !== null) {
       return;
@@ -68,29 +80,41 @@ export function FileList({ controller }: { controller: BrowserController }) {
     if (!node) {
       return;
     }
-    const switchedTab = previousTabId.current !== activeTabId;
-    previousTabId.current = activeTabId;
-    const offset = switchedTab ? scrollTop : 0;
+    const switchedTab = previousTabId.current !== tabId;
+    previousTabId.current = tabId;
+    const offset = switchedTab ? paneRef.current.readScroll() : 0;
     node.scrollTop = offset;
     virtualizer.scrollToOffset(offset);
-    trackScroll(offset);
-  }, [
-    activeTabId,
-    scrollTop,
-    trackScroll,
-    status,
-    targetKey,
-    state.sort.key,
-    state.sort.direction,
-    virtualizer,
-  ]);
+    paneRef.current.trackScroll(offset);
+  }, [status, tabId, targetKey, state.sort.key, state.sort.direction, virtualizer]);
 
-  // 列表首次出现（加载完成）或切目录后把焦点交给它，键盘流不中断。
+  // 列表首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
   useEffect(() => {
-    if (status === null) {
+    if (status === null && pane.active) {
       scrollRef.current?.focus();
     }
-  }, [status, targetKey]);
+  }, [pane.active, status, targetKey]);
+
+  /** 拖出行：拖选中行带走整个选区，拖未选中的行只带该行。 */
+  const handleDragStart = (index: number, entry: EntrySummary, event: DragEvent) => {
+    if (!pane.target || pane.renaming) {
+      return;
+    }
+    const range = selectionRange(state);
+    const dragSelection =
+      range !== null && index >= range.start && index <= range.end
+        ? entriesInSelection(state)
+        : [{ id: entry.id, name: entry.name }];
+    if (dragSelection.length === 0) {
+      return;
+    }
+    event.dataTransfer.setData(
+      PANE_DRAG_TYPE,
+      encodePaneDragPayload({ sourceTabId: tabId, source: pane.target, entries: dragSelection }),
+    );
+    // 拖拽默认移动、按住 Ctrl 复制：允许两种效果由放下端的修饰键决定。
+    event.dataTransfer.effectAllowed = "copyMove";
+  };
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
@@ -104,7 +128,7 @@ export function FileList({ controller }: { controller: BrowserController }) {
             <div key={column.key} className={column.alignRight ? "text-right" : undefined}>
               <button
                 type="button"
-                onClick={() => controller.sortBy(column.key)}
+                onClick={() => pane.sortBy(column.key)}
                 className={`inline-flex items-center gap-1 rounded px-1 py-0.5 hover:text-text ${
                   active ? "font-medium text-text" : ""
                 }`}
@@ -164,14 +188,15 @@ export function FileList({ controller }: { controller: BrowserController }) {
                       total={state.total}
                       selected={selected}
                       locale={locale}
-                      renaming={controller.renaming}
-                      onRenameCommit={controller.commitRename}
-                      onRenameCancel={controller.cancelRename}
+                      renaming={pane.renaming}
+                      onRenameCommit={pane.commitRename}
+                      onRenameCancel={pane.cancelRename}
+                      onDragStartRow={(event) => handleDragStart(item.index, entry, event)}
                       onSelect={(extend) => {
-                        controller.selectIndex(item.index, extend);
+                        pane.selectIndex(item.index, extend);
                         scrollRef.current?.focus();
                       }}
-                      onOpen={() => controller.openIndex(item.index)}
+                      onOpen={() => pane.openIndex(item.index)}
                     />
                   ) : (
                     <div aria-hidden="true" className={`${GRID_COLUMNS} h-full px-3`}>
@@ -191,6 +216,22 @@ export function FileList({ controller }: { controller: BrowserController }) {
   );
 }
 
+/** 选区内的条目（id + 展示名）；外页未加载的行不参与拖拽。 */
+function entriesInSelection(state: BrowserState): OperationEntry[] {
+  const range = selectionRange(state);
+  if (!range) {
+    return [];
+  }
+  const entries: OperationEntry[] = [];
+  for (let index = range.start; index <= range.end; index += 1) {
+    const entry = entryAt(state.pages, index);
+    if (entry) {
+      entries.push({ id: entry.id, name: entry.name });
+    }
+  }
+  return entries;
+}
+
 function EntryRow({
   entry,
   index,
@@ -200,6 +241,7 @@ function EntryRow({
   renaming,
   onRenameCommit,
   onRenameCancel,
+  onDragStartRow,
   onSelect,
   onOpen,
 }: {
@@ -211,6 +253,7 @@ function EntryRow({
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
+  onDragStartRow: (event: DragEvent) => void;
   onSelect: (extend: boolean) => void;
   onOpen: () => void;
 }) {
@@ -231,6 +274,8 @@ function EntryRow({
       aria-selected={selected}
       aria-posinset={index + 1}
       aria-setsize={total}
+      draggable={!editing}
+      onDragStart={onDragStartRow}
       onClick={(event) => {
         // 编辑态里的点击属于输入框：不抢焦点、也不改选区。
         if (editing) {

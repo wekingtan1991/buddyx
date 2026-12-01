@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App";
+import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import { encodePaneDragPayload, PANE_DRAG_TYPE } from "./features/browser/paneTransfer";
+import { createBrowserStub, targetKey } from "./test/browserStub";
+
+/**
+ * jsdom 没有布局：虚拟列表量不到视口高度就不会渲染任何行，分屏两栏的
+ * 行级交互（拖拽、选区）也就无从断言。与 App.rename.test 同一策略——
+ * 把虚拟器换成「全部渲染」的替身，只绕过测量，不改被测行为。
+ */
+vi.mock("@tanstack/react-virtual", () => ({
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        key: index,
+        start: index * 30,
+        size: 30,
+      })),
+    getTotalSize: () => count * 30,
+    scrollToIndex: () => undefined,
+    scrollToOffset: () => undefined,
+  }),
+}));
+
+afterEach(async () => {
+  cleanup();
+  await i18n.changeLanguage(DEFAULT_LANGUAGE);
+});
+
+async function mount() {
+  const client = createBrowserStub();
+  render(<App client={client} />);
+  await screen.findByText("共 3 项");
+  return client;
+}
+
+function panes() {
+  return screen.getAllByRole("listbox");
+}
+
+function hideButtons() {
+  // query 版本：退出分屏后栏头 ✕ 消失，getAllByRole 会直接抛错。
+  return screen.queryAllByRole("button", { name: "隐藏该栏（其标签回到标签条）" });
+}
+
+/** 等到 n 栏都渲染出行（克隆栏首页异步加载）。 */
+async function waitPanesLoaded(count: number) {
+  await waitFor(() => {
+    expect(screen.getAllByText("a.txt")).toHaveLength(count);
+  });
+}
+
+function paneContainer(index: number) {
+  const listbox = panes()[index];
+  if (!listbox) {
+    throw new Error(`分屏栏 ${index} 不存在`);
+  }
+  // listbox 在 FileList section 里，section 的父级是分屏栏容器（拖放目标）。
+  const container = listbox.parentElement?.parentElement;
+  if (!container) {
+    throw new Error("找不到分屏栏容器");
+  }
+  return container;
+}
+
+describe("分屏与跨栏操作", () => {
+  it("Ctrl+\\ 钉住当前标签进入分屏：两栏同起点渲染，再按一次退出", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    // 克隆栏的首页是异步加载的：等两栏都渲染出行再断言。
+    await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
+    expect(panes()).toHaveLength(2);
+    expect(hideButtons()).toHaveLength(2);
+    const toggle = screen.getByRole("button", { name: /分屏开关/ });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    expect(panes()).toHaveLength(1);
+    expect(hideButtons()).toHaveLength(0);
+  });
+
+  it("栏头 ✕ 隐藏该栏，其标签回到标签条；只剩一栏即退出分屏", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
+
+    fireEvent.click(hideButtons()[1]);
+    expect(panes()).toHaveLength(1);
+    // 被钉标签回到顶部标签条：此时有两个标签。
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+  });
+
+  it("点击切换活动栏：地址栏面包屑随之指向活动栏目录", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
+
+    // 激活第二栏，在其中进入 docs。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(await screen.findByText("inside.txt")).toBeDefined();
+
+    // 活动栏（第二栏）驱动地址栏：面包屑末级是 docs。
+    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
+    // 第一栏仍在 Users，没有被活动栏的导航带走。
+    expect(screen.getByText("b.txt")).toBeDefined();
+  });
+
+  it("两栏各自拉取分页：请求按栏的目标分别发出", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    await waitFor(() => {
+      const requested = client.calls.map((request) =>
+        targetKey(request.target.rootId, request.target.segments),
+      );
+      expect(requested).toContain(targetKey("drive-c", ["Users"]));
+      expect(requested).toContain(targetKey("drive-c", ["Users", "docs"]));
+    });
+  });
+
+  it("两栏选中集互不串扰，状态栏显示活动栏的选中数", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    // 第一栏选一行。
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+
+    // 第二栏里 Ctrl+A 全选，活动栏切换后状态栏跟随第二栏。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    expect(screen.getByText("已选中 3 项")).toBeDefined();
+
+    // 回到第一栏：它仍记得自己的选区。
+    fireEvent.mouseDown(panes()[0]);
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+  });
+
+  it("F5 把活动栏选区复制到对栏，F6 移动到对栏", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    // 第二栏进入 docs 并选中 inside.txt。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    // 回到第一栏（C:\Users），选中 a.txt 后 F5 复制到第二栏（docs）。
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "F5" });
+
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    const copy = client.operations[0];
+    expect(copy?.kind).toBe("copy");
+    expect(copy?.source).toEqual({ rootId: "drive-c", segments: ["Users"] });
+    expect(copy?.destination).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
+    expect(copy?.entries).toEqual([{ id: "file-a", name: "a.txt" }]);
+
+    // 活动栏切回第二栏（docs，仍选中 inside.txt），F6 移动到第一栏（Users）。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "F6" });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(2);
+    });
+    const move = client.operations[1];
+    expect(move?.kind).toBe("move");
+    expect(move?.source).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
+    expect(move?.destination).toEqual({ rootId: "drive-c", segments: ["Users"] });
+  });
+
+  it("拖拽跨栏默认移动，Ctrl+拖拽复制", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    const payload = {
+      sourceTabId: "tab-1",
+      source: { rootId: "drive-c", segments: ["Users"] },
+      entries: [{ id: "file-a", name: "a.txt" }],
+    };
+    const dataTransfer = {
+      types: [PANE_DRAG_TYPE],
+      getData: (type: string) => (type === PANE_DRAG_TYPE ? encodePaneDragPayload(payload) : ""),
+    };
+
+    fireEvent.drop(paneContainer(1), { dataTransfer });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    expect(client.operations[0]?.kind).toBe("move");
+
+    // jsdom 的合成 drop 事件不认 init 里的 ctrlKey，手动注入修饰键状态。
+    const ctrlDrop = createEvent.drop(paneContainer(1), { dataTransfer });
+    Object.defineProperty(ctrlDrop, "ctrlKey", { value: true });
+    fireEvent(paneContainer(1), ctrlDrop);
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(2);
+    });
+    expect(client.operations[1]?.kind).toBe("copy");
+  });
+
+  it("「+」按钮追加一栏：N 栏按序排列，仍全程可用", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.click(screen.getByRole("button", { name: "添加分屏栏（F5/F6 作用于对栏）" }));
+
+    await waitPanesLoaded(3);
+    expect(panes()).toHaveLength(3);
+    expect(hideButtons()).toHaveLength(3);
+    // 第 3 栏成为活动栏且渲染同一份列表。
+    expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
+  });
+
+  it("分屏下 Ctrl+T 新标签顶进活动栏，原栏标签回到标签条", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    // 分屏仍是两栏：新标签占了活动栏，被替换的标签回到标签条。
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    await waitPanesLoaded(2);
+  });
+});

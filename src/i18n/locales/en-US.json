@@ -15,6 +15,14 @@
       "switch": "Switch to {{label}}",
       "empty": "New tab"
     },
+    "panes": {
+      "group": "Split panes",
+      "toggle": "Toggle split pane: pin current tab (Ctrl+\\)",
+      "add": "Add split pane (F5/F6 target the other pane)",
+      "hide": "Hide this pane (its tab returns to the tab strip)",
+      "active": "Active pane",
+      "ordinal": "Pane {{index}}"
+    },
     "list": {
       "label": "Folder contents"
     },

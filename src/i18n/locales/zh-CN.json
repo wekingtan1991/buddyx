@@ -15,6 +15,14 @@
       "switch": "切换到 {{label}}",
       "empty": "新标签"
     },
+    "panes": {
+      "group": "分屏栏",
+      "toggle": "分屏开关：钉住当前标签（Ctrl+\\）",
+      "add": "添加分屏栏（F5/F6 作用于对栏）",
+      "hide": "隐藏该栏（其标签回到标签条）",
+      "active": "活动栏",
+      "ordinal": "第 {{index}} 栏"
+    },
     "list": {
       "label": "目录内容"
     },
