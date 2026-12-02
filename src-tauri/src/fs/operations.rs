@@ -9,6 +9,7 @@
 //! 传入。这样 cargo 集成测试能用真实临时目录覆盖重试、锁、权限与部分失败。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -88,9 +89,11 @@ pub fn execute<F>(
     mut on_progress: F,
 ) -> ExecutionOutcome
 where
-    F: FnMut(&OperationProgress),
+    F: FnMut(Arc<OperationProgress>),
 {
     let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    // 执行器持有可变的 owned 快照；上报时才构造 Arc 交给命令层。命令层的
+    // registry 只存 Arc（引用计数），不再为每次回调深拷贝整份 failures（票 #39 第 12 项）。
     let mut progress = OperationProgress {
         operation_id: operation_id.to_owned(),
         kind,
@@ -103,13 +106,13 @@ where
         undo_degraded: false,
     };
     let mut completed_entries = Vec::new();
-    on_progress(&progress);
+    on_progress(Arc::new(progress.clone()));
 
     for (index, entry) in entries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             progress.state = TransactionState::Cancelled;
             progress.current_name.clear();
-            on_progress(&progress);
+            on_progress(Arc::new(progress.clone()));
             return ExecutionOutcome {
                 progress,
                 completed_entries,
@@ -117,7 +120,7 @@ where
         }
 
         progress.current_name = entry.name.clone();
-        on_progress(&progress);
+        on_progress(Arc::new(progress.clone()));
 
         let conflict = verbose_exists(&entry.destination);
         let resolution = if conflict {
@@ -148,7 +151,7 @@ where
                 Ok(backup) => Some(backup),
                 Err(failure) => {
                     record_failure(&mut progress, entry, failure);
-                    on_progress(&progress);
+                    on_progress(Arc::new(progress.clone()));
                     continue;
                 }
             }
@@ -167,7 +170,7 @@ where
                 OperationKind::Copy => {
                     copy_entry(&entry.source, &destination, cancel, &mut |child| {
                         progress.current_name = child.to_owned();
-                        on_progress(&progress);
+                        on_progress(Arc::new(progress.clone()));
                     })
                 }
                 OperationKind::Move => move_entry(&entry.source, &destination, cancel),
@@ -183,7 +186,7 @@ where
         if cancel.load(Ordering::Relaxed) {
             progress.state = TransactionState::Cancelled;
             progress.current_name.clear();
-            on_progress(&progress);
+            on_progress(Arc::new(progress.clone()));
             return ExecutionOutcome {
                 progress,
                 completed_entries,
@@ -211,7 +214,7 @@ where
             }
         }
         // 条目一结束就上报：取消信号必须在下一个条目边界前被看到。
-        on_progress(&progress);
+        on_progress(Arc::new(progress.clone()));
     }
 
     progress.current_name.clear();
@@ -224,7 +227,7 @@ where
     } else {
         TransactionState::Failed
     };
-    on_progress(&progress);
+    on_progress(Arc::new(progress.clone()));
     ExecutionOutcome {
         progress,
         completed_entries,
@@ -256,7 +259,7 @@ pub fn execute_delete<F>(
     mut on_progress: F,
 ) -> DeleteExecutionOutcome
 where
-    F: FnMut(&OperationProgress),
+    F: FnMut(Arc<OperationProgress>),
 {
     let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     let mut progress = OperationProgress {
@@ -272,7 +275,7 @@ where
     };
     let deleted_at = SystemTime::now();
     let mut deleted = Vec::new();
-    on_progress(&progress);
+    on_progress(Arc::new(progress.clone()));
 
     if permanent {
         execute_permanent_delete(
@@ -296,7 +299,7 @@ where
                 .first()
                 .map(|entry| entry.name.clone())
                 .unwrap_or_default();
-            on_progress(&progress);
+            on_progress(Arc::new(progress.clone()));
 
             let paths: Vec<PathBuf> = chunk.iter().map(|entry| entry.path.clone()).collect();
             let results = trash::delete_to_trash(&paths);
@@ -313,7 +316,7 @@ where
                     Err(failure) => record_mutation_failure(&mut progress, entry, failure),
                 }
             }
-            on_progress(&progress);
+            on_progress(Arc::new(progress.clone()));
         }
     }
 
@@ -327,7 +330,7 @@ where
     } else {
         TransactionState::Failed
     };
-    on_progress(&progress);
+    on_progress(Arc::new(progress.clone()));
     DeleteExecutionOutcome {
         progress,
         deleted_at,
@@ -343,7 +346,7 @@ fn execute_permanent_delete<F>(
     deleted: &mut Vec<mutations::DeletedEntry>,
     on_progress: &mut F,
 ) where
-    F: FnMut(&OperationProgress),
+    F: FnMut(Arc<OperationProgress>),
 {
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
@@ -351,7 +354,7 @@ fn execute_permanent_delete<F>(
             return;
         }
         progress.current_name = entry.name.clone();
-        on_progress(progress);
+        on_progress(Arc::new(progress.clone()));
 
         let result = if entry.path.is_dir() {
             std::fs::remove_dir_all(verbose_path(&entry.path))
@@ -373,17 +376,17 @@ fn execute_permanent_delete<F>(
                 record_mutation_failure(progress, entry, failure);
             }
         }
-        on_progress(progress);
+        on_progress(Arc::new(progress.clone()));
     }
 }
 
 fn finish_cancelled<F>(progress: &mut OperationProgress, on_progress: &mut F)
 where
-    F: FnMut(&OperationProgress),
+    F: FnMut(Arc<OperationProgress>),
 {
     progress.state = TransactionState::Cancelled;
     progress.current_name.clear();
-    on_progress(progress);
+    on_progress(Arc::new(progress.clone()));
 }
 
 fn record_mutation_failure(
@@ -504,6 +507,28 @@ fn copy_entry(
     }
 }
 
+/// 目录复制的半成品清理守卫（票 #39 P2-2）。
+///
+/// `copy_directory` 只在目标不存在时被调用，目标由本次调用新建。任何中途失败
+/// 或取消都会让外层把整条目录条目当作失败跳过；若不删掉已建目标，重试会永远
+/// 撞 NameConflict。仅当全部子项复制成功后才提交，撤销守卫的清理。
+struct DirectoryCopyCleanup<'a> {
+    destination: &'a Path,
+    committed: bool,
+}
+
+impl Drop for DirectoryCopyCleanup<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        // 清理失败无法向上冒泡（Drop 上下文）；写入诊断供本地排查（§3.3）。
+        if let Err(error) = std::fs::remove_dir_all(verbose_path(self.destination)) {
+            eprintln!("[buddyx][copy] cleanup partial directory failed: {error}");
+        }
+    }
+}
+
 fn copy_directory(
     source: &Path,
     destination: &Path,
@@ -511,6 +536,10 @@ fn copy_directory(
     on_child: &mut dyn FnMut(&str),
 ) -> Result<(), EntryFailure> {
     verbose_create_dir(destination).map_err(|error| classify(&error, destination))?;
+    let mut cleanup = DirectoryCopyCleanup {
+        destination,
+        committed: false,
+    };
 
     let reader =
         std::fs::read_dir(verbose_path(source)).map_err(|error| classify(&error, source))?;
@@ -536,8 +565,10 @@ fn copy_directory(
             copy_file(&child_source, &child_destination, cancel)
         };
         // 目录内部失败也按条目级跳过处理：汇总一条即可，不中断整批。
+        // 守卫会在本次调用返回时清理已建目标，不留重试必撞名的半成品。
         result?;
     }
+    cleanup.committed = true;
     Ok(())
 }
 
@@ -684,7 +715,7 @@ mod tests {
             &AtomicBool::new(false),
             &staging,
             &ConflictPolicy::default(),
-            |snapshot| snapshots.borrow_mut().push(snapshot.clone()),
+            |snapshot| snapshots.borrow_mut().push((*snapshot).clone()),
         )
         .progress;
 
@@ -830,6 +861,88 @@ mod tests {
     }
 
     #[test]
+    fn failed_directory_copy_removes_the_partial_destination() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        let bundle = source.join("bundle");
+        std::fs::create_dir_all(&bundle).expect("代理录");
+        std::fs::write(bundle.join("victim.txt"), b"data").expect("将被移除的子项");
+
+        let mut item = entry("bundle", &source, &destination);
+        item.kind = EntryKind::Directory;
+        let staging = staging_for(dir.path());
+        let progress = execute(
+            "op-partial-dir",
+            OperationKind::Copy,
+            &[item],
+            &AtomicBool::new(false),
+            &staging,
+            &ConflictPolicy::default(),
+            |snapshot| {
+                // on_child 在读取子项元数据后、实际复制前上报名字；此刻移走源文件，
+                // 制造真实的「目录复制到一半失败」，不靠 mock。
+                if snapshot.current_name == "victim.txt" {
+                    let _ = std::fs::remove_file(bundle.join("victim.txt"));
+                }
+            },
+        )
+        .progress;
+
+        assert_eq!(progress.state, TransactionState::Failed);
+        assert_eq!(progress.failed, 1);
+        assert!(
+            !destination.join("bundle").exists(),
+            "复制中途失败后不得留下半成品目标目录，否则重试永远撞 NameConflict"
+        );
+    }
+
+    #[test]
+    fn cancelled_directory_copy_removes_the_partial_destination() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        let bundle = source.join("bundle");
+        std::fs::create_dir_all(&bundle).expect("代理录");
+        std::fs::write(bundle.join("a.txt"), b"a").expect("文件 a");
+        std::fs::write(bundle.join("b.txt"), b"b").expect("文件 b");
+        std::fs::write(bundle.join("c.txt"), b"c").expect("文件 c");
+
+        let cancel = AtomicBool::new(false);
+        let child_seen = std::cell::Cell::new(0u32);
+        let mut item = entry("bundle", &source, &destination);
+        item.kind = EntryKind::Directory;
+        let staging = staging_for(dir.path());
+        let progress = execute(
+            "op-cancel-dir",
+            OperationKind::Copy,
+            &[item],
+            &cancel,
+            &staging,
+            &ConflictPolicy::default(),
+            |snapshot| {
+                if snapshot.current_name.ends_with(".txt") {
+                    child_seen.set(child_seen.get() + 1);
+                    if child_seen.get() == 2 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+        )
+        .progress;
+
+        assert_eq!(progress.state, TransactionState::Cancelled);
+        assert!(
+            !destination.join("bundle").exists(),
+            "取消后同样不得留下半成品目标目录"
+        );
+    }
+
+    #[test]
     fn overwrite_stages_the_old_file_before_writing_the_new_one() {
         let dir = tempfile::tempdir().expect("临时目录");
         let source = dir.path().join("from");
@@ -934,7 +1047,7 @@ mod tests {
             &entries,
             false,
             &AtomicBool::new(false),
-            |snapshot| snapshots.borrow_mut().push(snapshot.clone()),
+            |snapshot| snapshots.borrow_mut().push((*snapshot).clone()),
         );
 
         assert_eq!(outcome.progress.state, TransactionState::Completed);

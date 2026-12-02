@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, State, Window};
 
-use crate::commands::operations::OPERATION_PROGRESS_EVENT;
+use crate::commands::operations::{OPERATION_PROGRESS_EVENT, ProgressThrottle};
 use crate::contract::{
     CreateFolderRequest, DeleteProbe, DeleteRequest, DirTarget, IpcError, MutationOutcome,
     OperationAccepted, OperationKind, RenameRequest, UndoOutcome,
@@ -92,12 +92,15 @@ pub async fn delete_entries(
     let window_label = window.label().to_owned();
     let operation_id = request.operation_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let mut throttle = ProgressThrottle::default();
         let outcome =
             operations::execute_delete(&operation_id, &entries, permanent, &cancel, |snapshot| {
-                registry.update(&operation_id, snapshot);
-                // 终态由下方在登记撤销后统一 emit，避免前端收到两份快照。
+                registry.update(&operation_id, Arc::clone(&snapshot));
+                // 终态由下方在登记撤销后统一 emit，避免前端收到两份快照；
+                // 非终态走 50ms 节流，防止 10 万条目逐条跨 IPC（票 #39 第 12 项）。
                 if !snapshot.state.is_terminal()
-                    && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, snapshot)
+                    && throttle.allow(snapshot.state)
+                    && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
                 {
                     eprintln!("[buddyx][operation-progress] emit failed: {error}");
                 }
@@ -118,8 +121,9 @@ pub async fn delete_entries(
             }
         }
 
-        registry.update(&operation_id, &final_progress);
-        if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &final_progress) {
+        let final_snapshot = Arc::new(final_progress);
+        registry.update(&operation_id, Arc::clone(&final_snapshot));
+        if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
             eprintln!("[buddyx][operation-progress] emit failed: {error}");
         }
         registry.forget(&operation_id);

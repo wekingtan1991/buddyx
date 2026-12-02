@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, State, Window};
 
@@ -22,6 +23,38 @@ use super::run_blocking;
 /// 前端订阅进度的事件名；与 TS 镜像的 `OPERATION_PROGRESS_EVENT` 对应。
 pub const OPERATION_PROGRESS_EVENT: &str = "buddyx://operation-progress";
 
+/// 非终态快照的最小 emit 间隔（票 #39 第 12 项）。
+///
+/// 10 万文件的目录复制会在每个子文件上报一次，逐条跨 IPC 发事件既拖慢执行器
+/// 又让前端渲染疲于奔命。节流只影响展示频率：登记表仍逐条收到快照，UI 查询
+/// 看到的进度不会变粗；终态快照无条件发送，保证前端一定能收到结束信号。
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 发送侧节流器：非终态快照距上次 emit 不足 50ms 时丢弃，终态恒发。
+#[derive(Default)]
+pub(super) struct ProgressThrottle {
+    last_emit: Option<Instant>,
+}
+
+impl ProgressThrottle {
+    /// 该快照是否应当跨 IPC 下发。
+    pub(super) fn allow(&mut self, state: TransactionState) -> bool {
+        if state.is_terminal() {
+            self.last_emit = Some(Instant::now());
+            return true;
+        }
+        let now = Instant::now();
+        if self
+            .last_emit
+            .is_some_and(|last| now.duration_since(last) < PROGRESS_EMIT_INTERVAL)
+        {
+            return false;
+        }
+        self.last_emit = Some(now);
+        true
+    }
+}
+
 /// 会话内的操作登记表：operation_id -> 取消标志 + 最近一次进度快照。
 pub struct OperationRegistry {
     entries: Mutex<HashMap<String, OperationRecord>>,
@@ -29,7 +62,8 @@ pub struct OperationRegistry {
 
 struct OperationRecord {
     cancel: Arc<AtomicBool>,
-    latest: OperationProgress,
+    /// 共享快照：执行器每次上报一个 Arc，登记只做引用计数，不复刻 failures。
+    latest: Arc<OperationProgress>,
 }
 
 impl OperationRegistry {
@@ -54,7 +88,7 @@ impl OperationRegistry {
             ));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let latest = OperationProgress {
+        let latest = Arc::new(OperationProgress {
             operation_id: id.to_owned(),
             kind,
             state: TransactionState::Queued,
@@ -64,7 +98,7 @@ impl OperationRegistry {
             current_name: String::new(),
             failures: Vec::new(),
             undo_degraded: false,
-        };
+        });
         entries.insert(
             id.to_owned(),
             OperationRecord {
@@ -89,13 +123,15 @@ impl OperationRegistry {
     pub fn snapshot(&self, id: &str) -> Option<OperationProgress> {
         self.lock_entries()
             .get(id)
-            .map(|record| record.latest.clone())
+            .map(|record| (*record.latest).clone())
     }
 
     /// 更新进度快照；事务已终态时仍允许写入（前端可能刚查询）。
-    pub fn update(&self, id: &str, progress: &OperationProgress) {
+    ///
+    /// 接收 Arc 而非引用：登记只做引用计数赋值，不复制持续增长的 failures。
+    pub fn update(&self, id: &str, progress: Arc<OperationProgress>) {
         if let Some(record) = self.lock_entries().get_mut(id) {
-            record.latest = progress.clone();
+            record.latest = progress;
         }
     }
 
@@ -195,6 +231,7 @@ pub async fn start_file_operation(
     let kind = request.kind;
     let policy = request.conflict_policy.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let mut throttle = ProgressThrottle::default();
         let outcome = operations::execute(
             &operation_id,
             kind,
@@ -203,10 +240,15 @@ pub async fn start_file_operation(
             &staging,
             &policy,
             |snapshot| {
-                registry.update(&operation_id, snapshot);
+                registry.update(&operation_id, Arc::clone(&snapshot));
                 // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作；
                 // 但要留下诊断痕迹，不能静默吞错（§3.3）。
-                if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, snapshot) {
+                // 非终态走 50ms 节流；终态由下方收尾统一发一次（带 undo_degraded），
+                // 避免重复推送两份结束快照（票 #39 第 12 项）。
+                if !snapshot.state.is_terminal()
+                    && throttle.allow(snapshot.state)
+                    && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
+                {
                     eprintln!("[buddyx][operation-progress] emit failed: {error}");
                 }
             },
@@ -261,7 +303,13 @@ pub async fn start_file_operation(
             final_progress.undo_degraded = true;
         }
 
-        registry.update(&operation_id, &final_progress);
+        let final_snapshot = Arc::new(final_progress);
+        registry.update(&operation_id, Arc::clone(&final_snapshot));
+        // undo_degraded 在执行器终态之后才定下来，这条快照必须让前端看到；
+        // 终态无条件发送，不受节流影响（票 #39 第 12 项）。
+        if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
+            eprintln!("[buddyx][operation-progress] emit failed: {error}");
+        }
         registry.forget(&operation_id);
     });
 
@@ -322,5 +370,29 @@ mod tests {
     fn unknown_operation_cannot_be_cancelled() {
         let registry = OperationRegistry::new();
         assert!(registry.cancel("missing").is_err());
+    }
+
+    #[test]
+    fn throttle_drops_rapid_non_terminal_snapshots_but_keeps_first() {
+        let mut throttle = ProgressThrottle::default();
+        assert!(
+            throttle.allow(TransactionState::Running),
+            "首个非终态快照必须放行，前端才能立刻看到进度"
+        );
+        assert!(
+            !throttle.allow(TransactionState::Running),
+            "50ms 内的重复快照必须被节流"
+        );
+    }
+
+    #[test]
+    fn throttle_always_passes_terminal_snapshots() {
+        let mut throttle = ProgressThrottle::default();
+        for _ in 0..3 {
+            assert!(
+                throttle.allow(TransactionState::Completed),
+                "终态无条件放行，不受节流影响"
+            );
+        }
     }
 }
