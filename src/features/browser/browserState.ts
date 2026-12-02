@@ -74,6 +74,13 @@ export interface BrowserState {
   /** 每次导航/改排序自增，用来丢弃过期的在途分页结果。 */
   generation: number;
   total: number;
+  /**
+   * 本 generation 已采纳的排序快照指纹（票 #70）。
+   *
+   * 首个到达的页决定它；此后不同源的页一律丢弃，保证列表是「同一份快照的
+   * 若干页」而不是两份快照拼起来的。`selectionIntent` 用它组 `expectedRevision`。
+   */
+  revision: string | null;
   /** 页序号 → 该页条目（LRU 上限见 `MAX_CACHED_PAGES`）。 */
   pages: ReadonlyMap<number, EntrySummary[]>;
   phase: ListingPhase;
@@ -120,6 +127,7 @@ export const initialBrowserState: BrowserState = {
   sort: { key: "name", direction: "asc" },
   generation: 0,
   total: 0,
+  revision: null,
   pages: new Map(),
   phase: "loading",
   error: null,
@@ -200,6 +208,16 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       if (action.generation !== state.generation) {
         return state;
       }
+      // 页来自另一份快照：采纳它就会得到「两份快照拼起来的列表」，total 也会
+      // 跟着跳（#34 第 5 项）。丢弃并留诊断，由监听事件触发的刷新收口。
+      if (!pageBelongsToSnapshot(state, action.page)) {
+        console.warn("[buddyx] 丢弃不同源的页：目录在分页请求期间变过", {
+          offset: action.offset,
+          adopted: state.revision,
+          received: action.page.revision,
+        });
+        return state;
+      }
 
       // Map 的插入顺序就是 LRU 顺序：重设已存在的页会把它挪到队尾。
       const pages = new Map(state.pages);
@@ -217,6 +235,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       return {
         ...state,
         pages,
+        revision: state.revision ?? action.page.revision,
         total: action.page.total,
         phase: "ready",
         cursor: clampToTotal(state.cursor, action.page.total),
@@ -357,17 +376,37 @@ export function selectionIntent(state: BrowserState): SelectionIntent | null {
     }
   }
 
+  // 理论不可达：`total > 0` 的 state 一定采纳过某份快照的页。宁可不发意图，
+  // 也不拿空指纹去撞后端的过期判定。
+  if (state.revision === null) {
+    return null;
+  }
+
   return {
     entries: [],
     range: {
       start: range.start,
       end: range.end,
-      // 乐观并发守卫：后端解析出的视图总数与之不符就整单拒绝。
+      // 乐观并发守卫：指纹或视图总数与后端重扫结果不符就整单拒绝。
       expectedTotal: state.total,
+      expectedRevision: state.revision,
       sort: state.sort,
       filter: state.filter.applied === "" ? null : state.filter.applied,
     },
   };
+}
+
+/**
+ * 该页是否属于当前 generation 已采纳的那份快照（票 #70）。
+ *
+ * 首个到达的页决定本 generation 的 `revision`；此后不同源的页一律丢弃。
+ * 判断抽成函数是为了让 reducer 与「监听降级时补刷新」的副作用共用同一口径。
+ */
+export function pageBelongsToSnapshot(
+  state: Pick<BrowserState, "revision">,
+  page: DirListingPage,
+): boolean {
+  return state.revision === null || state.revision === page.revision;
 }
 
 /**
@@ -436,6 +475,7 @@ function resetListing(state: BrowserState): BrowserState {
     ...state,
     generation: state.generation + 1,
     total: 0,
+    revision: null,
     pages: new Map(),
     phase: "loading",
     error: null,

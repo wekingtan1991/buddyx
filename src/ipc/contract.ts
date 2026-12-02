@@ -127,6 +127,13 @@ export interface DirListingPage {
   total: number;
   /** null 表示已到末尾。 */
   nextOffset: number | null;
+  /**
+   * 本页所属排序快照的内容指纹（16 位十六进制，票 #70）。
+   *
+   * 同一份快照的每一页指纹相同；目录内容真的变了才会变。前端用它拒绝
+   * 「与已采纳快照不同源」的页，并在 `ViewRange` 中原样回传。
+   */
+  revision: string;
 }
 
 /**
@@ -201,6 +208,13 @@ export interface ViewRange {
    * 前端刷新后让用户重选，绝不按过期行号动手。
    */
   expectedTotal: number;
+  /**
+   * 选区所依据的排序快照指纹（`DirListingPage.revision`，票 #70）。
+   *
+   * 只比总数挡不住「删一个、建一个」：条目数不变时行号整体错位。后端提交时
+   * 强制重扫并比对指纹，不符同样整单拒绝。
+   */
+  expectedRevision: string;
   /** 选区所依据的排序；行号只在这个排序下有意义。 */
   sort: SortSpec;
   /** 选区所依据的过滤词；语义与 `DirListingRequest.filter` 完全相同。 */

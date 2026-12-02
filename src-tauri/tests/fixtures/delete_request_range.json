@@ -13,6 +13,7 @@
     "start": 40,
     "end": 40,
     "expectedTotal": 137,
+    "expectedRevision": "9f2c1a7b4e6d8035",
     "sort": {
       "key": "name",
       "direction": "asc"

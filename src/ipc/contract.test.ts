@@ -95,6 +95,7 @@ const samplePage: DirListingPage = {
   ],
   total: 137,
   nextOffset: 2,
+  revision: "9f2c1a7b4e6d8035",
 };
 
 const sampleHome: BrowserHome = {
@@ -228,6 +229,7 @@ const sampleOperationRequestRange: FileOperationRequest = {
     start: 0,
     end: 99999,
     expectedTotal: 100000,
+    expectedRevision: "9f2c1a7b4e6d8035",
     sort: { key: "name", direction: "asc" },
     filter: "报告 😀",
   },
@@ -245,6 +247,7 @@ const sampleDeleteRequestRange: DeleteRequest = {
     start: 40,
     end: 40,
     expectedTotal: 137,
+    expectedRevision: "9f2c1a7b4e6d8035",
     sort: { key: "name", direction: "asc" },
     filter: null,
   },

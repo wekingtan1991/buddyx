@@ -80,6 +80,8 @@ export class StubIpcClient implements IpcClient {
       entries,
       total: entries.length,
       nextOffset: null,
+      // 过滤不改快照本身：同一目录的任何一页共享同一个指纹（票 #70）。
+      revision: page.revision,
     });
   }
 
@@ -306,8 +308,12 @@ function syntheticPage(page: PageRequest, total: number): DirListingPage {
     entries,
     total,
     nextOffset: end < total ? end : null,
+    revision: SYNTHETIC_REVISION,
   };
 }
+
+/** 合成大目录的固定指纹：行号不随内容变，测试里可预期。 */
+const SYNTHETIC_REVISION = "a1a1a1a1a1a1a1a1";
 
 function addressError(messageKey: string): Error & IpcError {
   return Object.assign(new Error(messageKey), {
@@ -346,6 +352,7 @@ const USERS_PAGE: DirListingPage = {
   ],
   total: 3,
   nextOffset: null,
+  revision: "1111111111111111",
 };
 
 const DOCS_PAGE: DirListingPage = {
@@ -361,6 +368,7 @@ const DOCS_PAGE: DirListingPage = {
   ],
   total: 1,
   nextOffset: null,
+  revision: "2222222222222222",
 };
 
 /** 固定夹具：`C:\Users` 有 3 项，`C:\Users\docs` 有 1 项。 */

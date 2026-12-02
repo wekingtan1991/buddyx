@@ -54,6 +54,7 @@ describe("文件操作剪贴板", () => {
       start: 0,
       end: 99_999,
       expectedTotal: 100_000,
+      expectedRevision: "a1a1a1a1a1a1a1a1",
       sort: { key: "name" as const, direction: "asc" as const },
       filter: null,
     };

@@ -21,6 +21,7 @@
     "start": 0,
     "end": 99999,
     "expectedTotal": 100000,
+    "expectedRevision": "9f2c1a7b4e6d8035",
     "sort": {
       "key": "name",
       "direction": "asc"
