@@ -13,6 +13,7 @@ import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
 import { Toolbar } from "./components/Toolbar";
+import { deleteRequestCount } from "./features/browser/browserState";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { ipcClient, type IpcClient } from "./ipc/client";
@@ -123,7 +124,7 @@ function App({ client = ipcClient }: AppProps) {
 
       {browser.permanentDeletePrompt ? (
         <PermanentDeleteDialog
-          count={browser.permanentDeletePrompt.request.entries.length}
+          count={deleteRequestCount(browser.permanentDeletePrompt.request)}
           medium={browser.permanentDeletePrompt.medium}
           onConfirm={() => void browser.confirmPermanentDelete()}
           onCancel={browser.cancelPermanentDelete}

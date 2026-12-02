@@ -7,24 +7,33 @@ import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import { createBrowserStub } from "./test/browserStub";
 
 vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: count }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset: () => undefined,
-  }),
+  // 只渲染前 20 行：小目录等于全量，大目录则刻意留着未加载页——「跨页选区」
+  // 的用例必须让列表拿不到全部页，否则测的就不是 range 路径（票 #64）。
+  useVirtualizer: ({ count }: { count: number }) => {
+    const visible = Math.min(count, 20);
+    return {
+      getVirtualItems: () =>
+        Array.from({ length: visible }, (_, index) => ({
+          index,
+          key: index,
+          start: index * 30,
+          size: 30,
+        })),
+      getTotalSize: () => count * 30,
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    };
+  },
 }));
 
 afterEach(async () => {
   cleanup();
   await i18n.changeLanguage(DEFAULT_LANGUAGE);
 });
+
+const USERS = { rootId: "drive-c", segments: ["Users"] };
+/** 跨页目录规模：500 项 = 3 页（PAGE_SIZE 200），Ctrl+A 必有未加载页。 */
+const SPANNING_TOTAL = 500;
 
 describe("粘贴冲突与删除强确认", () => {
   it("粘贴遇同名弹冲突框，选择后提交带 conflictPolicy", async () => {
@@ -87,6 +96,8 @@ describe("粘贴冲突与删除强确认", () => {
 
     const alert = await screen.findByRole("alertdialog");
     expect(alert).toBeTruthy();
+    // 单行选区走 entries 路径，数字必须仍是 1（票 #64 回归面）。
+    expect(alert.textContent).toContain("1 个项目");
     expect(stub.deletions).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "仍要永久删除" }));
@@ -120,5 +131,34 @@ describe("粘贴冲突与删除强确认", () => {
     await waitFor(() => expect(stub.deletions).toHaveLength(1));
     expect(stub.deletions[0].allowPermanent).toBe(false);
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("跨页 Ctrl+A 后删除：强确认数字按区间计，不是 0（票 #64）", async () => {
+    const stub = createBrowserStub();
+    // 3 页的目录：列表只加载首页，Ctrl+A 的选区必然跨到未加载页 → 只发 range。
+    stub.setLargeDirectory(USERS, SPANNING_TOTAL);
+    stub.deleteProbe = { medium: "removable", permanent: true };
+    render(<App client={stub} />);
+    await screen.findByText(`共 ${SPANNING_TOTAL} 项`);
+
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "Delete" });
+
+    const alert = await screen.findByRole("alertdialog");
+    // 不可逆操作前的计数必须是真实区间长度，不能因为 entries 为空显示 0
+    // （注意别写成 not.toContain("0 个项目")：它是「500 个项目」的子串）。
+    expect(alert.textContent).toContain(`${SPANNING_TOTAL} 个项目`);
+    expect(alert.textContent).not.toContain("删除 0 个项目");
+    expect(stub.deletions).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "仍要永久删除" }));
+    await waitFor(() => expect(stub.deletions).toHaveLength(1));
+
+    const request = stub.deletions[0];
+    expect(request.entries).toEqual([]);
+    expect(request.range).toMatchObject({ start: 0, end: SPANNING_TOTAL - 1 });
+
+    // 弹窗数字与进度分母同源：确认后进度面板的分母必须等于刚才看到的数字。
+    expect(screen.getByText(`0/${SPANNING_TOTAL}`)).toBeTruthy();
   });
 });
