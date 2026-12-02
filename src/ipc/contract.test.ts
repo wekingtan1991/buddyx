@@ -1,4 +1,8 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
+
+import rustContractSource from "../../src-tauri/src/contract/mod.rs?raw";
+import tsContractSource from "./contract.ts?raw";
 
 import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
 import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
@@ -491,5 +495,32 @@ describe("IPC 传输表面（票 #71）", () => {
       expect(fixture, `fixture 缺少枚举 ${name} 的全变体清单`).toBeDefined();
       expectEnumTags(values, fixture as Record<string, unknown>);
     }
+  });
+});
+
+// ── 票 #38：TS 镜像不得夹带 Rust 端不存在的本地类型 ─────────────────
+// 形状/fixture 锁只管已镜像的类型；本地类型混进来时它们全都照样绿。
+// 这里直接比对两侧源码的顶层声明名，contract.ts 多出一个名字就红。
+
+/** 取源码顶层声明的名字；只认行首关键字，注释里的示例代码不算。 */
+function declaredNames(source: string, pattern: RegExp): string[] {
+  return source
+    .split(/\r?\n/)
+    .map((line) => pattern.exec(line)?.[1])
+    .filter((name): name is string => name !== undefined);
+}
+
+describe("IPC 契约镜像的边界（票 #38）", () => {
+  it("contract.ts 的每个导出声明都能在 Rust 权威定义里找到对应物", () => {
+    const tsNames = declaredNames(tsContractSource, /^export (?:const|interface|type) (\w+)/);
+    const rustNames = new Set(
+      declaredNames(rustContractSource, /^pub (?:const|struct|enum|type) (\w+)/),
+    );
+    const orphans = tsNames.filter((name) => !rustNames.has(name));
+
+    expect(
+      orphans,
+      "contract.ts 只镜像 Rust 契约；前端本地类型放 src/features/** 或 src/lib/**",
+    ).toEqual([]);
   });
 });

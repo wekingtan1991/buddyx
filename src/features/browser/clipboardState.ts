@@ -1,5 +1,25 @@
-import type { ClipboardPayload, DirTarget, EntrySummary, OperationEntry } from "../../ipc/contract";
+import type {
+  DirTarget,
+  EntrySummary,
+  OperationEntry,
+  OperationKind,
+  ViewRange,
+} from "../../ipc/contract";
 import type { SelectionIntent } from "./browserState";
+
+/**
+ * 文件的剪贴板载荷：记住的是逻辑目标 + 条目 id，不是路径。
+ *
+ * 前端本地类型，非 IPC 契约（不过 IPC）。条目表达与请求一致（票 #33）：跨
+ * 未加载页的选区只记 `range`，粘贴时才由后端解析成具体条目。
+ */
+export interface ClipboardPayload {
+  kind: OperationKind;
+  source: DirTarget;
+  entries: OperationEntry[];
+  /** 按 `source` 视图行号的选区；非空时 `entries` 为空。 */
+  range?: ViewRange | null;
+}
 
 /**
  * 文件操作剪贴板：记住的是「哪个目录 + 哪些条目 id + 复制还是移动」。

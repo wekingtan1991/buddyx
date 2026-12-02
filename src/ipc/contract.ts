@@ -4,6 +4,9 @@
  * 权威定义在 `src-tauri/src/contract/mod.rs`，本文件只做镜像，不引入独立语义。
  * 形状由 `contract.test.ts` 对照 `src-tauri/tests/fixtures/*.json` 校验：
  * 后端改了契约而这里没跟，测试就会红。
+ *
+ * 纯前端状态类型放 `src/features/**` 或 `src/lib/**`，不在这里定义——本文件
+ * 出现的每个类型/常量都必须能在 Rust 权威定义里找到对应物（有守门测试）。
  */
 
 /** 单页最多条目数，对应 Rust `contract::MAX_PAGE_SIZE`。 */
@@ -266,20 +269,6 @@ export interface OperationProgress {
   failures: OperationFailure[];
   /** 操作成功但撤销步因超限降级为不可撤销（票 #44）；前端终态据此提示。 */
   undoDegraded: boolean;
-}
-
-/**
- * 文件的剪贴板载荷：记住的是逻辑目标 + 条目 id，不是路径。
- *
- * 纯前端类型（不过 IPC）。条目表达与请求一致（票 #33）：跨未加载页的选区
- * 只记 `range`，粘贴时才由后端解析成具体条目。
- */
-export interface ClipboardPayload {
-  kind: OperationKind;
-  source: DirTarget;
-  entries: OperationEntry[];
-  /** 按 `source` 视图行号的选区；非空时 `entries` 为空。 */
-  range?: ViewRange | null;
 }
 
 /** 立即执行的变更类型（不经过后台队列）。 */
