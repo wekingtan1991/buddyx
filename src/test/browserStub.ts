@@ -23,6 +23,7 @@ import type {
   UndoState,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
+import { requestEntryCount } from "../features/browser/browserState";
 
 /** 测试用键：把「根 + 片段」拼成查表键，仅存在于测试替身里。 */
 export function targetKey(rootId: string, segments: string[]): string {
@@ -171,7 +172,7 @@ export class StubIpcClient implements IpcClient {
         }),
       );
     }
-    return Promise.resolve({ operationId: request.operationId, total: request.entries.length });
+    return Promise.resolve({ operationId: request.operationId, total: requestEntryCount(request) });
   }
 
   readonly cancelledOperations: string[] = [];
@@ -219,7 +220,7 @@ export class StubIpcClient implements IpcClient {
     }
     return Promise.resolve({
       operationId: request.operationId,
-      total: request.range ? request.range.end - request.range.start + 1 : request.entries.length,
+      total: requestEntryCount(request),
     });
   }
 

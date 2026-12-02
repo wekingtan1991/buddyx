@@ -1,6 +1,5 @@
 import type {
   BrowserHome,
-  DeleteRequest,
   DirListingPage,
   DirTarget,
   EntrySummary,
@@ -410,14 +409,22 @@ export function pageBelongsToSnapshot(
 }
 
 /**
- * 一个删除请求覆盖的条目数（票 #64）：强确认弹窗与进度分母的唯一口径。
+ * 一个操作请求覆盖的条目数（票 #64 / #83）：强确认弹窗、进度分母与测试替身
+ * 的唯一口径。
  *
  * `entries` 与 `range` 严格二选一（票 #33）：选区跨未加载页时前端只拿得到
  * 视图行号，数 `entries.length` 会得到 0。在不可逆操作前给出错误计数比不给
- * 还危险——用户会以为没选中而随手确认——所以弹窗与进度必须调用同一个函数，
- * 不许各自再写一遍三元表达式。
+ * 还危险——用户会以为没选中而随手确认——所以所有调用方共用一个函数，不许
+ * 各自再写一遍三元表达式。参数只取这两个字段的交集，`DeleteRequest` 与
+ * `FileOperationRequest` 都能直接传入。
+ *
+ * 不并入 `selectedCount`：那个从 `BrowserState` 算选区、没有 `entries` 分支，
+ * 硬合并只会造出永远走不到的分支。
  */
-export function deleteRequestCount(request: Pick<DeleteRequest, "entries" | "range">): number {
+export function requestEntryCount(request: {
+  entries: readonly OperationEntry[];
+  range?: ViewRange | null;
+}): number {
   const { range } = request;
   if (range) {
     return range.end - range.start + 1;
