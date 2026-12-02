@@ -17,7 +17,7 @@ use crate::contract::{
     DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError,
     OperationEntry, PageRequest, SortSpec, ViewRange,
 };
-use crate::fs::{order, roots};
+use crate::fs::{order, paths, roots};
 
 /// 缓存保留的目录数。单窗口导航下 4 个足够覆盖「上级/返回」的来回切换，
 /// 又不会让多个 10 万项目录的完整列表长期占住内存。
@@ -108,7 +108,9 @@ impl ListingService {
         sort: SortSpec,
     ) -> Result<Arc<Vec<EntrySummary>>, IpcError> {
         let path = roots::resolve_target(target)?;
-        let metadata = std::fs::metadata(&path).map_err(map_io_error)?;
+        // 浏览层也必须走 verbatim 前缀：>260 字符的目录用裸路径取元数据会
+        // 直接失败，长路径用户在第一屏就列不出条目（#39 P2-1）。
+        let metadata = std::fs::metadata(paths::verbose_path(&path)).map_err(map_io_error)?;
         if !metadata.is_dir() {
             return Err(IpcError::not_found("ipc.error.notDirectory"));
         }
@@ -197,7 +199,7 @@ impl CacheKey {
 }
 
 fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, IpcError> {
-    let reader = std::fs::read_dir(path).map_err(map_io_error)?;
+    let reader = std::fs::read_dir(paths::verbose_path(path)).map_err(map_io_error)?;
     let mut entries = Vec::new();
 
     for item in reader {
@@ -343,6 +345,7 @@ fn map_io_error(error: std::io::Error) -> IpcError {
 mod tests {
     use super::*;
     use crate::contract::{IpcErrorCode, SortDirection, SortKey};
+    use std::path::PathBuf;
 
     fn entry(name: &str) -> EntrySummary {
         EntrySummary {
@@ -353,6 +356,15 @@ mod tests {
             modified_at_ms: Some(0),
             is_placeholder: false,
         }
+    }
+
+    /// 造一条真实存在的 >260 字符目录（每段仍短于 Win32 组件上限）。
+    fn deep_directory(base: &Path) -> PathBuf {
+        let mut path = base.to_path_buf();
+        for index in 0..4 {
+            path.push(format!("seg{index}-{}", "x".repeat(72)));
+        }
+        path
     }
 
     fn view_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
@@ -482,6 +494,36 @@ mod tests {
         assert_eq!(page.total, 0);
         assert!(page.entries.is_empty());
         assert_eq!(page.next_offset, None);
+    }
+
+    #[test]
+    fn page_lists_a_directory_beyond_the_legacy_path_limit() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let deep = deep_directory(dir.path());
+        assert!(paths::path_units(&deep) > paths::LEGACY_MAX_PATH);
+        std::fs::create_dir_all(paths::verbose_path(&deep)).expect("创建长路径夹具");
+        std::fs::write(paths::verbose_path(&deep.join("深层.txt")), b"x").expect("写入夹具");
+        let target = roots::target_from_path(&deep).expect("长路径必须可解析为逻辑目标");
+        let service = ListingService::new();
+
+        let page = service
+            .page(&DirListingRequest {
+                target,
+                page: PageRequest {
+                    offset: 0,
+                    limit: 10,
+                },
+                sort: SortSpec {
+                    key: SortKey::Name,
+                    direction: SortDirection::Asc,
+                },
+                filter: None,
+            })
+            .expect("超过 MAX_PATH 的目录必须可浏览");
+
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].name, "深层.txt");
+        std::fs::remove_dir_all(paths::verbose_path(&deep)).expect("清理长路径夹具");
     }
 
     #[test]

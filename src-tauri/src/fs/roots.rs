@@ -9,6 +9,7 @@ use crate::contract::{
     BrowserHome, DirTarget, IpcError, NavigationTargetView, QuickAccessEntry, RootDescriptor,
     validate_target,
 };
+use crate::fs::paths;
 
 /// 盘符根标识前缀，例如 `drive-c` 表示 `C:\`。
 const DRIVE_ROOT_PREFIX: &str = "drive-";
@@ -56,7 +57,7 @@ pub fn resolve_input(input: &str) -> Result<NavigationTargetView, IpcError> {
     validate_target(&target)?;
 
     let path = resolve_target(&target)?;
-    if !path.is_dir() {
+    if !paths::verbose_is_dir(&path) {
         return Err(IpcError::not_found("ipc.error.addressNotDirectory"));
     }
 
@@ -163,7 +164,7 @@ fn quick_access_entries(roots: &[RootDescriptor]) -> Vec<QuickAccessEntry> {
             Some(name) => profile.join(name),
             None => profile.clone(),
         };
-        if !path.is_dir() {
+        if !paths::verbose_is_dir(&path) {
             continue;
         }
         let Some(target) = target_from_path(&path) else {
@@ -254,6 +255,15 @@ fn logical_drives_mask() -> u32 {
 mod tests {
     use super::*;
 
+    /// 造一条真实存在的 >260 字符目录（每段仍短于 Win32 组件上限）。
+    fn deep_directory(base: &Path) -> PathBuf {
+        let mut path = base.to_path_buf();
+        for index in 0..4 {
+            path.push(format!("seg{index}-{}", "x".repeat(72)));
+        }
+        path
+    }
+
     #[test]
     fn maps_absolute_path_to_root_and_segments() {
         let target = target_from_path(Path::new("C:\\Users\\示例 用户\\Documents"))
@@ -315,6 +325,21 @@ mod tests {
         assert_eq!(view.target, target_from_path(&dir).expect("路径可解析"));
         assert_eq!(view.display_path, input);
         std::fs::remove_dir(&dir).expect("清理临时目录");
+    }
+
+    #[test]
+    fn resolves_address_input_for_a_directory_beyond_the_legacy_path_limit() {
+        let base = std::env::temp_dir().join(format!("buddyx-long-path-{}", std::process::id()));
+        let deep = deep_directory(&base);
+        assert!(paths::path_units(&deep) > paths::LEGACY_MAX_PATH);
+        std::fs::create_dir_all(paths::verbose_path(&deep)).expect("创建长路径夹具");
+        let input = deep.to_string_lossy().into_owned();
+
+        let view = resolve_input(&input).expect("长路径目录必须可从地址栏进入");
+
+        assert_eq!(view.target, target_from_path(&deep).expect("路径可解析"));
+        assert_eq!(view.display_path, input);
+        std::fs::remove_dir_all(paths::verbose_path(&base)).expect("清理长路径夹具");
     }
 
     #[cfg(windows)]
@@ -380,7 +405,7 @@ mod tests {
         for entry in &home.quick_access {
             assert!(!entry.label_key.is_empty());
             assert!(
-                resolve_target(&entry.target).expect("根标识合法").is_dir(),
+                paths::verbose_is_dir(&resolve_target(&entry.target).expect("根标识合法")),
                 "快速访问项必须指向真实目录"
             );
         }
