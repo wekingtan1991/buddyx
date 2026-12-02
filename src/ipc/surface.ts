@@ -1,0 +1,45 @@
+/**
+ * IPC 传输表面：命令名、参数键与事件名（票 #71）。
+ *
+ * 权威定义在 Rust `src-tauri/src/lib.rs` 的 `define_ipc_surface!` 宏，
+ * 两侧共用 `src-tauri/tests/fixtures/ipc_commands.json` 作为对照物。
+ * `client.ts` 的 `invoke` / `listen` 只引用这里的常量，不再裸写传输层字面量。
+ */
+
+/** 前端传给 Tauri 的参数键；调用处用计算属性引用，不在 client.ts 裸写。 */
+export const IPC_ARGS = {
+  request: "request",
+  input: "input",
+  target: "target",
+  operationId: "operationId",
+  targets: "targets",
+} as const;
+
+/** 命令名 → 前端必须传的参数键（Tauri 注入的 State / Window / AppHandle 不计）。 */
+export const IPC_COMMANDS = {
+  getBrowserHome: { name: "get_browser_home", args: [] },
+  resolveNavigationTarget: { name: "resolve_navigation_target", args: [IPC_ARGS.input] },
+  describeNavigationTarget: { name: "describe_navigation_target", args: [IPC_ARGS.target] },
+  listDirectoryPage: { name: "list_directory_page", args: [IPC_ARGS.request] },
+  setWatchedDirectories: { name: "set_watched_directories", args: [IPC_ARGS.targets] },
+  probeConflicts: { name: "probe_conflicts", args: [IPC_ARGS.request] },
+  startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },
+  cancelOperation: { name: "cancel_file_operation", args: [IPC_ARGS.operationId] },
+  getOperationProgress: { name: "get_operation_progress", args: [IPC_ARGS.operationId] },
+  probeDeleteTarget: { name: "probe_delete_target", args: [IPC_ARGS.target] },
+  deleteEntries: { name: "delete_entries", args: [IPC_ARGS.request] },
+  renameEntry: { name: "rename_entry", args: [IPC_ARGS.request] },
+  createFolder: { name: "create_folder", args: [IPC_ARGS.request] },
+  undoLast: { name: "undo_last", args: [] },
+  getUndoState: { name: "get_undo_state", args: [] },
+} as const satisfies Record<string, { name: string; args: readonly string[] }>;
+
+export type IpcCommandKey = keyof typeof IPC_COMMANDS;
+export type IpcCommandName = (typeof IPC_COMMANDS)[IpcCommandKey]["name"];
+export type IpcArgs<K extends IpcCommandKey> = (typeof IPC_COMMANDS)[K]["args"][number];
+
+/** 推送事件名；与 Rust `OPERATION_PROGRESS_EVENT` / `DIRECTORY_CHANGED_EVENT` 对应。 */
+export const IPC_EVENTS = {
+  operationProgress: "buddyx://operation-progress",
+  directoryChanged: "buddyx://directory-changed",
+} as const;
