@@ -99,7 +99,7 @@
 2. 跑 `pnpm test:rust`——快照测试会红，把 fixture 按新形状对齐（这是**主动决策**，不是「让测试变绿」）。
 3. 同步 `src/ipc/contract.ts`。
 4. `pnpm test` 必须绿；漏改 TS 镜像时它会红，这是这道锁的意义。
-5. 顺手看一眼 i18n：`IpcError.messageKey` 用的 key 要在 `src/i18n/locales/*.json` 里有对应文案。
+5. 顺手看一眼 i18n：`IpcError.messageKey` 用的 key 要在 `src/i18n/locales/*.json` 里有对应文案。票 #37 起 `pnpm test` 机器守这条：Rust 源码与契约 fixture 里的 `ipc.error.*` 必须同时有 zh-CN / en-US 文案，漏一边就红。
 
 ## 红线
 
