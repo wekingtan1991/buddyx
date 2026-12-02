@@ -97,7 +97,7 @@
       "undone": "已撤销上一步操作",
       "undoRenamed": "原位置已被占用，以下项目已改名恢复：",
       "undoSkipped": "撤销时有项目被跳过：",
-      "undoDegraded": "本次删除的项目过多，已超出撤销步上限，无法撤销。",
+      "undoDegraded": "本次操作无法撤销：内容超出撤销上限，或暂存区不可用。",
       "skipped": "以下项目未完成：",
       "selectionExpired": "文件夹已变化，之前的选择已失效，请重新选择。",
       "renamedItem": "{{from}} → {{to}}",
@@ -195,6 +195,7 @@
       "entryMismatch": "条目不属于源目录，操作已取消。",
       "operationNotFound": "找不到该操作，可能已经结束。",
       "operationSameLocation": "源目录和目标目录相同，无需操作。",
+      "operationDestinationInsideSource": "不能把文件夹复制或移动到它自己的子目录里。",
       "undoEmpty": "没有可撤销的操作。",
       "operation.fileLocked": "文件被占用，跳过该项。",
       "operation.accessDenied": "没有权限，跳过该项。",
@@ -205,7 +206,8 @@
       "operation.notInStaging": "暂存区里已找不到被覆盖的旧文件，无法还原。",
       "operation.needsPermanentConfirmation": "该位置不支持回收站，删除前需要确认。",
       "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
-      "operation.ioError": "磁盘操作失败，跳过该项。"
+      "operation.ioError": "磁盘操作失败，跳过该项。",
+      "operation.stagingUnavailable": "暂存区不可用，本次覆盖无法撤销。"
     }
   }
 }

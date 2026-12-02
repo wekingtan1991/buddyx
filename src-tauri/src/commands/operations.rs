@@ -168,6 +168,19 @@ fn materialize_operation(
     Ok(request)
 }
 
+/// 子树复制/移动在 `begin` 之前整单拒绝（票 #69）。
+///
+/// 后端是唯一拼路径的一方，必须自守：把目录搬进自己的子目录会让递归复制
+/// 读到自己刚生成的副本，直到栈溢出（进程 abort，不可汇总）。
+fn reject_destination_inside_source(request: &FileOperationRequest) -> Result<(), IpcError> {
+    if operations::is_destination_inside_source(request) {
+        return Err(IpcError::contract_violation(
+            "ipc.error.operationDestinationInsideSource",
+        ));
+    }
+    Ok(())
+}
+
 /// 提交前探测同名冲突：只读检查，不修改文件系统（票 #12）。
 ///
 /// 区间物化可能要扫 10 万项目录，和枚举一样放到阻塞线程池，不占异步调度。
@@ -184,6 +197,7 @@ pub async fn probe_conflicts(
     let listings = Arc::clone(&state.listings);
     run_blocking(move || {
         let request = materialize_operation(&listings, request)?;
+        reject_destination_inside_source(&request)?;
         operations::probe_conflicts(&request)
     })
     .await
@@ -213,6 +227,7 @@ pub async fn start_file_operation(
     let listings = Arc::clone(&state.listings);
     let (request, entries) = run_blocking(move || {
         let request = materialize_operation(&listings, request)?;
+        reject_destination_inside_source(&request)?;
         let entries = operations::resolve_entries(&request)?;
         Ok((request, entries))
     })
@@ -254,6 +269,11 @@ pub async fn start_file_operation(
             },
         );
         let mut final_progress = outcome.progress;
+
+        // 票 #69：暂存预算不足或暂存区不可用时，执行器已标记覆盖无备份。
+        if outcome.undo_degraded {
+            final_progress.undo_degraded = true;
+        }
 
         // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
         let overwritten: Vec<OverwrittenItem> = outcome
