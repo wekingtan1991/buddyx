@@ -5,11 +5,11 @@ import {
   browserReducer,
   canGoForward,
   currentTarget,
-  deleteRequestCount,
   initialBrowserState,
   isIndexSelected,
   MAX_CACHED_PAGES,
   PAGE_SIZE,
+  requestEntryCount,
   selectedCount,
   selectionIntent,
   selectionRange,
@@ -284,7 +284,7 @@ describe("浏览状态机", () => {
   });
 });
 
-describe("deleteRequestCount（票 #64）", () => {
+describe("requestEntryCount（票 #64 / #83）", () => {
   const range = {
     start: 0,
     end: 499,
@@ -295,12 +295,12 @@ describe("deleteRequestCount（票 #64）", () => {
   } as const;
 
   it("只给区间时按行号计，不因 entries 为空返回 0", () => {
-    expect(deleteRequestCount({ entries: [], range })).toBe(500);
+    expect(requestEntryCount({ entries: [], range })).toBe(500);
   });
 
   it("显式条目清单按条目数计（单行/已缓存页选区）", () => {
     expect(
-      deleteRequestCount({
+      requestEntryCount({
         entries: [
           { id: "file-a", name: "a.txt" },
           { id: "file-b", name: "b.txt" },
@@ -311,10 +311,10 @@ describe("deleteRequestCount（票 #64）", () => {
   });
 
   it("两者同时存在时以区间为准（与后端解析优先级一致）", () => {
-    expect(deleteRequestCount({ entries: [{ id: "file-a", name: "a.txt" }], range })).toBe(500);
+    expect(requestEntryCount({ entries: [{ id: "file-a", name: "a.txt" }], range })).toBe(500);
   });
 
   it("单行区间计为 1", () => {
-    expect(deleteRequestCount({ entries: [], range: { ...range, start: 40, end: 40 } })).toBe(1);
+    expect(requestEntryCount({ entries: [], range: { ...range, start: 40, end: 40 } })).toBe(1);
   });
 });
