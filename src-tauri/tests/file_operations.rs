@@ -230,7 +230,7 @@ fn moving_a_directory_preserves_nested_files() {
 }
 
 #[test]
-fn cancelling_mid_directory_does_not_finish_the_batch() {
+fn cancelling_mid_directory_removes_the_partial_destination() {
     use std::sync::atomic::Ordering;
 
     let dir = temp_dir();
@@ -262,10 +262,11 @@ fn cancelling_mid_directory_does_not_finish_the_batch() {
     .progress;
 
     assert_eq!(progress.state, TransactionState::Cancelled);
-    let copied = std::fs::read_dir(destination.join("大目录"))
-        .expect("目标目录")
-        .count();
-    assert!(copied < 8, "取消后不该复制完整棵子树（实际 {copied}）");
+    // 票 #39 P2-2：取消中途的目录复制不留半成品，否则重试永远撞 NameConflict。
+    assert!(
+        !destination.join("大目录").exists(),
+        "取消后不得留下半成品目标目录"
+    );
 }
 
 #[test]
