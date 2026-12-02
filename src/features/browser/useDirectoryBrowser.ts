@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 
 import { ipcClient, type IpcClient } from "../../ipc/client";
 import type {
-  ClipboardPayload,
   ConflictEntry,
   ConflictPolicy,
   DeleteProbe,
@@ -26,7 +25,12 @@ import type {
   ViewRange,
 } from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
-import { clipboardMatchesTarget, clipboardReducer, initialClipboardState } from "./clipboardState";
+import {
+  type ClipboardPayload,
+  clipboardMatchesTarget,
+  clipboardReducer,
+  initialClipboardState,
+} from "./clipboardState";
 import {
   type AddressFocusRequest,
   type BrowserAction,
