@@ -97,7 +97,7 @@
       "undone": "Undid the last action",
       "undoRenamed": "The original location was taken, so these items were restored under new names:",
       "undoSkipped": "Some items were skipped while undoing:",
-      "undoDegraded": "Too many items were deleted to keep this step undoable; it cannot be undone.",
+      "undoDegraded": "This operation cannot be undone: it exceeded the undo limit or the staging area is unavailable.",
       "skipped": "Some items were not completed:",
       "selectionExpired": "The folder changed, so the selection expired. Select again.",
       "renamedItem": "{{from}} → {{to}}",
@@ -195,6 +195,7 @@
       "entryMismatch": "An item does not belong to the source folder.",
       "operationNotFound": "Operation not found. It may have already finished.",
       "operationSameLocation": "Source and destination are the same folder.",
+      "operationDestinationInsideSource": "A folder cannot be copied or moved into its own subfolder.",
       "undoEmpty": "There is nothing to undo.",
       "operation.fileLocked": "File is in use. Skipped.",
       "operation.accessDenied": "Access denied. Skipped.",
@@ -205,7 +206,8 @@
       "operation.notInStaging": "The overwritten file is no longer in the staging area and cannot be restored.",
       "operation.needsPermanentConfirmation": "This location has no Recycle Bin. Deletion requires confirmation.",
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
-      "operation.ioError": "Disk operation failed. Skipped."
+      "operation.ioError": "Disk operation failed. Skipped.",
+      "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone."
     }
   }
 }

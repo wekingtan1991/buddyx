@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use crate::contract::{
     ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, EntryKind, FailureKind,
     FileOperationRequest, IpcError, OperationFailure, OperationKind, OperationProgress,
-    TransactionState,
+    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
@@ -67,6 +67,11 @@ pub struct ExecutionOutcome {
     pub progress: OperationProgress,
     /// 与 progress.completed 对应的成功条目；取消/失败的不在内。
     pub completed_entries: Vec<CompletedEntry>,
+    /// 本次有覆盖成功、但没有备份可撤销（票 #69）。
+    ///
+    /// 与「撤销步被拒入栈」不同：这里是暂存预算不足或暂存区不可用，
+    /// 命令层必须把它合并进终态快照的 `undoDegraded`。
+    pub undo_degraded: bool,
 }
 
 /// 对一组已解析条目执行复制或移动（票 #12：带同名冲突策略）。
@@ -106,6 +111,11 @@ where
         undo_degraded: false,
     };
     let mut completed_entries = Vec::new();
+    // 票 #69：本次 Operation 的暂存预算。一旦判定将超上限就整步降级——
+    // 后续条目不再暂存，已暂存的备份丢弃，终态标 undo_degraded。
+    let mut staging_degraded = false;
+    // 只有「覆盖成功但没备份」才算撤销降级；纯移动仍可撤销。
+    let mut overwrite_undo_degraded = false;
     on_progress(Arc::new(progress.clone()));
 
     for (index, entry) in entries.iter().enumerate() {
@@ -116,6 +126,7 @@ where
             return ExecutionOutcome {
                 progress,
                 completed_entries,
+                undo_degraded: overwrite_undo_degraded,
             };
         }
 
@@ -141,24 +152,60 @@ where
         };
 
         // 先备好暂存：overwrite 时必须在写入新文件之前把旧文件移走。
+        //
+        // 票 #69：先按大小做预算，超出双上限就整步降级。不能等 stage 登记
+        // 后再被 enforce_limits 淘汰——那会在新文件写入前删掉旧文件。
         let staged = if conflict && resolution == ConflictResolution::Overwrite {
-            match staging.stage(
-                &format!("{operation_id}#{index}"),
-                &entry.destination,
-                &entry.name,
-                entry.kind,
-            ) {
-                Ok(backup) => Some(backup),
-                Err(failure) => {
-                    record_failure(&mut progress, entry, failure);
-                    on_progress(Arc::new(progress.clone()));
-                    continue;
+            if staging_degraded || !staging.is_available() {
+                staging_degraded = true;
+                if drop_all_staged(staging, &mut completed_entries) {
+                    overwrite_undo_degraded = true;
+                }
+                None
+            } else {
+                match StagingArea::measure(&entry.destination) {
+                    Ok(bytes) => {
+                        let usage = staging.usage();
+                        let exceeds = bytes > STAGING_MAX_BYTES
+                            || u64::from(usage.items) + 1 > u64::from(STAGING_MAX_ITEMS)
+                            || usage.bytes.saturating_add(bytes) > STAGING_MAX_BYTES;
+                        if exceeds {
+                            staging_degraded = true;
+                            if drop_all_staged(staging, &mut completed_entries) {
+                                overwrite_undo_degraded = true;
+                            }
+                            None
+                        } else {
+                            match staging.stage(
+                                &format!("{operation_id}#{index}"),
+                                &entry.destination,
+                                &entry.name,
+                                entry.kind,
+                            ) {
+                                Ok(backup) => Some(backup),
+                                Err(failure) => {
+                                    record_failure(&mut progress, entry, failure);
+                                    on_progress(Arc::new(progress.clone()));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    Err(failure) => {
+                        // 量不出大小就不冒险：无备份的覆盖等于赌数据。
+                        record_failure(&mut progress, entry, failure);
+                        on_progress(Arc::new(progress.clone()));
+                        continue;
+                    }
                 }
             }
         } else {
             None
         };
 
+        // 暂存降级时目标仍在原位：覆盖必须走「直接接管」路径，
+        // 否则 copy_entry 的同名检查会把整批覆盖全挡成失败。
+        let overwriting = staged.is_none() && resolution == ConflictResolution::Overwrite;
         let attempted = if conflict && resolution == ConflictResolution::Skip {
             // 既有语义：同名视为跳过，不改写目标。
             Err(EntryFailure::new(
@@ -168,12 +215,25 @@ where
         } else {
             match kind {
                 OperationKind::Copy => {
-                    copy_entry(&entry.source, &destination, cancel, &mut |child| {
-                        progress.current_name = child.to_owned();
-                        on_progress(Arc::new(progress.clone()));
-                    })
+                    if overwriting {
+                        copy_entry_overwriting(&entry.source, &destination, cancel, &mut |child| {
+                            progress.current_name = child.to_owned();
+                            on_progress(Arc::new(progress.clone()));
+                        })
+                    } else {
+                        copy_entry(&entry.source, &destination, cancel, &mut |child| {
+                            progress.current_name = child.to_owned();
+                            on_progress(Arc::new(progress.clone()));
+                        })
+                    }
                 }
-                OperationKind::Move => move_entry(&entry.source, &destination, cancel),
+                OperationKind::Move => {
+                    if overwriting {
+                        move_entry_overwriting(&entry.source, &destination, cancel)
+                    } else {
+                        move_entry(&entry.source, &destination, cancel)
+                    }
+                }
                 // 删除走 execute_delete，不进复制/移动执行器；到这里是调用方错误。
                 OperationKind::Delete => Err(EntryFailure::new(
                     FailureKind::IoError,
@@ -182,20 +242,12 @@ where
             }
         };
 
-        // 取消导致的中断不计为失败：Transaction 状态已是 Cancelled。
-        if cancel.load(Ordering::Relaxed) {
-            progress.state = TransactionState::Cancelled;
-            progress.current_name.clear();
-            on_progress(Arc::new(progress.clone()));
-            return ExecutionOutcome {
-                progress,
-                completed_entries,
-            };
-        }
-
         match attempted {
             Ok(()) => {
                 progress.completed += 1;
+                if resolution == ConflictResolution::Overwrite && staged.is_none() {
+                    overwrite_undo_degraded = true;
+                }
                 completed_entries.push(CompletedEntry {
                     entry_id: entry.id.clone(),
                     name: entry.name.clone(),
@@ -203,14 +255,51 @@ where
                     destination: destination.clone(),
                     staged,
                 });
+                // 票 #69：已落地的条目必须先计数并登记，再响应取消——
+                // 否则移动场景文件已经移走、撤销栈却没有记录。
+                if cancel.load(Ordering::Relaxed) {
+                    progress.state = TransactionState::Cancelled;
+                    progress.current_name.clear();
+                    on_progress(Arc::new(progress.clone()));
+                    return ExecutionOutcome {
+                        progress,
+                        completed_entries,
+                        undo_degraded: overwrite_undo_degraded,
+                    };
+                }
             }
             Err(failure) => {
-                // 暂存了但写入失败：旧文件还在暂存区，撤销栈没登记这一步，
-                // 必须主动把旧文件移回原位，绝不能让数据悬空。
+                // 只有旧文件确实已进暂存区时，目标位置才一定是本次写入的
+                // 产物（半截文件/目录）。先清掉才能把旧文件 rename 回去；
+                // 降级路径没有备份，目标可能还是未被碰过的旧文件，不能碰。
                 if let Some(backup) = staged {
-                    let _ = staging.restore(&backup.key, &entry.destination);
+                    if resolution == ConflictResolution::Overwrite {
+                        remove_partial_destination(&destination);
+                    }
+                    if let Err(error) = staging.restore(&backup.key, &entry.destination) {
+                        // 还原失败不能静默：旧文件仍在暂存区，账本有记录。
+                        eprintln!(
+                            "[buddyx][operation] restore overwritten failed: \
+                             key={} error={error:?} original={}",
+                            backup.key,
+                            entry.destination.display()
+                        );
+                    }
                 }
-                record_failure(&mut progress, entry, failure);
+                // 用户主动取消导致的中断不算失败。
+                if !cancel.load(Ordering::Relaxed) {
+                    record_failure(&mut progress, entry, failure);
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    progress.state = TransactionState::Cancelled;
+                    progress.current_name.clear();
+                    on_progress(Arc::new(progress.clone()));
+                    return ExecutionOutcome {
+                        progress,
+                        completed_entries,
+                        undo_degraded: overwrite_undo_degraded,
+                    };
+                }
             }
         }
         // 条目一结束就上报：取消信号必须在下一个条目边界前被看到。
@@ -227,10 +316,12 @@ where
     } else {
         TransactionState::Failed
     };
+    progress.undo_degraded = overwrite_undo_degraded;
     on_progress(Arc::new(progress.clone()));
     ExecutionOutcome {
         progress,
         completed_entries,
+        undo_degraded: overwrite_undo_degraded,
     }
 }
 
@@ -415,6 +506,42 @@ fn record_failure(progress: &mut OperationProgress, entry: &ResolvedEntry, failu
     progress.failed += 1;
 }
 
+/// 整步降级时丢弃本步已暂存的备份（票 #69）。
+///
+/// 一个 Operation 一步撤销，必须完整；既然后续不再暂存，前面这些备份也
+/// 不能留给撤销栈。旧文件会被新文件替换，终态 `undoDegraded` 明示。
+///
+/// 返回是否真的丢掉了备份——用于在「当前条目随后失败」时仍能标记降级。
+fn drop_all_staged(staging: &StagingArea, completed: &mut [CompletedEntry]) -> bool {
+    let mut dropped = false;
+    for entry in completed.iter_mut() {
+        if let Some(backup) = entry.staged.take() {
+            staging.discard(&backup.key);
+            dropped = true;
+        }
+    }
+    dropped
+}
+
+/// 清掉本次失败写入留在目标位置上的半截产物（票 #69）。
+///
+/// 只在 overwrite 流程调用：此时目标位置归本次操作支配，旧文件已暂存。
+/// 目录复制的中途失败由 `DirectoryCopyCleanup` 负责，这里兜底文件与
+/// 竞态残留；删除失败只留诊断，不阻断旧文件还原。
+fn remove_partial_destination(destination: &Path) {
+    let Ok(meta) = verbose_metadata(destination) else {
+        return;
+    };
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(verbose_path(destination))
+    } else {
+        std::fs::remove_file(verbose_path(destination))
+    };
+    if let Err(error) = result {
+        eprintln!("[buddyx][operation] cleanup partial destination failed: {error}");
+    }
+}
+
 /// 校验请求并把 id 解析成真实路径对。
 ///
 /// 关键点：id 必须与「请求 source + 名称片段 + 磁盘真实种类」的重算值一致，
@@ -476,6 +603,37 @@ pub fn is_same_location(request: &FileOperationRequest) -> bool {
     request.source == request.destination
 }
 
+/// 目标是否落在「源目录 + 任一条目名」之内（票 #69）。
+///
+/// 把目录复制/移动进自己的子树，会让递归复制读到自己刚生成的副本，
+/// 直到栈溢出——`spawn_blocking` 线程栈溢出是进程 abort，不是可汇总的失败。
+/// 这里用逻辑目标逐段比较（大小写不敏感、不拼路径），命令层在 `begin`
+/// 之前整单拒绝。`destination` 等于 `source + 条目名` 也算命中。
+pub fn is_destination_inside_source(request: &FileOperationRequest) -> bool {
+    if request.source.root_id != request.destination.root_id {
+        return false;
+    }
+    let destination: Vec<String> = request
+        .destination
+        .segments
+        .iter()
+        .map(|segment| segment.to_lowercase())
+        .collect();
+    request.entries.iter().any(|entry| {
+        if entry.name.is_empty() || request.source.segments.len() >= destination.len() {
+            return false;
+        }
+        let mut prefix: Vec<String> = request
+            .source
+            .segments
+            .iter()
+            .map(|segment| segment.to_lowercase())
+            .collect();
+        prefix.push(entry.name.to_lowercase());
+        destination.len() >= prefix.len() && destination[..prefix.len()] == prefix[..]
+    })
+}
+
 /// 返回本次 Transaction 的条目总数，用于提交回执与进度分母。
 pub fn total_of(request: &FileOperationRequest) -> u32 {
     u32::try_from(request.entries.len()).unwrap_or(u32::MAX)
@@ -505,6 +663,55 @@ fn copy_entry(
     } else {
         copy_file(source, destination, cancel)
     }
+}
+
+/// 无备份覆盖（暂存降级专用）：目标旧文件可能仍在原位，直接接管。
+///
+/// 用户已在冲突对话框确认覆盖，终态会明示不可撤销。文件交给
+/// `std::fs::copy` 原地截断重写；目录无法原地合并，先整体删除再复制
+/// （删除失败则条目失败，旧目录保持不动）。
+fn copy_entry_overwriting(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    on_child: &mut dyn FnMut(&str),
+) -> Result<(), EntryFailure> {
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled();
+    }
+    let meta = verbose_metadata(source).map_err(|error| classify(&error, source))?;
+    if meta.is_dir() {
+        remove_existing_destination(destination)?;
+        copy_directory(source, destination, cancel, on_child)
+    } else {
+        copy_file(source, destination, cancel)
+    }
+}
+
+/// 无备份覆盖的移动变体：rename 要求目标不存在，先删掉旧条目。
+fn move_entry_overwriting(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), EntryFailure> {
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled();
+    }
+    remove_existing_destination(destination)?;
+    move_entry(source, destination, cancel)
+}
+
+/// 删除目标位置上的旧条目；目标不存在视为成功。
+fn remove_existing_destination(destination: &Path) -> Result<(), EntryFailure> {
+    let Ok(meta) = verbose_metadata(destination) else {
+        return Ok(());
+    };
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(verbose_path(destination))
+    } else {
+        std::fs::remove_file(verbose_path(destination))
+    };
+    result.map_err(|error| classify(&error, destination))
 }
 
 /// 目录复制的半成品清理守卫（票 #39 P2-2）。
@@ -1158,5 +1365,79 @@ mod tests {
         assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"new");
         assert_eq!(std::fs::read(destination.join("b.txt")).unwrap(), b"old-b");
         assert_eq!(staging.usage().items, 1);
+    }
+
+    fn operation_request(
+        source: (&str, &[&str]),
+        destination: (&str, &[&str]),
+        names: &[&str],
+    ) -> FileOperationRequest {
+        FileOperationRequest {
+            operation_id: "op-guard".to_owned(),
+            kind: OperationKind::Copy,
+            source: crate::contract::DirTarget {
+                root_id: source.0.to_owned(),
+                segments: source
+                    .1
+                    .iter()
+                    .map(|segment| (*segment).to_owned())
+                    .collect(),
+            },
+            destination: crate::contract::DirTarget {
+                root_id: destination.0.to_owned(),
+                segments: destination
+                    .1
+                    .iter()
+                    .map(|segment| (*segment).to_owned())
+                    .collect(),
+            },
+            entries: names
+                .iter()
+                .map(|name| crate::contract::OperationEntry {
+                    id: format!("id-{name}"),
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+            range: None,
+            conflict_policy: ConflictPolicy::default(),
+        }
+    }
+
+    #[test]
+    fn destination_inside_a_copied_directory_is_rejected() {
+        // C:\a 里的 b 复制到 C:\a\b\sub：destination 位于 source + b 之内。
+        let nested =
+            operation_request(("drive-c", &["a"]), ("drive-c", &["a", "b", "sub"]), &["b"]);
+        assert!(is_destination_inside_source(&nested));
+
+        // 相等也算：把 b 覆盖到自己的子树根上同样会递归。
+        let equal = operation_request(("drive-c", &["a"]), ("drive-c", &["a", "b"]), &["b"]);
+        assert!(is_destination_inside_source(&equal));
+
+        // Windows 语义：大小写不敏感。
+        let mixed = operation_request(
+            ("drive-c", &["Users"]),
+            ("drive-c", &["users", "Bob"]),
+            &["Bob"],
+        );
+        assert!(is_destination_inside_source(&mixed));
+    }
+
+    #[test]
+    fn destination_outside_the_copied_directory_is_allowed() {
+        // 同名前缀但不是同一段：C:\a\bb 不在 C:\a\b 之内。
+        let sibling = operation_request(
+            ("drive-c", &["a"]),
+            ("drive-c", &["a", "bb", "sub"]),
+            &["b"],
+        );
+        assert!(!is_destination_inside_source(&sibling));
+
+        let other_drive = operation_request(("drive-c", &["a"]), ("drive-d", &["a", "b"]), &["b"]);
+        assert!(!is_destination_inside_source(&other_drive));
+
+        // 目标就是源目录本身（is_same_location 负责）不算子树。
+        let same = operation_request(("drive-c", &["a"]), ("drive-c", &["a"]), &["b"]);
+        assert!(!is_destination_inside_source(&same));
     }
 }

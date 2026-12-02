@@ -4,7 +4,7 @@
 //! 去回收站按原路径找回），移动记下源/目标，重命名记下前后名称，新建记下
 //! 目录路径。这样一次撤销 = 一次反向 Transaction，回滚粒度与 GLOSSARY 一致。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -231,6 +231,55 @@ impl UndoStep {
     pub fn exceeds_limit(&self) -> bool {
         self.item_count() > UNDO_STEP_MAX_ITEMS || self.estimated_bytes() > UNDO_STEP_MAX_BYTES
     }
+
+    /// 摘除引用已淘汰暂存备份的条目（票 #69）。
+    ///
+    /// 返回 `None` 表示这一步已没有任何可执行内容，应从栈里移除。部分条目
+    /// 被摘除时保留步骤——撤销本就按条目跳过并汇总失败，保留仍可还原的
+    /// 部分比整步丢弃对用户更有利。
+    fn without_staging_keys(&self, keys: &HashSet<&str>) -> Option<Self> {
+        match &self.action {
+            UndoAction::RestoreOverwritten(items) => {
+                let kept: Vec<OverwrittenItem> = items
+                    .iter()
+                    .filter(|item| !keys.contains(item.staging_key.as_str()))
+                    .cloned()
+                    .collect();
+                if kept.is_empty() {
+                    None
+                } else {
+                    Some(Self {
+                        kind: self.kind,
+                        action: UndoAction::RestoreOverwritten(kept),
+                    })
+                }
+            }
+            UndoAction::OverwriteAndMoveBack { overwritten, moved } => {
+                let kept: Vec<OverwrittenItem> = overwritten
+                    .iter()
+                    .filter(|item| !keys.contains(item.staging_key.as_str()))
+                    .cloned()
+                    .collect();
+                match (kept.is_empty(), moved.is_empty()) {
+                    (true, true) => None,
+                    // 覆盖还原已无内容可做，只剩移动回退：改用移动步描述，
+                    // 撤销结果里的 kind 才不会谎报成 overwrite。
+                    (true, false) => Some(Self {
+                        kind: UndoKind::Move,
+                        action: UndoAction::MoveBack(moved.clone()),
+                    }),
+                    (false, _) => Some(Self {
+                        kind: self.kind,
+                        action: UndoAction::OverwriteAndMoveBack {
+                            overwritten: kept,
+                            moved: moved.clone(),
+                        },
+                    }),
+                }
+            }
+            _ => Some(self.clone()),
+        }
+    }
 }
 
 /// 一组字符串持有成本：字节点数 + 每项固定结构开销（票 #44）。
@@ -364,6 +413,34 @@ impl UndoService {
     /// 丢弃某窗口的整个栈（窗口关闭时用）。
     pub fn clear(&self, window: &str) {
         self.lock_stacks().remove(window);
+    }
+
+    /// 暂存备份被淘汰后，摘除/降级所有窗口里引用这些 key 的撤销步（票 #69）。
+    ///
+    /// 与 [`with_evict_hook`](Self::with_evict_hook) 的方向相反：那条是
+    /// 「撤销步被挤出 → 丢弃备份」，这条是「备份被挤出 → 摘除撤销步引用」。
+    /// 两条合起来保证 `can_undo` 不虚报，撤销不会报 `NOT_IN_STAGING`。
+    ///
+    /// 返回被整步移除的步数（诊断用）。
+    pub fn evict_staging_keys(&self, keys: &[String]) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let removed: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let mut stacks = self.lock_stacks();
+        let mut dropped = 0;
+        for stack in stacks.values_mut() {
+            let mut retained = VecDeque::with_capacity(stack.steps.len());
+            while let Some(step) = stack.steps.pop_front() {
+                match step.without_staging_keys(&removed) {
+                    Some(step) => retained.push_back(step),
+                    None => dropped += 1,
+                }
+            }
+            stack.steps = retained;
+        }
+        stacks.retain(|_, stack| !stack.steps.is_empty());
+        dropped
     }
 
     fn lock_stacks(&self) -> MutexGuard<'_, HashMap<String, UndoStack>> {
@@ -506,5 +583,78 @@ mod tests {
 
         assert!(!service.state("main").can_undo);
         assert!(service.state("second").can_undo);
+    }
+
+    fn overwritten(key: &str, path: &str) -> OverwrittenItem {
+        OverwrittenItem {
+            staging_key: key.to_owned(),
+            path: PathBuf::from(path),
+            name: key.to_owned(),
+            kind: EntryKind::File,
+        }
+    }
+
+    #[test]
+    fn evicting_a_staging_key_drops_the_step_that_referenced_it() {
+        let service = UndoService::new();
+        service.push(
+            "main",
+            UndoStep::restore_overwritten(vec![overwritten("op#0", "C:\\temp\\a.txt")]),
+        );
+        assert!(service.state("main").can_undo);
+
+        let dropped = service.evict_staging_keys(&["op#0".to_owned()]);
+
+        assert_eq!(dropped, 1);
+        assert!(
+            !service.state("main").can_undo,
+            "备份没了就不能再显示可撤销"
+        );
+    }
+
+    #[test]
+    fn evicting_one_of_several_keys_keeps_the_restorable_items() {
+        let service = UndoService::new();
+        service.push(
+            "main",
+            UndoStep::restore_overwritten(vec![
+                overwritten("op#0", "C:\\temp\\a.txt"),
+                overwritten("op#1", "C:\\temp\\b.txt"),
+            ]),
+        );
+
+        service.evict_staging_keys(&["op#0".to_owned()]);
+
+        let step = service.pop("main").expect("步骤仍在");
+        match step.action {
+            UndoAction::RestoreOverwritten(items) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].staging_key, "op#1");
+            }
+            other => panic!("动作类型变了: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn overwrite_and_move_back_falls_back_to_a_move_step() {
+        let service = UndoService::new();
+        service.push(
+            "main",
+            UndoStep::overwrite_and_move_back(
+                vec![overwritten("op#0", "C:\\temp\\a.txt")],
+                vec![MoveBackItem {
+                    from: PathBuf::from("C:\\to\\a.txt"),
+                    to: PathBuf::from("C:\\from\\a.txt"),
+                    name: "a.txt".to_owned(),
+                    kind: EntryKind::File,
+                }],
+            ),
+        );
+
+        service.evict_staging_keys(&["op#0".to_owned()]);
+
+        let step = service.pop("main").expect("移动回退仍可撤销");
+        assert_eq!(step.kind, UndoKind::Move);
+        assert!(matches!(step.action, UndoAction::MoveBack(_)));
     }
 }
