@@ -1,5 +1,6 @@
 import type {
   BrowserHome,
+  DeleteRequest,
   DirListingPage,
   DirTarget,
   EntrySummary,
@@ -367,6 +368,22 @@ export function selectionIntent(state: BrowserState): SelectionIntent | null {
       filter: state.filter.applied === "" ? null : state.filter.applied,
     },
   };
+}
+
+/**
+ * 一个删除请求覆盖的条目数（票 #64）：强确认弹窗与进度分母的唯一口径。
+ *
+ * `entries` 与 `range` 严格二选一（票 #33）：选区跨未加载页时前端只拿得到
+ * 视图行号，数 `entries.length` 会得到 0。在不可逆操作前给出错误计数比不给
+ * 还危险——用户会以为没选中而随手确认——所以弹窗与进度必须调用同一个函数，
+ * 不许各自再写一遍三元表达式。
+ */
+export function deleteRequestCount(request: Pick<DeleteRequest, "entries" | "range">): number {
+  const { range } = request;
+  if (range) {
+    return range.end - range.start + 1;
+  }
+  return request.entries.length;
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   browserReducer,
   canGoForward,
   currentTarget,
+  deleteRequestCount,
   initialBrowserState,
   isIndexSelected,
   MAX_CACHED_PAGES,
@@ -223,5 +224,39 @@ describe("浏览状态机", () => {
 
     // 没有选区时不产生意图：调用方据此直接返回，不发空请求。
     expect(selectionIntent(browserReducer(cached, { type: "clearSelection" }))).toBeNull();
+  });
+});
+
+describe("deleteRequestCount（票 #64）", () => {
+  const range = {
+    start: 0,
+    end: 499,
+    expectedTotal: 500,
+    sort: { key: "name", direction: "asc" },
+    filter: null,
+  } as const;
+
+  it("只给区间时按行号计，不因 entries 为空返回 0", () => {
+    expect(deleteRequestCount({ entries: [], range })).toBe(500);
+  });
+
+  it("显式条目清单按条目数计（单行/已缓存页选区）", () => {
+    expect(
+      deleteRequestCount({
+        entries: [
+          { id: "file-a", name: "a.txt" },
+          { id: "file-b", name: "b.txt" },
+        ],
+        range: null,
+      }),
+    ).toBe(2);
+  });
+
+  it("两者同时存在时以区间为准（与后端解析优先级一致）", () => {
+    expect(deleteRequestCount({ entries: [{ id: "file-a", name: "a.txt" }], range })).toBe(500);
+  });
+
+  it("单行区间计为 1", () => {
+    expect(deleteRequestCount({ entries: [], range: { ...range, start: 40, end: 40 } })).toBe(1);
   });
 });
