@@ -44,6 +44,14 @@ pub fn verbose_exists(path: &Path) -> bool {
     verbose_path(path).exists()
 }
 
+/// 路径是否为目录（自动处理长路径，跟随符号链接）。
+///
+/// 与 `verbose_exists` 的区别是要读取元数据：`Path::is_dir` 直接吃裸路径，
+/// 在 >260 字符的目录上会静默返回 false（地址栏会误报「不是目录」）。
+pub fn verbose_is_dir(path: &Path) -> bool {
+    std::fs::metadata(verbose_path(path)).is_ok_and(|metadata| metadata.is_dir())
+}
+
 /// 大小写不敏感的路径字面比较（不访问文件系统）。
 ///
 /// Windows 文件系统大小写不敏感：`A.txt` → `a.txt` 这类仅大小写改名会让
