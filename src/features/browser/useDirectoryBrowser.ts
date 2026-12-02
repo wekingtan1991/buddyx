@@ -1398,11 +1398,6 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           newTab();
           return;
         }
-        if (key === "w") {
-          event.preventDefault();
-          closeTab();
-          return;
-        }
         if (event.key === "Tab") {
           event.preventDefault();
           cycleTab(event.shiftKey ? -1 : 1);
@@ -1448,19 +1443,32 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       }
 
       // F5/F6 跨栏搬运：任何时候都要拦下 WebView2 的刷新默认行为，
-      // 未分屏或没有选区时按了等于无事发生。
+      // 未分屏或没有选区时按了等于无事发生。焦点在文本控件里时只拦默认行为，
+      // 不搬运动作——地址栏里按 F5 的用户意图是「刷新/重试」（票 #63）。
       if (event.key === "F5") {
         event.preventDefault();
-        void copySelectionToOtherPane();
+        if (!isTextEntry(event.target)) {
+          void copySelectionToOtherPane();
+        }
         return;
       }
       if (event.key === "F6") {
         event.preventDefault();
-        void moveSelectionToOtherPane();
+        if (!isTextEntry(event.target)) {
+          void moveSelectionToOtherPane();
+        }
         return;
       }
 
       if (isTextEntry(event.target)) {
+        return;
+      }
+
+      // Ctrl+W 关标签：在地址栏打字时按 Ctrl+W 会连标签带未提交的草稿一起丢，
+      // 因此放到文本控件判断之后（Ctrl+T / Ctrl+\ 相反，故意留在前面）。
+      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "w") {
+        event.preventDefault();
+        closeTab();
         return;
       }
 
@@ -1497,6 +1505,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           void pasteIntoCurrent();
           return;
         }
+        if (key === "a") {
+          event.preventDefault();
+          dispatch({ type: "selectAll" });
+          return;
+        }
+      }
+
+      // 无修饰键的文件命令只属于文件列表；焦点在按钮、标签等控件上时交还原生
+      // 行为，否则 Tab 到关闭按钮按 Enter 会变成「打开光标所在条目」，
+      // 在工具栏按 Del 会删掉列表选区（票 #63）。上面的 Ctrl / Alt 组合不受影响。
+      if (!ownsFileCommands(event.target)) {
+        return;
       }
 
       switch (event.key) {
@@ -1564,13 +1584,6 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
             dispatch({ type: "filter", action: { type: "clear" } });
           } else {
             dispatch({ type: "clearSelection" });
-          }
-          break;
-        case "a":
-        case "A":
-          if (event.ctrlKey) {
-            event.preventDefault();
-            dispatch({ type: "selectAll" });
           }
           break;
         default:
@@ -1695,4 +1708,22 @@ function isTextEntry(target: EventTarget | null): boolean {
     target.tagName === "SELECT" ||
     target.isContentEditable
   );
+}
+
+/**
+ * 无修饰键的文件命令（Del / F2 / Enter / Backspace / 方向键 / Esc …）是否属于列表。
+ *
+ * 只认两种来源：焦点在列表（`[role="listbox"]`）内，或者没有具体焦点
+ * （`window` / `body`，比如刚点过侧栏空白处）。焦点落在别的可交互控件上时
+ * 返回 false，把按键交还给该控件的原生行为。
+ */
+function ownsFileCommands(target: EventTarget | null): boolean {
+  // 非 DOM 目标（window、合成事件）与「没有具体焦点」等价。
+  if (target === null || !(target instanceof Element)) {
+    return true;
+  }
+  if (target === document.body || target === document.documentElement) {
+    return true;
+  }
+  return target.closest('[role="listbox"]') !== null;
 }
