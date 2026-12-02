@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
@@ -66,6 +74,13 @@ function paneContainer(index: number) {
     throw new Error("找不到分屏栏容器");
   }
   return container;
+}
+
+/** 让 probe/提交这类 promise 链跑完，再断言「什么都没发生」。 */
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 describe("分屏与跨栏操作", () => {
@@ -194,6 +209,73 @@ describe("分屏与跨栏操作", () => {
     expect(move?.kind).toBe("move");
     expect(move?.source).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
     expect(move?.destination).toEqual({ rootId: "drive-c", segments: ["Users"] });
+  });
+
+  it("地址栏编辑态按 F5/F6：拦下默认行为，但不搬运选区（票 #63）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    // 对栏先换到别的目录：旧实现会在这里真的发起复制/移动，而不是被「同目录」挡掉。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+
+    fireEvent.keyDown(window, { key: "l", ctrlKey: true });
+    const input = await screen.findByRole("textbox", { name: "编辑地址（Ctrl+L）" });
+
+    const f5 = createEvent.keyDown(input, { key: "F5" });
+    fireEvent(input, f5);
+    const f6 = createEvent.keyDown(input, { key: "F6" });
+    fireEvent(input, f6);
+
+    await flush();
+    // F5 是 Windows 用户的「刷新」肌肉记忆：拦截默认行为，但不搬文件。
+    expect(f5.defaultPrevented).toBe(true);
+    expect(f6.defaultPrevented).toBe(true);
+    expect(client.operations).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("焦点在语言下拉框时 F5/F6 不搬文件（票 #63）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    fireEvent.keyDown(screen.getByLabelText("界面语言"), { key: "F5" });
+    fireEvent.keyDown(screen.getByLabelText("界面语言"), { key: "F6" });
+
+    await flush();
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("分屏下焦点在过滤框时 F5 不搬文件（单栏用例的分屏版本）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const box = screen.getByRole("searchbox");
+    fireEvent.keyDown(box, { key: "F5" });
+
+    await flush();
+    expect(client.operations).toHaveLength(0);
   });
 
   it("拖拽跨栏默认移动，Ctrl+拖拽复制", async () => {
