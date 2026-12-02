@@ -361,3 +361,135 @@ describe("IPC 契约镜像", () => {
     }).toEqual(limitsFixture);
   });
 });
+
+// ── 票 #71：命令表面与枚举全变体锁 ──────────────────────────────
+// 上面的用例只测 DTO 形状；下面把传输层字面量与每个枚举的全部变体钉在
+// Rust/TS 共用的 fixture 上。手改一侧必红，新增变体还会触发类型/编译错误。
+
+import commandsFixture from "../../src-tauri/tests/fixtures/ipc_commands.json";
+import enumTagsFixture from "../../src-tauri/tests/fixtures/enum_tags.json";
+import { IPC_ARGS, IPC_COMMANDS, IPC_EVENTS } from "./surface";
+
+import type {
+  ConflictResolution,
+  EntryKind,
+  FailureKind,
+  IpcErrorCode,
+  MutationKind,
+  OperationKind,
+  SortDirection,
+  SortKey,
+  StorageMedium,
+  TransactionState,
+  UndoKind,
+} from "./contract";
+
+/**
+ * 穷尽映射：联合类型新增变体时，`Record<Union, true>` 少一项 → 类型检查红。
+ * fixture 的键是 Rust 变体名、值是序列化 tag；TS 侧只持有 tag 字面量，
+ * 因此比的是两侧 tag 集合，改任一边的 tag 都会红。
+ */
+function expectEnumTags<U extends string>(
+  values: Record<U, true>,
+  fixture: Record<string, unknown>,
+): void {
+  const tsTags = Object.keys(values).sort();
+  const rustTags = Object.values(fixture)
+    .map((tag) => {
+      expect(typeof tag).toBe("string");
+      return String(tag);
+    })
+    .sort();
+  expect(tsTags).toEqual(rustTags);
+}
+
+describe("IPC 传输表面（票 #71）", () => {
+  it("命令名与参数键与 Rust fixture 一致", () => {
+    const actual: Record<string, string[]> = {};
+    for (const { name, args } of Object.values(IPC_COMMANDS)) {
+      actual[name] = [...args];
+    }
+    expect(actual).toEqual(commandsFixture.commands);
+  });
+
+  it("事件名与 Rust fixture 一致", () => {
+    expect(IPC_EVENTS.operationProgress).toBe(commandsFixture.events.OPERATION_PROGRESS_EVENT);
+    expect(IPC_EVENTS.directoryChanged).toBe(commandsFixture.events.DIRECTORY_CHANGED_EVENT);
+  });
+
+  it("参数键常量表与命令表面一致", () => {
+    const declared = new Set<string>(Object.values(IPC_ARGS));
+    for (const { args } of Object.values(IPC_COMMANDS)) {
+      for (const arg of args) {
+        expect(declared.has(arg)).toBe(true);
+      }
+    }
+  });
+
+  it("每个枚举的全部 TS 字面量与 Rust fixture 一致", () => {
+    const tags: Record<string, Record<string, true>> = {
+      SortKey: { name: true, modified: true, kind: true, size: true } satisfies Record<
+        SortKey,
+        true
+      >,
+      SortDirection: { asc: true, desc: true } satisfies Record<SortDirection, true>,
+      EntryKind: { directory: true, file: true } satisfies Record<EntryKind, true>,
+      IpcErrorCode: {
+        CONTRACT_VIOLATION: true,
+        NOT_IMPLEMENTED: true,
+        NOT_FOUND: true,
+        ACCESS_DENIED: true,
+        IO_ERROR: true,
+      } satisfies Record<IpcErrorCode, true>,
+      OperationKind: { copy: true, move: true, delete: true } satisfies Record<OperationKind, true>,
+      ConflictResolution: {
+        skip: true,
+        overwrite: true,
+        keepBoth: true,
+      } satisfies Record<ConflictResolution, true>,
+      StorageMedium: {
+        fixed: true,
+        removable: true,
+        network: true,
+        unknown: true,
+      } satisfies Record<StorageMedium, true>,
+      MutationKind: {
+        delete: true,
+        rename: true,
+        createFolder: true,
+      } satisfies Record<MutationKind, true>,
+      UndoKind: {
+        delete: true,
+        move: true,
+        rename: true,
+        createFolder: true,
+        overwrite: true,
+      } satisfies Record<UndoKind, true>,
+      TransactionState: {
+        queued: true,
+        running: true,
+        partiallyCompleted: true,
+        completed: true,
+        cancelled: true,
+        failed: true,
+      } satisfies Record<TransactionState, true>,
+      FailureKind: {
+        PATH_TOO_LONG: true,
+        FILE_LOCKED: true,
+        ACCESS_DENIED: true,
+        NAME_CONFLICT: true,
+        IO_ERROR: true,
+        DIRECTORY_NOT_EMPTY: true,
+        NOT_IN_TRASH: true,
+        NOT_IN_STAGING: true,
+        NEEDS_PERMANENT_CONFIRMATION: true,
+      } satisfies Record<FailureKind, true>,
+    };
+
+    for (const [name, values] of Object.entries(tags)) {
+      const fixture = (enumTagsFixture as Record<string, unknown>)[name];
+      expect(fixture, `fixture 缺少枚举 ${name} 的全变体清单`).toBeDefined();
+      expectEnumTags(values, fixture as Record<string, unknown>);
+    }
+  });
+});

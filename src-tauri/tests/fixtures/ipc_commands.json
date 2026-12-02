@@ -1,0 +1,23 @@
+{
+  "commands": {
+    "get_browser_home": [],
+    "resolve_navigation_target": ["input"],
+    "describe_navigation_target": ["target"],
+    "list_directory_page": ["request"],
+    "set_watched_directories": ["targets"],
+    "probe_conflicts": ["request"],
+    "start_file_operation": ["request"],
+    "cancel_file_operation": ["operationId"],
+    "get_operation_progress": ["operationId"],
+    "probe_delete_target": ["target"],
+    "delete_entries": ["request"],
+    "rename_entry": ["request"],
+    "create_folder": ["request"],
+    "undo_last": [],
+    "get_undo_state": []
+  },
+  "events": {
+    "OPERATION_PROGRESS_EVENT": "buddyx://operation-progress",
+    "DIRECTORY_CHANGED_EVENT": "buddyx://directory-changed"
+  }
+}

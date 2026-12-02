@@ -4,15 +4,21 @@
 
 ## 谁在哪里
 
-| 位置                                   | 角色                                                  |
-| -------------------------------------- | ----------------------------------------------------- |
-| `src-tauri/src/contract/mod.rs`        | 权威定义：DTO、错误码、分页上限、请求校验             |
-| `src-tauri/src/commands/`              | 命令层：把契约请求转成后端行为，错误一律用 `IpcError` |
-| `src/ipc/contract.ts`                  | TS 镜像：类型 + 常量，不引入独立语义                  |
-| `src/ipc/client.ts`                    | 前端调用封装（typed `invoke`）                        |
-| `src-tauri/tests/fixtures/*.json`      | 契约快照：Rust 序列化结果与 TS 样例共用的唯一对照物   |
-| `src-tauri/tests/contract_snapshot.rs` | Rust 侧：序列化结果 == 快照                           |
-| `src/ipc/contract.test.ts`             | TS 侧：镜像样例 == 同一份快照                         |
+| 位置                                         | 角色                                                              |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `src-tauri/src/contract/mod.rs`              | 权威定义：DTO、错误码、分页上限、请求校验                         |
+| `src-tauri/src/commands/`                    | 命令层：把契约请求转成后端行为，错误一律用 `IpcError`             |
+| `src-tauri/src/lib.rs`                       | `define_ipc_surface!`：命令名/参数键/handler 单一真相源（票 #71） |
+| `src/ipc/contract.ts`                        | TS 镜像：类型 + 常量，不引入独立语义                              |
+| `src/ipc/surface.ts`                         | TS 传输表面：命令名/参数键/事件名常量表（票 #71）                 |
+| `src/ipc/client.ts`                          | 前端调用封装（typed `invoke`），只引用 `surface.ts` 常量          |
+| `src-tauri/tests/fixtures/*.json`            | 契约快照：Rust 序列化结果与 TS 样例共用的唯一对照物               |
+| `src-tauri/tests/fixtures/ipc_commands.json` | 命令名→参数键 + 事件名夹具（票 #71）                              |
+| `src-tauri/tests/fixtures/enum_tags.json`    | 全枚举变体→serde tag 夹具（票 #71）                               |
+| `src-tauri/tests/contract_snapshot.rs`       | Rust 侧：序列化结果 == 快照；命令/事件/枚举全变体断言             |
+| `src/ipc/contract.test.ts`                   | TS 侧：镜像样例 == 同一份快照；传输表面 == 同一份夹具             |
+
+**两侧锁的边界**（票 #71）：DTO 形状靠现有快照；**命令名、参数键、事件名和每个枚举的全部变体**靠 `ipc_commands.json` / `enum_tags.json`。新增命令或枚举变体时，Rust 的穷举 match 与 TS 的 `Record<Union, true>` 会先编译红，提示补两份夹具；只改一侧的 tag / 名字则对应测试的断言红。改契约仍是主动决策：两处代码 + 夹具同步改，不能为了让测试变绿而单方面改夹具。
 
 ## 命令
 

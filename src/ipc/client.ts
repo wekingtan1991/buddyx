@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { IPC_ARGS, IPC_COMMANDS, IPC_EVENTS } from "./surface";
+
 import type {
   BrowserHome,
   ConflictProbe,
@@ -21,11 +23,11 @@ import type {
   UndoState,
 } from "./contract";
 
-/** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应。 */
-export const OPERATION_PROGRESS_EVENT = "buddyx://operation-progress";
+/** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应（票 #71 起由常量表面提供）。 */
+export const OPERATION_PROGRESS_EVENT = IPC_EVENTS.operationProgress;
 
-/** 与 Rust `DIRECTORY_CHANGED_EVENT` 对应（票 #14）。 */
-export const DIRECTORY_CHANGED_EVENT = "buddyx://directory-changed";
+/** 与 Rust `DIRECTORY_CHANGED_EVENT` 对应（票 #14；票 #71 起由常量表面提供）。 */
+export const DIRECTORY_CHANGED_EVENT = IPC_EVENTS.directoryChanged;
 
 /**
  * 前端依赖的 IPC 端口。
@@ -78,7 +80,7 @@ export interface IpcClient {
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
 export const ipcClient: IpcClient = {
   getBrowserHome(): Promise<BrowserHome> {
-    return invoke<BrowserHome>("get_browser_home");
+    return invoke<BrowserHome>(IPC_COMMANDS.getBrowserHome.name);
   },
 
   /**
@@ -88,33 +90,47 @@ export const ipcClient: IpcClient = {
    * （coding-standards §7）。
    */
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
-    return invoke<DirListingPage>("list_directory_page", { request });
+    return invoke<DirListingPage>(IPC_COMMANDS.listDirectoryPage.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   resolveNavigationTarget(input: string): Promise<NavigationTargetView> {
     // `input` 是用户输入，不是前端拼接的路径；后端负责解析与校验。
-    return invoke<NavigationTargetView>("resolve_navigation_target", { input });
+    return invoke<NavigationTargetView>(IPC_COMMANDS.resolveNavigationTarget.name, {
+      [IPC_ARGS.input]: input,
+    });
   },
 
   describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView> {
-    return invoke<NavigationTargetView>("describe_navigation_target", { target });
+    return invoke<NavigationTargetView>(IPC_COMMANDS.describeNavigationTarget.name, {
+      [IPC_ARGS.target]: target,
+    });
   },
 
   probeConflicts(request: FileOperationRequest): Promise<ConflictProbe> {
-    return invoke<ConflictProbe>("probe_conflicts", { request });
+    return invoke<ConflictProbe>(IPC_COMMANDS.probeConflicts.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   startOperation(request: FileOperationRequest): Promise<OperationAccepted> {
     // 只传逻辑目标与条目 id；后端查句柄表拼路径（coding-standards §7）。
-    return invoke<OperationAccepted>("start_file_operation", { request });
+    return invoke<OperationAccepted>(IPC_COMMANDS.startOperation.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   cancelOperation(operationId: string): Promise<void> {
-    return invoke<void>("cancel_file_operation", { operationId });
+    return invoke<void>(IPC_COMMANDS.cancelOperation.name, {
+      [IPC_ARGS.operationId]: operationId,
+    });
   },
 
   getOperationProgress(operationId: string): Promise<OperationProgress | null> {
-    return invoke<OperationProgress | null>("get_operation_progress", { operationId });
+    return invoke<OperationProgress | null>(IPC_COMMANDS.getOperationProgress.name, {
+      [IPC_ARGS.operationId]: operationId,
+    });
   },
 
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
@@ -124,31 +140,41 @@ export const ipcClient: IpcClient = {
   },
 
   probeDeleteTarget(target: DirTarget): Promise<DeleteProbe> {
-    return invoke<DeleteProbe>("probe_delete_target", { target });
+    return invoke<DeleteProbe>(IPC_COMMANDS.probeDeleteTarget.name, {
+      [IPC_ARGS.target]: target,
+    });
   },
 
   deleteEntries(request: DeleteRequest): Promise<OperationAccepted> {
-    return invoke<OperationAccepted>("delete_entries", { request });
+    return invoke<OperationAccepted>(IPC_COMMANDS.deleteEntries.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   renameEntry(request: RenameRequest): Promise<MutationOutcome> {
-    return invoke<MutationOutcome>("rename_entry", { request });
+    return invoke<MutationOutcome>(IPC_COMMANDS.renameEntry.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   createFolder(request: CreateFolderRequest): Promise<MutationOutcome> {
-    return invoke<MutationOutcome>("create_folder", { request });
+    return invoke<MutationOutcome>(IPC_COMMANDS.createFolder.name, {
+      [IPC_ARGS.request]: request,
+    });
   },
 
   undoLast(): Promise<UndoOutcome> {
-    return invoke<UndoOutcome>("undo_last");
+    return invoke<UndoOutcome>(IPC_COMMANDS.undoLast.name);
   },
 
   getUndoState(): Promise<UndoState> {
-    return invoke<UndoState>("get_undo_state");
+    return invoke<UndoState>(IPC_COMMANDS.getUndoState.name);
   },
 
   setWatchedDirectories(targets: DirTarget[]): Promise<void> {
-    return invoke<void>("set_watched_directories", { targets });
+    return invoke<void>(IPC_COMMANDS.setWatchedDirectories.name, {
+      [IPC_ARGS.targets]: targets,
+    });
   },
 
   onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn> {

@@ -1,0 +1,70 @@
+{
+  "SortKey": {
+    "Name": "name",
+    "Modified": "modified",
+    "Kind": "kind",
+    "Size": "size"
+  },
+  "SortDirection": {
+    "Asc": "asc",
+    "Desc": "desc"
+  },
+  "EntryKind": {
+    "Directory": "directory",
+    "File": "file"
+  },
+  "IpcErrorCode": {
+    "ContractViolation": "CONTRACT_VIOLATION",
+    "NotImplemented": "NOT_IMPLEMENTED",
+    "NotFound": "NOT_FOUND",
+    "AccessDenied": "ACCESS_DENIED",
+    "IoError": "IO_ERROR"
+  },
+  "OperationKind": {
+    "Copy": "copy",
+    "Move": "move",
+    "Delete": "delete"
+  },
+  "ConflictResolution": {
+    "Skip": "skip",
+    "Overwrite": "overwrite",
+    "KeepBoth": "keepBoth"
+  },
+  "StorageMedium": {
+    "Fixed": "fixed",
+    "Removable": "removable",
+    "Network": "network",
+    "Unknown": "unknown"
+  },
+  "MutationKind": {
+    "Delete": "delete",
+    "Rename": "rename",
+    "CreateFolder": "createFolder"
+  },
+  "UndoKind": {
+    "Delete": "delete",
+    "Move": "move",
+    "Rename": "rename",
+    "CreateFolder": "createFolder",
+    "Overwrite": "overwrite"
+  },
+  "TransactionState": {
+    "Queued": "queued",
+    "Running": "running",
+    "PartiallyCompleted": "partiallyCompleted",
+    "Completed": "completed",
+    "Cancelled": "cancelled",
+    "Failed": "failed"
+  },
+  "FailureKind": {
+    "PathTooLong": "PATH_TOO_LONG",
+    "FileLocked": "FILE_LOCKED",
+    "AccessDenied": "ACCESS_DENIED",
+    "NameConflict": "NAME_CONFLICT",
+    "IoError": "IO_ERROR",
+    "DirectoryNotEmpty": "DIRECTORY_NOT_EMPTY",
+    "NotInTrash": "NOT_IN_TRASH",
+    "NotInStaging": "NOT_IN_STAGING",
+    "NeedsPermanentConfirmation": "NEEDS_PERMANENT_CONFIRMATION"
+  }
+}

@@ -5,15 +5,15 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    BrowserHome, ConflictEntry, ConflictProbe, CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteProbe,
-    DeleteRequest, DirListingPage, DirListingRequest, DirTarget, DirectoryChange, EntryKind,
-    EntrySummary, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE,
-    MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView, OperationAccepted,
-    OperationEntry, OperationFailure, OperationKind, OperationProgress, PageRequest,
-    QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, STAGING_MAX_AGE_DAYS,
-    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, StorageMedium,
-    TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState,
-    ViewRange,
+    BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution, CreateFolderRequest,
+    DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DirListingPage, DirListingRequest, DirTarget,
+    DirectoryChange, EntryKind, EntrySummary, FailureKind, FileOperationRequest, IpcError,
+    MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome,
+    NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
+    OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor,
+    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
+    StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
+    UndoOutcome, UndoState, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -742,4 +742,184 @@ fn request_exposes_no_path_field() {
             "红线：请求 DTO 不得出现路径字段 `{key}`"
         );
     }
+}
+
+// ── 票 #71：命令表面与枚举全变体锁 ──────────────────────────────
+// 现有快照只覆盖每个枚举的一个变体，改掉未覆盖变体的 serde tag 两侧全绿。
+// 下面用「穷举 match → serde 序列化 → 同一份 fixture」把每个变体都钉住，
+// 新增变体时 match 非穷举直接编译红，逼迫同步两份清单。
+
+use std::collections::BTreeMap;
+
+use buddyx_lib::commands::operations::OPERATION_PROGRESS_EVENT;
+use buddyx_lib::contract::IpcErrorCode;
+use buddyx_lib::{
+    DIRECTORY_CHANGED_EVENT, IPC_COMMANDS, reflected_command_arguments, reflected_command_names,
+};
+
+const IPC_COMMANDS_FIXTURE: &str = include_str!("fixtures/ipc_commands.json");
+const ENUM_TAGS_FIXTURE: &str = include_str!("fixtures/enum_tags.json");
+
+fn fixture_object(text: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .expect("fixture 必须是合法 JSON")
+        .as_object()
+        .expect("fixture 顶层必须是对象")
+        .clone()
+}
+
+/// Tauri 注入的参数键：前端不传，比对时从反射结果里剔除。
+const INJECTED_ARGUMENTS: &[&str] = &["state", "window", "app", "watch"];
+
+#[test]
+fn ipc_command_names_match_snapshot() {
+    let fixture = fixture_object(IPC_COMMANDS_FIXTURE);
+    let expected: Vec<&str> = fixture["commands"]
+        .as_object()
+        .expect("commands 必须是对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut actual = reflected_command_names();
+    actual.sort_unstable();
+    assert_eq!(
+        actual, expected,
+        "命令名清单与 fixture 不一致：改了命令名请同时改 fixture + TS 常量表"
+    );
+}
+
+#[test]
+fn ipc_command_argument_keys_match_snapshot() {
+    let fixture = fixture_object(IPC_COMMANDS_FIXTURE);
+    let commands = fixture["commands"]
+        .as_object()
+        .expect("commands 必须是对象");
+
+    for (name, arguments) in reflected_command_arguments() {
+        let mut actual: Vec<&str> = arguments
+            .into_iter()
+            .filter(|key| !INJECTED_ARGUMENTS.contains(key))
+            .collect();
+        actual.sort_unstable();
+        let mut expected: Vec<&str> = commands[name]
+            .as_array()
+            .expect("参数键清单必须是数组")
+            .iter()
+            .map(|value| value.as_str().expect("参数键必须是字符串"))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "命令 `{name}` 的参数键与 fixture 不一致");
+    }
+}
+
+#[test]
+fn ipc_constant_table_matches_reflected_commands() {
+    // 常量表与反射结果逐项对齐：命令名或参数键只在 lib.rs 改一侧也会红。
+    let mut table: BTreeMap<&str, Vec<&str>> = IPC_COMMANDS
+        .iter()
+        .map(|(name, args)| (*name, args.to_vec()))
+        .collect();
+    for (name, arguments) in reflected_command_arguments() {
+        let mut keys: Vec<&str> = arguments
+            .into_iter()
+            .filter(|key| !INJECTED_ARGUMENTS.contains(key))
+            .collect();
+        keys.sort_unstable();
+        let entry = table.get_mut(name).expect("常量表缺少反射出的命令");
+        entry.sort_unstable();
+        assert_eq!(entry, &keys, "命令 `{name}` 的常量表与真实签名不一致");
+    }
+}
+
+#[test]
+fn ipc_event_names_match_snapshot() {
+    let fixture = fixture_object(IPC_COMMANDS_FIXTURE);
+    let events = fixture["events"].as_object().expect("events 必须是对象");
+    assert_eq!(
+        events["OPERATION_PROGRESS_EVENT"].as_str(),
+        Some(OPERATION_PROGRESS_EVENT)
+    );
+    assert_eq!(
+        events["DIRECTORY_CHANGED_EVENT"].as_str(),
+        Some(DIRECTORY_CHANGED_EVENT)
+    );
+}
+
+/// 对每个变体做穷举 match 并序列化，得到「变体名 → serde tag」。
+/// 新增变体而漏改此处 → 编译失败；改 tag 属性 → 与 fixture 不一致。
+macro_rules! enum_tags {
+    ($enum:ty: $($variant:ident),+ $(,)?) => {{
+        let mut map = BTreeMap::new();
+        $({
+            let value = <$enum>::$variant;
+            let tag = serde_json::to_value(value).expect("枚举变体必须可序列化");
+            map.insert(stringify!($variant).to_owned(), tag);
+        })+
+        map
+    }};
+}
+
+fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
+    BTreeMap::from([
+        (
+            "SortKey".to_owned(),
+            enum_tags!(SortKey: Name, Modified, Kind, Size),
+        ),
+        (
+            "SortDirection".to_owned(),
+            enum_tags!(SortDirection: Asc, Desc),
+        ),
+        (
+            "EntryKind".to_owned(),
+            enum_tags!(EntryKind: Directory, File),
+        ),
+        (
+            "IpcErrorCode".to_owned(),
+            enum_tags!(IpcErrorCode: ContractViolation, NotImplemented, NotFound, AccessDenied, IoError),
+        ),
+        (
+            "OperationKind".to_owned(),
+            enum_tags!(OperationKind: Copy, Move, Delete),
+        ),
+        (
+            "ConflictResolution".to_owned(),
+            enum_tags!(ConflictResolution: Skip, Overwrite, KeepBoth),
+        ),
+        (
+            "StorageMedium".to_owned(),
+            enum_tags!(StorageMedium: Fixed, Removable, Network, Unknown),
+        ),
+        (
+            "MutationKind".to_owned(),
+            enum_tags!(MutationKind: Delete, Rename, CreateFolder),
+        ),
+        (
+            "UndoKind".to_owned(),
+            enum_tags!(UndoKind: Delete, Move, Rename, CreateFolder, Overwrite),
+        ),
+        (
+            "TransactionState".to_owned(),
+            enum_tags!(
+                TransactionState: Queued, Running, PartiallyCompleted, Completed, Cancelled, Failed
+            ),
+        ),
+        (
+            "FailureKind".to_owned(),
+            enum_tags!(
+                FailureKind: PathTooLong, FileLocked, AccessDenied, NameConflict, IoError,
+                DirectoryNotEmpty, NotInTrash, NotInStaging, NeedsPermanentConfirmation
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn all_enum_variants_match_snapshot() {
+    let fixture = fixture_object(ENUM_TAGS_FIXTURE);
+    let actual = serde_json::to_value(all_enum_tags()).expect("枚举表必须可序列化");
+    assert_eq!(
+        actual,
+        serde_json::Value::Object(fixture),
+        "枚举变体 / serde tag 与 fixture 不一致：新增变体或改 tag 请同步枚举全表"
+    );
 }
