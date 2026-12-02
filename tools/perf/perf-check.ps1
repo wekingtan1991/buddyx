@@ -4,14 +4,14 @@
     BuddyX 性能门禁：指定夹具目录上的冷启动 + 空闲内存（进程树专用工作集合计）。
 
 .DESCRIPTION
-    口径按 ADR-0005：空闲内存 = 前台窗口打开后静置 N 秒的「主进程 + 全部 WebView2
-    子进程 WorkingSetPrivate 之和」（任务管理器口径，WMI 取值与系统语言无关）。
+    口径按 ADR-0005 / ADR-0006：空闲内存 = 前台窗口打开后静置 N 秒的「主进程 + 全部
+    WebView2 子进程 WorkingSetPrivate 之和」（任务管理器口径，WMI 取值与系统语言无关）。
 
     应用用 `--open <夹具目录>` 启动（票 #72）——量的是真实目录，不是空窗口。
 
     两个场景：
-      idle  —— 典型目录（1000 项，≤110MB）；夹具缺失时就地生成到 LOCALAPPDATA
-      large —— 10 万项目录（≤150MB 硬上限）；夹具必须显式给（生成要 1–3 分钟）
+      idle  —— 典型目录（1000 项，≤130MB，预警 120MB）；夹具缺失时就地生成到 LOCALAPPDATA
+      large —— 10 万项目录（≤150MB 架构硬上限）；夹具必须显式给（生成要 1–3 分钟）
 
     三种模式：
       local   —— 本地固定环境硬门禁（release 构建）
@@ -63,6 +63,10 @@ param(
     [double]$MaxColdStartRegressionPercent = 200,
 
     [string]$ResultJsonPath,
+
+    # 锁屏状态下 WebView2 不加载页面、工作集被裁剪，数字无意义；默认拒绝测量。
+    # 只在排查「为什么数字突然变小」时打开，其结果不得作为门禁结论。
+    [switch]$IgnoreSessionLock,
 
     [switch]$WriteBaseline
 )
@@ -144,18 +148,23 @@ $exeName = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
 # 拿来做相等判断等于永远不等。镜像升级时基线本来就该重测（文档已写明）。
 $currentRunner = if ($env:GITHUB_ACTIONS -eq "true") { "ci/$($env:RUNNER_OS)" } else { "local" }
 
-# 本地固定环境硬门禁（ADR-0005）；CI 只做宽松冒烟，硬门禁永远以 local 为准
+# 本地固定环境硬门禁（ADR-0005 / ADR-0006）；CI 只做宽松冒烟，硬门禁永远以 local 为准
+# 典型目录 130MB：实测 121.2 / 115.6 / 114.8，最大 121.2 + 7% 余量（ADR-0006 重设，原 110MB
+# 从未在真实目录上量过）。10 万项仍是 150MB 架构硬上限，两者不共用数字。
 $idleThreshold = switch ($Mode) {
-    "local" { if ($Scenario -eq "large") { 150.0 } else { 110.0 } }
+    "local" { if ($Scenario -eq "large") { 150.0 } else { 130.0 } }
     "ci" { if ($Scenario -eq "large") { 260.0 } else { 200.0 } }
     default { $null }
 }
+# 预警线：只打 WARN、不判失败，防止贴着阈值的缓慢长胖长期隐形（ADR-0006）。
+# 只给典型目录设：10 万项那 4–7MB 余量已经由 #62 盯着，再叠一层预警只会变噪声。
+$idleWarnThreshold = if ($Mode -eq "local" -and $Scenario -ne "large") { 120.0 } else { $null }
 $coldThreshold = switch ($Mode) {
     "local" { 1500 }
     "ci" { 5000 }
     default { $null }
 }
-$thresholds = @{ IdleMb = $idleThreshold; ColdStartMs = $coldThreshold }
+$thresholds = @{ IdleMb = $idleThreshold; IdleWarnMb = $idleWarnThreshold; ColdStartMs = $coldThreshold }
 
 function Get-DescendantIds {
     param([int[]]$RootIds, $AllProcesses)
@@ -226,6 +235,20 @@ function Get-PercentChange {
 }
 
 # ---- 测量 ----
+# 锁屏 / 无可见前台会话时取不到有意义的数字：WebView2 不会完成页面加载，工作集也会被
+# 系统裁剪。实测同夹具同 exe：解锁时 143.4MB（主进程提交 18.8MB，快照在内存里），
+# 锁屏后 95.7MB（主进程 4.3MB，连目录都没打开）——差 48MB 全是页面被裁掉的部分。
+# 这种数字只会给出假通过，所以本地硬门禁直接判测量失败（退出码 2），不给可疑数字。
+if ($Mode -eq "local" -and -not $IgnoreSessionLock) {
+    $logonCount = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue).Count
+    if ($logonCount -gt 0) {
+        Write-Output "ERROR: 当前会话处于锁屏状态（LogonUI 在运行），WebView2 不完成页面加载、工作集被裁剪。"
+        Write-Output "       此时的内存数字不可信（同夹具实测可差 48MB，且越锁越'省内存'）。请解锁后重测。"
+        Write-Output "       确认要在锁屏下取数（仅用于排查，不可作为门禁结论）：加 -IgnoreSessionLock。"
+        exit 2
+    }
+}
+
 Stop-BuddyX
 
 # 参数是用户输入，和地址栏同一性质：应用自己解析与校验，脚本只负责把它传进去。
@@ -287,8 +310,12 @@ $idleMb = [double]$sorted[[int][math]::Floor($sorted.Count / 2)]
 
 # ---- 判定 ----
 $failures = New-Object System.Collections.ArrayList
+$warnings = New-Object System.Collections.ArrayList
 if ($null -ne $thresholds.IdleMb -and $idleMb -gt $thresholds.IdleMb) {
     [void]$failures.Add("空闲内存 ${idleMb}MB 超过阈值 $($thresholds.IdleMb)MB")
+}
+elseif ($null -ne $thresholds.IdleWarnMb -and $idleMb -gt $thresholds.IdleWarnMb) {
+    [void]$warnings.Add("空闲内存 ${idleMb}MB 已越过预警线 $($thresholds.IdleWarnMb)MB（阈值 $($thresholds.IdleMb)MB，余量不足 8%）")
 }
 if ($null -ne $thresholds.ColdStartMs -and $coldStartMs -gt $thresholds.ColdStartMs) {
     [void]$failures.Add("冷启动 ${coldStartMs}ms 超过阈值 $($thresholds.ColdStartMs)ms")
@@ -400,8 +427,9 @@ $result = [ordered]@{
     samplesMb               = @($samples)
     processCount            = $procCount
     processes               = @($lastProcesses)
-    thresholds              = [ordered]@{ idleMb = $thresholds.IdleMb; coldStartMs = $thresholds.ColdStartMs }
+    thresholds              = [ordered]@{ idleMb = $thresholds.IdleMb; idleWarnMb = $thresholds.IdleWarnMb; coldStartMs = $thresholds.ColdStartMs }
     comparison              = $comparison
+    warnings                = @($warnings)
     failures                = @($failures)
     verdict                 = $verdict
 }
@@ -413,12 +441,14 @@ Write-Output ("冷启动            : {0} ms" -f $coldStartMs)
 Write-Output ("空闲专用工作集    : {0} MB  (采样: {1})" -f $idleMb, ($samples -join " / "))
 Write-Output ("进程数            : {0}" -f $procCount)
 if ($null -ne $thresholds.IdleMb) {
-    Write-Output ("阈值              : 空闲 ≤{0}MB / 冷启动 ≤{1}ms" -f $thresholds.IdleMb, $thresholds.ColdStartMs)
+    $warnPart = if ($null -ne $thresholds.IdleWarnMb) { "（预警 $($thresholds.IdleWarnMb)MB）" } else { "" }
+    Write-Output ("阈值              : 空闲 ≤{0}MB{1} / 冷启动 ≤{2}ms" -f $thresholds.IdleMb, $warnPart, $thresholds.ColdStartMs)
 }
 if ($null -ne $comparison) {
     $suffix = if ($comparison.comparable) { "" } else { "（跨环境/跨口径，仅供参考）" }
     Write-Output ("相对基线          : 空闲 {0}% / 冷启动 {1}%{2}" -f $comparison.idleDeltaPercent, $comparison.coldDeltaPercent, $suffix)
 }
+foreach ($w in $warnings) { Write-Output "WARN: $w" }
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Output "FAIL: $f" }
 }
