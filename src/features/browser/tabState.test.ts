@@ -22,12 +22,14 @@ const USERS_PAGE: DirListingPage = {
   entries: [],
   total: 2,
   nextOffset: null,
+  revision: "1111111111111111",
 };
 
 const DOCS_PAGE: DirListingPage = {
   entries: [],
   total: 1,
   nextOffset: null,
+  revision: "2222222222222222",
 };
 
 function target(...segments: string[]): DirTarget {

@@ -192,6 +192,12 @@ pub struct DirListingPage {
     /// 当前目录条目总数（后端计数，前端不自行累加）；有过滤词时是命中数。
     pub total: u64,
     pub next_offset: Option<u32>,
+    /// 本页所属排序快照的内容指纹（16 位十六进制，票 #70）。
+    ///
+    /// 同一份快照的每一页指纹相同；目录内容真的变了才会变。前端用它在
+    /// `pageLoaded` 时拒绝「与已采纳快照不同源」的页，`ViewRange` 提交时原样
+    /// 回传，由后端重扫后比对——行号只在同一份快照下才有意义。
+    pub revision: String,
 }
 
 /// 目录监听下发的一次变化（票 #14）。
@@ -475,6 +481,12 @@ pub struct ViewRange {
     /// 行号已经对不上用户看到的条目——整单拒绝（`ipc.error.selectionExpired`），
     /// 前端刷新后让用户重选，绝不按过期行号动手。
     pub expected_total: u64,
+    /// 前端选区所依据的排序快照指纹（`DirListingPage.revision`，票 #70）。
+    ///
+    /// 只比总数挡不住「删一个、建一个」：条目数不变时行号整体错位，会按
+    /// 过期行号删掉错误的文件。后端在提交时强制重扫一次并比对指纹，不符
+    /// 同样整单拒绝——指纹只在内容真的变了才变，缓存淘汰不会误判过期。
+    pub expected_revision: String,
     /// 选区所依据的排序；行号只在这个排序下有意义。
     pub sort: SortSpec,
     /// 选区所依据的过滤词；语义与 [`DirListingRequest::filter`] 完全相同。
@@ -699,7 +711,7 @@ impl FileOperationRequest {
 ///
 /// 都不给沿用 `operationEmpty`（旧前端只可能犯这一种）；都给则行号与清单可能
 /// 指向不同条目，按区间形状非法处理。区间自身合法后，是否过期由后端解析时
-/// 按 `expected_total` 判定（`ipc.error.selectionExpired`）。
+/// 按 `expected_total` 与 `expected_revision` 判定（`ipc.error.selectionExpired`）。
 fn validate_selection(
     entries: &[OperationEntry],
     range: Option<&ViewRange>,
@@ -974,6 +986,7 @@ mod tests {
             start,
             end,
             expected_total,
+            expected_revision: "9f2c1a7b4e6d8035".to_owned(),
             sort: SortSpec {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -1173,6 +1186,7 @@ mod tests {
         let with_range: DeleteRequest = serde_json::from_str(
             r#"{"operationId":"op-range","target":{"rootId":"drive-c","segments":[]},
                 "range":{"start":0,"end":9,"expectedTotal":10,
+                         "expectedRevision":"9f2c1a7b4e6d8035",
                          "sort":{"key":"name","direction":"asc"}},
                 "allowPermanent":false}"#,
         )

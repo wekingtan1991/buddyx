@@ -156,8 +156,9 @@ impl Default for OperationRegistry {
 /// 把 `range` 形式的选区物化成显式条目清单（票 #33）。
 ///
 /// 行号相对 `request.source` 的视图：前端只持可见窗口，Ctrl+A 与跨页 Shift
-/// 覆盖的行大多没加载过，只能给区间；后端用枚举缓存里的同一份排序结果解析，
-/// 整目录清单因此不必过 IPC（ADR-0005）。过期错误原样上抛，前端刷新后重选。
+/// 覆盖的行大多没加载过，只能给区间；后端用同一份排序快照解析（提交时强制
+/// 重扫并比对指纹，票 #70），整目录清单因此不必过 IPC（ADR-0005）。过期错误
+/// 原样上抛，前端刷新后重选。
 fn materialize_operation(
     listings: &ListingService,
     mut request: FileOperationRequest,

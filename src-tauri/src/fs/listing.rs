@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,24 +44,34 @@ impl ListingService {
     pub fn page(&self, request: &DirListingRequest) -> Result<DirListingPage, IpcError> {
         request.validate()?;
 
-        let entries = self.listing(&request.target, request.sort)?;
+        let snapshot = self.listing(&request.target, request.sort)?;
         // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
         // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
         let query = FilterQuery::parse(request.filter_query());
-        Ok(page_from(&entries, request.page, &query))
+        Ok(page_from(
+            &snapshot.entries,
+            &snapshot.revision,
+            request.page,
+            &query,
+        ))
     }
 
     /// 把「视图行号区间」解析成具体条目（票 #33）。
     ///
     /// Ctrl+A 与跨页 Shift 选区覆盖的行绝大多数没被前端加载，逐条回传会静默
-    /// 丢掉它们；这里用与 `page()` **同一份**排序结果与过滤规则还原行号，
-    /// 整目录清单因此不必过 IPC（ADR-0005 红线）。
+    /// 丢掉它们；这里用与 `page()` **同一份**排序规则还原行号，整目录清单
+    /// 因此不必过 IPC（ADR-0005 红线）。
+    ///
+    /// 提交时**强制重扫**，用新快照的指纹与 `expected_revision` 比对（票 #70）：
+    /// 光比条目数挡不住「删一个、建一个」——数量不变、行号整体错位，按过期
+    /// 行号动手会静默删掉错误的文件。指纹只在内容真的变了才变，缓存被淘汰
+    /// 而目录没变时不会误判过期。
     ///
     /// # 错误
-    /// 区间形状非法返回 `CONTRACT_VIOLATION`；解析出的视图总数与
-    /// `expected_total` 不符返回 `NOT_FOUND` / `ipc.error.selectionExpired`——
-    /// 目录在选区之后变过，行号已经对不上用户看到的条目，宁可整单拒绝让前端
-    /// 刷新重选，也绝不按过期行号动手。
+    /// 区间形状非法返回 `CONTRACT_VIOLATION`；指纹或视图总数与选区不符返回
+    /// `NOT_FOUND` / `ipc.error.selectionExpired`——目录在选区之后变过，行号
+    /// 已经对不上用户看到的条目，宁可整单拒绝让前端刷新重选，也绝不按过期
+    /// 行号动手。
     pub fn resolve_range(
         &self,
         target: &DirTarget,
@@ -69,7 +79,11 @@ impl ListingService {
     ) -> Result<Vec<OperationEntry>, IpcError> {
         range.validate()?;
 
-        let entries = self.listing(target, range.sort)?;
+        let snapshot = self.rescan(target, range.sort)?;
+        if snapshot.revision != range.expected_revision {
+            return Err(IpcError::not_found("ipc.error.selectionExpired"));
+        }
+
         let query = FilterQuery::parse(range.filter_query());
         let start = u64::from(range.start);
         let end = u64::from(range.end);
@@ -78,7 +92,7 @@ impl ListingService {
 
         // 与 `page_from` 同构的单趟扫描：`total` 是命中总数，行号只在命中集
         // 上计数，否则「过滤后的第 N 行」和「全量排序的第 N 行」会错位。
-        for entry in entries.iter() {
+        for entry in snapshot.entries.iter() {
             if !query.matches(&entry.name) {
                 continue;
             }
@@ -91,6 +105,7 @@ impl ListingService {
             total += 1;
         }
 
+        // 指纹已保证内容一致；这条保留为形状校验与既有语义，不因 #70 移除。
         if total != range.expected_total {
             return Err(IpcError::not_found("ipc.error.selectionExpired"));
         }
@@ -98,7 +113,7 @@ impl ListingService {
         Ok(selected)
     }
 
-    /// 取目标的完整排序结果：缓存命中直接复用，否则扫描 + 排序 + 写回缓存。
+    /// 取目标的完整排序快照：缓存命中直接复用，否则扫描 + 排序 + 算指纹 + 写回缓存。
     ///
     /// 过滤词刻意不在参数里——它不参与缓存键（票 #14），切片由调用方在
     /// 这份完整结果上做，这样翻页与区间解析共享同一份权威清单。
@@ -106,46 +121,60 @@ impl ListingService {
         &self,
         target: &DirTarget,
         sort: SortSpec,
-    ) -> Result<Arc<Vec<EntrySummary>>, IpcError> {
-        let path = roots::resolve_target(target)?;
-        // 浏览层也必须走 verbatim 前缀：>260 字符的目录用裸路径取元数据会
-        // 直接失败，长路径用户在第一屏就列不出条目（#39 P2-1）。
-        let metadata = std::fs::metadata(paths::verbose_path(&path)).map_err(map_io_error)?;
-        if !metadata.is_dir() {
-            return Err(IpcError::not_found("ipc.error.notDirectory"));
-        }
-
-        // 拿不到 mtime 时不走缓存，宁可每次重扫也不返回永久过期数据。
-        let modified = metadata.modified().ok();
+    ) -> Result<Arc<ListingSnapshot>, IpcError> {
+        let (path, modified) = inspect_target(target)?;
         let key = CacheKey::new(target, sort);
 
-        if let Some(entries) = modified.and_then(|modified| self.cached(&key, modified)) {
-            return Ok(entries);
+        if let Some(snapshot) = modified.and_then(|modified| self.cached(&key, modified)) {
+            return Ok(snapshot);
         }
 
-        let mut entries = scan_directory(target, &path)?;
-        order::sort_entries(&mut entries, sort);
-        let entries = Arc::new(entries);
-
-        if let Some(modified) = modified {
-            self.store(key, modified, Arc::clone(&entries));
-        }
-
-        Ok(entries)
+        self.scan_into_cache(target, &path, key, modified)
     }
 
-    fn cached(&self, key: &CacheKey, modified: SystemTime) -> Option<Arc<Vec<EntrySummary>>> {
+    /// 跳过缓存、强制重扫一次（票 #70）。
+    ///
+    /// 区间提交只在选区跨未加载页时发生，一次 Operation 多一次目录扫描
+    /// （10 万项 ≤150ms）远小于操作本身；顺带让这条路径不再受「缓存只看
+    /// 目录 mtime」影响（#39 P2-3）。结果照常写回缓存，后续翻页仍可复用。
+    fn rescan(&self, target: &DirTarget, sort: SortSpec) -> Result<Arc<ListingSnapshot>, IpcError> {
+        let (path, modified) = inspect_target(target)?;
+        self.scan_into_cache(target, &path, CacheKey::new(target, sort), modified)
+    }
+
+    fn scan_into_cache(
+        &self,
+        target: &DirTarget,
+        path: &Path,
+        key: CacheKey,
+        modified: Option<SystemTime>,
+    ) -> Result<Arc<ListingSnapshot>, IpcError> {
+        let mut entries = scan_directory(target, path)?;
+        order::sort_entries(&mut entries, key.sort);
+        let snapshot = Arc::new(ListingSnapshot {
+            revision: revision_of(&entries),
+            entries,
+        });
+
+        if let Some(modified) = modified {
+            self.store(key, modified, Arc::clone(&snapshot));
+        }
+
+        Ok(snapshot)
+    }
+
+    fn cached(&self, key: &CacheKey, modified: SystemTime) -> Option<Arc<ListingSnapshot>> {
         let mut cache = self.lock_cache();
         let position = cache
             .iter()
             .position(|entry| &entry.key == key && entry.modified == modified)?;
         let entry = cache.remove(position)?;
-        let entries = Arc::clone(&entry.entries);
+        let snapshot = Arc::clone(&entry.snapshot);
         cache.push_back(entry);
-        Some(entries)
+        Some(snapshot)
     }
 
-    fn store(&self, key: CacheKey, modified: SystemTime, entries: Arc<Vec<EntrySummary>>) {
+    fn store(&self, key: CacheKey, modified: SystemTime, snapshot: Arc<ListingSnapshot>) {
         let mut cache = self.lock_cache();
         if let Some(position) = cache.iter().position(|entry| entry.key == key) {
             cache.remove(position);
@@ -156,7 +185,7 @@ impl ListingService {
         cache.push_back(CachedListing {
             key,
             modified,
-            entries,
+            snapshot,
         });
     }
 
@@ -178,7 +207,16 @@ impl Default for ListingService {
 struct CachedListing {
     key: CacheKey,
     modified: SystemTime,
-    entries: Arc<Vec<EntrySummary>>,
+    snapshot: Arc<ListingSnapshot>,
+}
+
+/// 一份完整排序快照：条目清单 + 内容指纹（票 #70）。
+///
+/// 指纹随快照一起缓存，每次扫描只算一次：同一次扫描产出的所有页、以及基于
+/// 它的区间解析，拿到的都是同一个 `revision`。
+struct ListingSnapshot {
+    entries: Vec<EntrySummary>,
+    revision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +234,20 @@ impl CacheKey {
             sort,
         }
     }
+}
+
+/// 解析逻辑目标并读取目录元数据。
+///
+/// 浏览层也必须走 verbatim 前缀：>260 字符的目录用裸路径取元数据会直接失败，
+/// 长路径用户在第一屏就列不出条目（#39 P2-1）。拿不到 mtime 时返回 `None`，
+/// 调用方据此不走缓存——宁可每次重扫也不返回永久过期数据。
+fn inspect_target(target: &DirTarget) -> Result<(PathBuf, Option<SystemTime>), IpcError> {
+    let path = roots::resolve_target(target)?;
+    let metadata = std::fs::metadata(paths::verbose_path(&path)).map_err(map_io_error)?;
+    if !metadata.is_dir() {
+        return Err(IpcError::not_found("ipc.error.notDirectory"));
+    }
+    Ok((path, metadata.modified().ok()))
 }
 
 fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, IpcError> {
@@ -248,6 +300,20 @@ pub fn mint_entry_id(target: &DirTarget, name: &str, kind: EntryKind) -> String 
     format!("{:016x}", hasher.finish())
 }
 
+/// 排序快照的内容指纹（票 #70）：按序的「条目 id + 种类」的 64 位哈希。
+///
+/// id 本身是「根 + 片段 + 名称 + 种类」的稳定哈希，所以指纹对同一目录的
+/// 内容变化敏感、对缓存淘汰不敏感——这正是只比条目数缺的那一维。用十六进制
+/// 字符串下发：u64 过 JS number 会丢精度，原样回传就比不上了。
+fn revision_of(entries: &[EntrySummary]) -> String {
+    let mut hasher = DefaultHasher::new();
+    for entry in entries {
+        entry.id.hash(&mut hasher);
+        (entry.kind == EntryKind::Directory).hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
 fn modified_ms(metadata: &std::fs::Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
     let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
@@ -269,7 +335,12 @@ fn is_placeholder(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-fn page_from(entries: &[EntrySummary], page: PageRequest, query: &FilterQuery) -> DirListingPage {
+fn page_from(
+    entries: &[EntrySummary],
+    revision: &str,
+    page: PageRequest,
+    query: &FilterQuery,
+) -> DirListingPage {
     let start = usize::try_from(page.offset).unwrap_or(usize::MAX);
     let limit = usize::from(page.limit);
     let mut total: u64 = 0;
@@ -299,6 +370,7 @@ fn page_from(entries: &[EntrySummary], page: PageRequest, query: &FilterQuery) -
         entries: selected,
         total,
         next_offset,
+        revision: revision.to_owned(),
     }
 }
 
@@ -367,17 +439,40 @@ mod tests {
         path
     }
 
-    fn view_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
+    /// `page_from` 只透传指纹，不参与计算——单测给固定值即可。
+    const TEST_REVISION: &str = "9f2c1a7b4e6d8035";
+
+    fn view_range(start: u32, end: u32, expected_total: u64, expected_revision: &str) -> ViewRange {
         ViewRange {
             start,
             end,
             expected_total,
+            expected_revision: expected_revision.to_owned(),
             sort: SortSpec {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
             },
             filter: None,
         }
+    }
+
+    /// 取某目录当前快照的指纹——等价于前端刷完第一页后记住的那个值。
+    fn current_revision(service: &ListingService, target: &DirTarget) -> String {
+        service
+            .page(&DirListingRequest {
+                target: target.clone(),
+                page: PageRequest {
+                    offset: 0,
+                    limit: 10,
+                },
+                sort: SortSpec {
+                    key: SortKey::Name,
+                    direction: SortDirection::Asc,
+                },
+                filter: None,
+            })
+            .expect("读取快照")
+            .revision
     }
 
     fn names_of(entries: &[OperationEntry]) -> Vec<&str> {
@@ -391,6 +486,7 @@ mod tests {
 
         let first = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 0,
                 limit: 2,
@@ -403,6 +499,7 @@ mod tests {
 
         let last = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 4,
                 limit: 2,
@@ -418,6 +515,7 @@ mod tests {
         let entries = vec![entry("only")];
         let page = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 10,
                 limit: 2,
@@ -439,6 +537,7 @@ mod tests {
 
         let page = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 4,
                 limit: 2,
@@ -468,6 +567,7 @@ mod tests {
 
         let page = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 0,
                 limit: 10,
@@ -484,6 +584,7 @@ mod tests {
         let entries = vec![entry("a.txt")];
         let page = page_from(
             &entries,
+            TEST_REVISION,
             PageRequest {
                 offset: 0,
                 limit: 10,
@@ -534,9 +635,10 @@ mod tests {
         }
         let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
         let service = ListingService::new();
+        let revision = current_revision(&service, &target);
 
         let entries = service
-            .resolve_range(&target, &view_range(1, 2, 3))
+            .resolve_range(&target, &view_range(1, 2, 3, &revision))
             .expect("区间必须解析成功");
 
         assert_eq!(names_of(&entries), vec!["b.txt", "c.txt"]);
@@ -556,8 +658,9 @@ mod tests {
         }
         let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
         let service = ListingService::new();
+        let revision = current_revision(&service, &target);
 
-        let mut range = view_range(0, 0, 2);
+        let mut range = view_range(0, 0, 2, &revision);
         range.filter = Some("报告".to_owned());
         let entries = service
             .resolve_range(&target, &range)
@@ -576,12 +679,89 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"x").expect("写入夹具");
         let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
         let service = ListingService::new();
+        let revision = current_revision(&service, &target);
 
         let error = service
-            .resolve_range(&target, &view_range(0, 0, 99))
+            .resolve_range(&target, &view_range(0, 0, 99, &revision))
             .expect_err("视图总数不符必须整单拒绝");
 
         assert_eq!(error.code, IpcErrorCode::NotFound);
         assert_eq!(error.message_key, "ipc.error.selectionExpired");
+    }
+
+    #[test]
+    fn resolve_range_rejects_a_stale_revision_even_when_the_count_matches() {
+        // 票 #70 的核心回归：删一个、建一个，条目数不变但行号已经错位。
+        let dir = tempfile::tempdir().expect("临时目录");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+        }
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+        let stale_revision = current_revision(&service, &target);
+
+        std::fs::remove_file(dir.path().join("a.txt")).expect("删掉靠前的条目");
+        std::fs::write(dir.path().join("x.txt"), b"x").expect("新建一个条目");
+
+        let error = service
+            .resolve_range(&target, &view_range(0, 2, 3, &stale_revision))
+            .expect_err("等量增删后过期指纹必须整单拒绝");
+
+        assert_eq!(error.code, IpcErrorCode::NotFound);
+        assert_eq!(error.message_key, "ipc.error.selectionExpired");
+    }
+
+    #[test]
+    fn resolve_range_accepts_a_known_revision_after_the_cache_was_evicted() {
+        // 指纹不是单调代次：缓存淘汰后重扫，内容没变就必须仍然接受。
+        let root = tempfile::tempdir().expect("临时根目录");
+        let dir = root.path().join("目标");
+        std::fs::create_dir(&dir).expect("创建目标目录");
+        let target = roots::target_from_path(&dir).expect("临时目录必须能解析为逻辑目标");
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(name), b"x").expect("写入夹具");
+        }
+        let service = ListingService::new();
+        let revision = current_revision(&service, &target);
+
+        // 浏览 5 个同级目录（不在目标目录里建，否则改的是目标自己的内容），
+        // 把容量 4 的排序缓存挤干净。
+        for index in 0..5 {
+            let other = root.path().join(format!("other-{index}"));
+            std::fs::create_dir(&other).expect("创建旁路目录");
+            std::fs::write(other.join("filler.txt"), b"x").expect("写入旁路条目");
+            let other_target =
+                roots::target_from_path(&other).expect("旁路目录必须能解析为逻辑目标");
+            current_revision(&service, &other_target);
+        }
+
+        let entries = service
+            .resolve_range(&target, &view_range(0, 1, 2, &revision))
+            .expect("目录没变，同一指纹必须仍被接受");
+        assert_eq!(names_of(&entries), vec!["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn revision_is_identical_from_cache_hit_and_forced_rescan() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+        }
+        let service = ListingService::new();
+        let sort = SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        };
+
+        let cached = service.listing(&target, sort).expect("首次扫描");
+        let hit = service.listing(&target, sort).expect("缓存命中");
+        let rescanned = service.rescan(&target, sort).expect("强制重扫");
+
+        assert_eq!(cached.revision, hit.revision, "缓存命中必须复用同一指纹");
+        assert_eq!(
+            cached.revision, rescanned.revision,
+            "内容相同时，重扫必须得到同一指纹"
+        );
     }
 }

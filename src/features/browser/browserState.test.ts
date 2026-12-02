@@ -49,6 +49,7 @@ const PAGE: DirListingPage = {
   ],
   total: 2,
   nextOffset: null,
+  revision: "1111111111111111",
 };
 
 function target(...segments: string[]): DirTarget {
@@ -88,6 +89,56 @@ describe("浏览状态机", () => {
     });
 
     expect(stale).toBe(state);
+  });
+
+  it("同一 generation 内不同源的页被丢弃，已缓存页与 total 不变（票 #70）", () => {
+    const state = loaded();
+    const drifted: DirListingPage = {
+      entries: [],
+      total: 999,
+      nextOffset: null,
+      revision: "4444444444444444",
+    };
+
+    const next = browserReducer(state, {
+      type: "pageLoaded",
+      generation: state.generation,
+      offset: PAGE_SIZE,
+      page: drifted,
+    });
+
+    expect(next).toBe(state);
+    expect(next.total).toBe(2);
+    expect(next.pages.size).toBe(1);
+    expect(next.revision).toBe(PAGE.revision);
+  });
+
+  it("首个到达的页决定本 generation 的指纹，同源后续页照常采纳", () => {
+    const state = loaded();
+    expect(state.revision).toBe(PAGE.revision);
+
+    const second = browserReducer(state, {
+      type: "pageLoaded",
+      generation: state.generation,
+      offset: PAGE_SIZE,
+      page: {
+        entries: [],
+        total: 400,
+        nextOffset: null,
+        revision: PAGE.revision,
+      },
+    });
+
+    expect(second.revision).toBe(PAGE.revision);
+    expect(second.total).toBe(400);
+    expect(second.pages.size).toBe(2);
+  });
+
+  it("刷新清空已采纳的指纹，下一代重新采纳", () => {
+    const state = browserReducer(loaded(), { type: "refresh" });
+
+    expect(state.revision).toBeNull();
+    expect(state.pages.size).toBe(0);
   });
 
   it("导航会截断前进历史", () => {
@@ -130,7 +181,7 @@ describe("浏览状态机", () => {
       type: "pageLoaded",
       generation: state.generation,
       offset: 0,
-      page: { entries: [], total: 0, nextOffset: null },
+      page: { entries: [], total: 0, nextOffset: null, revision: PAGE.revision },
     });
 
     expect(shrunk.cursor).toBeNull();
@@ -178,7 +229,7 @@ describe("浏览状态机", () => {
         type: "pageLoaded",
         generation: state.generation,
         offset: page * PAGE_SIZE,
-        page: { entries: [], total: 100_000, nextOffset: null },
+        page: { entries: [], total: 100_000, nextOffset: null, revision: PAGE.revision },
       });
     }
 
@@ -206,7 +257,12 @@ describe("浏览状态机", () => {
         type: "pageLoaded",
         generation: 1,
         offset: 0,
-        page: { entries: PAGE.entries, total: 500, nextOffset: PAGE_SIZE },
+        page: {
+          entries: PAGE.entries,
+          total: 500,
+          nextOffset: PAGE_SIZE,
+          revision: PAGE.revision,
+        },
       },
     );
     let spanning = browserReducer(partial, { type: "setCursor", index: 0, extend: false });
@@ -218,6 +274,7 @@ describe("浏览状态机", () => {
       start: 0,
       end: 250,
       expectedTotal: 500,
+      expectedRevision: PAGE.revision,
       sort: { key: "name", direction: "asc" },
       filter: null,
     });
@@ -232,6 +289,7 @@ describe("deleteRequestCount（票 #64）", () => {
     start: 0,
     end: 499,
     expectedTotal: 500,
+    expectedRevision: "1111111111111111",
     sort: { key: "name", direction: "asc" },
     filter: null,
   } as const;

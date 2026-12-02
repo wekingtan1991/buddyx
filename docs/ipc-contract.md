@@ -44,7 +44,8 @@
 
 - **排序在后端**：名称（自然序、忽略大小写）/ 修改时间 / 类型（扩展名）/ 大小。目录永远排在文件之前，升降序只作用于组内；缺失值（无时间戳、目录无大小）恒排末尾。
 - **分页**：`offset + limit`（上限 `MAX_PAGE_SIZE`）；`nextOffset` 为 `null` 表示已到末尾。前端只按可见窗口请求，最多缓存 8 页（1600 条）。
-- **缓存**：后端按「根 + 片段 + 排序」保留最近 4 个完整排序结果，以目录 mtime 失效；前端翻页与返回上级不重复扫描。
+- **快照指纹**（票 #70）：`DirListingPage.revision` 是这份排序快照的内容指纹（按序的条目 id + 种类，64 位哈希、16 位十六进制）。同一份快照的每一页相同，目录内容真的变了才变；前端据此拒绝「同一 generation 内不同源」的页，避免 `total` 抖动（#34 第 5 项）。
+- **缓存**：后端按「根 + 片段 + 排序」保留最近 4 个完整排序结果（连指纹一起），以目录 mtime 失效；前端翻页与返回上级不重复扫描。
 - **条目 id**：M0 是「根 + 片段 + 名称」的稳定哈希，目录内唯一且不可解析；前端只把它当选择键，不还原路径。
 - **导航**：进入子目录时前端只把 `EntrySummary.name` 追加为片段（M0 尚无 `.lnk` 显示名与磁盘名分离）；将来做显示名解析时必须新增独立的片段字段。
 - **面包屑 / 侧栏**：点击层级或快速访问项时只截取/透传已有的 `DirTarget`，不构造新路径；快速访问项由 `BrowserHome.quickAccess` 下发，前端只做 i18n 与高亮。
@@ -96,11 +97,14 @@
 ## 选区意图（票 #33）
 
 - **为什么需要**：前端只持可见窗口（ADR-0005），Ctrl+A、Shift+End、跨页 Shift 点击产生的选区绝大多数行**根本没加载**；逐条回传 `OperationEntry` 等于静默丢掉它们，用户看到「全选 10 万条」，实际只删了几个。这时前端改为描述「当前视图的第几行到第几行」。
-- **两种表达，二选一**：`FileOperationRequest` / `DeleteRequest` 的条目要么是显式 `entries`，要么是 `range: ViewRange { start, end, expectedTotal, sort, filter? }`。两者都不给是 `ipc.error.operationEmpty`，都给是 `ipc.error.rangeInvalid`。
+- **两种表达，二选一**：`FileOperationRequest` / `DeleteRequest` 的条目要么是显式 `entries`，要么是 `range: ViewRange { start, end, expectedTotal, expectedRevision, sort, filter? }`。两者都不给是 `ipc.error.operationEmpty`，都给是 `ipc.error.rangeInvalid`。
 - **前端规则**：选区覆盖的页全在缓存里 → 照旧发 `entries`（行为零变化）；跨未加载页 → 只发 `range`。剪贴板与跨栏拖拽载荷同样是二选一（`entries` 为空、`range` 有值）。
 - **行号只在同一视图下有意义**：`range.sort` / `range.filter` 是选区所依据的排序与过滤词，后端用它们取**同一份**排序结果；`start`/`end` 在命中集上计数（有过滤词时不是全量位置）。
-- **乐观并发守卫**：`expectedTotal` 与后端解析出的视图总数不符（目录在选区之后变过）→ 整单拒绝，`NOT_FOUND` / `ipc.error.selectionExpired`；前端刷新列表（连带清空选区）并提示重选。**绝不按过期行号动手**。
-- **红线未变**：`ViewRange` 只有行号、排序与过滤词，没有路径字段；解析在 Rust 侧用 `fs::listing` 的完整排序缓存完成（`ListingService::resolve_range`），整目录清单不过 IPC。`contract_snapshot.rs` 有专门测试守「区间请求不带 path 字段」。
+- **乐观并发守卫**：`expectedTotal` 与 `expectedRevision` 都要对得上（票 #70）。后端提交时**跳过缓存、强制重扫**，用新快照的指纹比对；不符即整单拒绝，`NOT_FOUND` / `ipc.error.selectionExpired`；前端刷新列表（连带清空选区）并提示重选。**绝不按过期行号动手**。
+  - 只比条目数挡不住「删一个、建一个」：数量不变、行号整体错位，会静默删掉错误的文件。指纹只在内容真的变了才变，缓存淘汰后重扫不会误拒。
+  - 一次 Operation 多一次目录扫描（10 万项 ≤150ms）远小于操作本身；这条路径也不再受「缓存只看目录 mtime」影响（#39 P2-3）。
+- **前端页的同源性**：同一 generation 内首个到达的页决定 `revision`，此后不同源的页一律丢弃（监听事件触发的刷新收口；监听已 `degraded` 时前端直接 dispatch refresh）。
+- **红线未变**：`ViewRange` 只有行号、排序、过滤词与指纹，没有路径字段；解析在 Rust 侧用 `fs::listing` 的完整排序快照完成（`ListingService::resolve_range`），整目录清单不过 IPC。`contract_snapshot.rs` 有专门测试守「区间请求不带 path 字段」。
 - **i18n**：新增 `ipc.error.selectionExpired`、`ipc.error.rangeInvalid`，前端提示 `browser.notice.selectionExpired`。
 
 ## 改契约的流程

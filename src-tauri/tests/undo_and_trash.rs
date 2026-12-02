@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use buddyx_lib::contract::{
-    CreateFolderRequest, DeleteRequest, DirTarget, EntryKind, FailureKind, IpcErrorCode,
-    MutationKind, OperationEntry, RenameRequest, SortDirection, SortKey, SortSpec, UndoKind,
-    ViewRange,
+    CreateFolderRequest, DeleteRequest, DirListingRequest, DirTarget, EntryKind, FailureKind,
+    IpcErrorCode, MutationKind, OperationEntry, PageRequest, RenameRequest, SortDirection, SortKey,
+    SortSpec, UndoKind, ViewRange,
 };
 use buddyx_lib::fs::{listing, mutations, roots, staging::StagingArea};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
@@ -75,17 +75,38 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
 }
 
 /// 视图区间选区（票 #33）：行号只在「根 + 片段 + 排序 + 过滤词」这套视图里有意义。
-fn view_range(start: u32, end: u32, expected_total: u64) -> ViewRange {
+/// 票 #70 起还要带上选区所依据的快照指纹，否则后端会把整单当成过期。
+fn view_range(start: u32, end: u32, expected_total: u64, expected_revision: &str) -> ViewRange {
     ViewRange {
         start,
         end,
         expected_total,
+        expected_revision: expected_revision.to_owned(),
         sort: SortSpec {
             key: SortKey::Name,
             direction: SortDirection::Asc,
         },
         filter: None,
     }
+}
+
+/// 取目录当前快照指纹，等价于前端加载完第一页后记住的值。
+fn snapshot_revision(service: &listing::ListingService, target: &DirTarget) -> String {
+    service
+        .page(&DirListingRequest {
+            target: target.clone(),
+            page: PageRequest {
+                offset: 0,
+                limit: 50,
+            },
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        })
+        .expect("读取快照")
+        .revision
 }
 
 /// 真实回收站用例独占进程级 Shell 资源。
@@ -559,8 +580,9 @@ fn deleting_a_view_range_removes_every_row_and_undoes_as_one_step() {
     }
 
     let service = listing::ListingService::new();
+    let revision = snapshot_revision(&service, &target);
     let entries = service
-        .resolve_range(&target, &view_range(0, 4, 5))
+        .resolve_range(&target, &view_range(0, 4, 5, &revision))
         .expect("区间必须解析成 5 个条目");
     assert_eq!(entries.len(), 5);
 
@@ -596,8 +618,9 @@ fn a_stale_view_range_is_rejected_before_anything_is_deleted() {
     }
 
     let service = listing::ListingService::new();
+    let revision = snapshot_revision(&service, &target);
     let error = service
-        .resolve_range(&target, &view_range(0, 0, 4))
+        .resolve_range(&target, &view_range(0, 0, 4, &revision))
         .expect_err("视图总数不符必须拒绝");
 
     assert_eq!(error.code, IpcErrorCode::NotFound);
@@ -608,4 +631,73 @@ fn a_stale_view_range_is_rejected_before_anything_is_deleted() {
             "被拒绝的区间不得删除任何条目"
         );
     }
+}
+
+/// 票 #70 的核心回归：条目数不变、内容变了，光比总数挡不住。
+///
+/// 删除 / 复制 / 移动共用同一个 `resolve_range` 入口（commands 层只是把结果
+/// 塞回 request），所以三种操作各跑一遍，确认都整单拒绝且磁盘没有动静。
+#[test]
+fn an_equal_count_but_different_content_rejects_every_range_operation() {
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.path().join(name), b"x").expect("写入夹具");
+    }
+
+    let service = listing::ListingService::new();
+    let stale_revision = snapshot_revision(&service, &target);
+
+    // 外部进程在同一时间窗里删掉靠前的 a.txt、新建 x.txt：总数仍是 3。
+    std::fs::remove_file(dir.path().join("a.txt")).expect("外部删除");
+    std::fs::write(dir.path().join("x.txt"), b"x").expect("外部新建");
+
+    for operation in ["删除", "复制", "移动"] {
+        let error = service
+            .resolve_range(&target, &view_range(0, 2, 3, &stale_revision))
+            .expect_err("等量增删后过期行号必须整单拒绝");
+
+        assert_eq!(error.code, IpcErrorCode::NotFound, "{operation}必须拒单");
+        assert_eq!(
+            error.message_key, "ipc.error.selectionExpired",
+            "{operation}必须走「选区过期」而不是普通失败"
+        );
+    }
+
+    for name in ["b.txt", "c.txt", "x.txt"] {
+        assert!(
+            dir.path().join(name).exists(),
+            "被拒绝的区间不得动任何条目（{name} 不见了）"
+        );
+    }
+}
+
+/// 指纹不是单调代次：目录没变、缓存被挤掉，同一区间必须仍被接受。
+#[test]
+fn a_view_range_survives_cache_eviction_when_content_is_unchanged() {
+    let root = temp_dir();
+    let dir = root.path().join("目标");
+    std::fs::create_dir(&dir).expect("创建目标目录");
+    let target = target_of(&dir);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), b"x").expect("写入夹具");
+    }
+
+    let service = listing::ListingService::new();
+    let revision = snapshot_revision(&service, &target);
+
+    // 浏览 5 个同级目录（建在目标外面，不动目标自己的内容）：后端只留 4 份
+    // 排序快照，本目录的必然被淘汰。
+    for index in 0..5 {
+        let other = root.path().join(format!("旁路-{index}"));
+        std::fs::create_dir(&other).expect("创建旁路目录");
+        std::fs::write(other.join("filler.txt"), b"x").expect("写入旁路条目");
+        snapshot_revision(&service, &target_of(&other));
+    }
+
+    let entries = service
+        .resolve_range(&target, &view_range(0, 2, 3, &revision))
+        .expect("内容没变，同一指纹必须仍被接受");
+
+    assert_eq!(entries.len(), 3);
 }

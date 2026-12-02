@@ -43,6 +43,7 @@ import {
   deleteRequestCount,
   entryAt,
   PAGE_SIZE,
+  pageBelongsToSnapshot,
   selectedCount,
   selectionIntent,
   selectionRange,
@@ -353,9 +354,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const describedRef = useRef(new Set<string>());
   /** 自动刷新降级的目录键；只影响提示，不影响浏览本身。 */
   const [watchDegraded, setWatchDegraded] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * 降级集合的实时镜像：分页回调里要判断「这页被丢弃后还会不会有人来收口」。
+   * state 在回调闭包里可能是旧值，ref 始终是当前值。
+   */
+  const watchDegradedRef = useRef<ReadonlySet<string>>(new Set());
   /** 手动重试计数：让「重新订阅」也走同一条声明式通道。 */
   const [watchNonce, setWatchNonce] = useState(0);
   const sentWatchRef = useRef({ key: "", nonce: -1 });
+
+  useEffect(() => {
+    watchDegradedRef.current = watchDegraded;
+  }, [watchDegraded]);
 
   const dispatchClipboard = useCallback((action: Parameters<typeof clipboardReducer>[1]) => {
     const next = clipboardReducer(clipboardRef.current, action);
@@ -631,6 +641,30 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     };
   }, [client, dispatchAt]);
 
+  /**
+   * 页来自另一份快照时 reducer 会丢弃它（票 #70）。
+   *
+   * 正常路径由目录监听事件触发的刷新收口；监听已降级（网络盘断连等）时没有
+   * 后续事件，这里补一次刷新，否则列表会永远停在旧页上。判断口径与 reducer
+   * 共用 `pageBelongsToSnapshot`，不各写一套。
+   */
+  const refreshIfSnapshotDrifted = useCallback(
+    (tabId: string, generation: number, tabTarget: DirTarget, page: DirListingPage) => {
+      const latest = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      // 已经换代（导航/刷新）的响应由 reducer 的 generation 守卫处理，不该在这里补刷。
+      if (latest?.browser.generation !== generation) {
+        return;
+      }
+      if (pageBelongsToSnapshot(latest.browser, page)) {
+        return;
+      }
+      if (watchDegradedRef.current.has(targetKey(tabTarget))) {
+        dispatchAt(tabId, { type: "refresh" });
+      }
+    },
+    [dispatchAt],
+  );
+
   const requestPage = useCallback(
     (tabId: string, pageIndex: number) => {
       const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
@@ -673,6 +707,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         .listDirectoryPage(request)
         .then((page: DirListingPage) => {
           dispatchAt(tabId, { type: "pageLoaded", generation, offset, page });
+          refreshIfSnapshotDrifted(tabId, generation, tabTarget, page);
         })
         .catch((error: unknown) => {
           bucket?.failed.add(pageIndex);
@@ -682,7 +717,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           bucket?.inFlight.delete(pageIndex);
         });
     },
-    [client, dispatchAt],
+    [client, dispatchAt, refreshIfSnapshotDrifted],
   );
 
   /** 保证某栏 `[first, last]` 行覆盖的页都在缓存里；重复调用无副作用。 */

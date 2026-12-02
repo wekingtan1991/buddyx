@@ -57,6 +57,8 @@ describe("选区跨未加载页（票 #33）", () => {
       start: 0,
       end: TOTAL - 1,
       expectedTotal: TOTAL,
+      // 合成大目录的固定指纹，见 `src/test/browserStub.ts`。
+      expectedRevision: "a1a1a1a1a1a1a1a1",
       sort: { key: "name", direction: "asc" },
       filter: null,
     });

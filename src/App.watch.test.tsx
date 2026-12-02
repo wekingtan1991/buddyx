@@ -63,6 +63,7 @@ const PAGE_WITH_EXTRA: DirListingPage = {
   ],
   total: 4,
   nextOffset: null,
+  revision: "3333333333333333",
 };
 
 describe("目录监听刷新（票 #14）", () => {

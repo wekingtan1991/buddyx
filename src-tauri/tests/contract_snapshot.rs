@@ -82,6 +82,7 @@ fn sample_page() -> DirListingPage {
         ],
         total: 137,
         next_offset: Some(2),
+        revision: "9f2c1a7b4e6d8035".to_owned(),
     }
 }
 
@@ -276,6 +277,7 @@ fn sample_operation_request_range() -> FileOperationRequest {
             start: 0,
             end: 99_999,
             expected_total: 100_000,
+            expected_revision: "9f2c1a7b4e6d8035".to_owned(),
             sort: SortSpec {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -438,6 +440,7 @@ fn sample_delete_request_range() -> DeleteRequest {
             start: 40,
             end: 40,
             expected_total: 137,
+            expected_revision: "9f2c1a7b4e6d8035".to_owned(),
             sort: SortSpec {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
