@@ -36,7 +36,7 @@ pnpm test:rust      # cargo test：契约快照 + 契约校验单测
 pnpm lint           # ESLint（含 react-hooks / React Compiler 规则）
 pnpm format:check   # Prettier 排版检查（写回用 pnpm format）
 pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
-pnpm perf:check     # 本地性能硬门禁（release 构建后跑；典型目录夹具，≤110MB / ≤1.5s）
+pnpm perf:check        # 本地性能硬门禁（release 构建后跑；典型目录夹具，≤110MB / ≤1.5s）
 pnpm perf:check:large  # 10 万项夹具硬上限（≤150MB；夹具见 docs/ci-gates.md §3）
 ```
 

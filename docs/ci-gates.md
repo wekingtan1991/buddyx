@@ -80,7 +80,7 @@ pnpm perf:check:large            # 10 万项夹具：空闲 ≤150MB 硬上限�
 
   ```powershell
   $env:BUDDYX_PERF_LARGE_DIR = "D:\perf-fixture-100k"
-  pnpm test:rust --release --test listing_perf -- --ignored --nocapture
+  cargo test --release --manifest-path src-tauri/Cargo.toml --test listing_perf -- --ignored --nocapture
   ```
 
   冷 = 新服务首扫（扫描 + 排序 + 指纹），热 = 缓存命中翻页，各 20 次取 p95；
