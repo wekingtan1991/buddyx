@@ -51,22 +51,43 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 
 ```bash
 pnpm tauri build --no-bundle     # release，首次较慢
-pnpm perf:check                  # 空闲 ≤110MB、冷启动 ≤1500ms
+pnpm perf:check                  # 典型目录（1000 项夹具）：空闲 ≤110MB、冷启动 ≤1500ms
+pnpm perf:check:large            # 10 万项夹具：空闲 ≤150MB 硬上限（夹具见下）
 ```
 
-`tools/perf/perf-check.ps1` 的口径（ADR-0005）：
+口径与夹具（票 #72）：
+
+- 应用用 `--open <夹具目录>` 启动，量的是真实目录，不是空窗口。
+- **典型夹具**：1000 项，缺省就地生成到 `%LOCALAPPDATA%\BuddyX\perf-fixtures\typical-1000`
+  （含 20 张 PNG / 5 个 exe，CI 也走这条路径，不需要提前准备）。
+- **10 万项夹具**：不入库，必须显式指定：
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 `
+    -Profile large -Path D:\perf-fixture-100k -Images 300 -Executables 50
+  $env:BUDDYX_PERF_LARGE_DIR = "D:\perf-fixture-100k"
+  ```
+
+  也可以用 `-FixturePath` 单次指定。脚本会核对条目数（idle ≥100 / large ≥50000），
+  防止误指一个空目录把预算「测」过去。
 
 - **空闲内存** = 主进程 + 全部 WebView2 子进程的 `WorkingSetPrivate` 之和（任务管理器「专用工作集」），
   窗口静置 10s 后连采 3 次取中位数；WMI 取值，与系统语言无关。
 - **冷启动** = 进程启动到主窗口句柄出现的毫秒数，50ms 轮询。
 - 测量前确定性清理：杀本进程 + 按 `com.buddyx.app` 标识清孤儿 WebView2，避免上一次的残留污染下一次。
 - 多实例、窗口 20s 不出现 → 直接判测量失败（退出码 2），不给可疑数字。
+- **文件夹切换 p95** 是独立的本地基准测试，不进 CI：
 
-退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败 / `3` 场景未支持。
+  ```powershell
+  $env:BUDDYX_PERF_LARGE_DIR = "D:\perf-fixture-100k"
+  pnpm test:rust --release --test listing_perf -- --ignored --nocapture
+  ```
 
-**现状说明**：`-Scenario idle` 量的是脚手架窗口（还不是真实目录）。票 #6 落地后应重新校准一次
-基线，并把「典型目录」的固定夹具定下来。10 万项目录的 ≤150MB 硬上限（`-Scenario large`）
-依赖 #6 的目录打开能力，脚本已留好入口，现在跑会明确告诉你跳过而不是编个数字。
+  冷 = 新服务首扫（扫描 + 排序 + 指纹），热 = 缓存命中翻页，各 20 次取 p95；
+  超 ADR-0005 的 150ms 直接断言失败。**必须带 `--release`**：debug 构建同夹具实测
+  慢 6 倍以上（cold p95 624ms vs 92ms），测试自身会拒绝在 debug 下出数。
+
+退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败 / `3` 场景或夹具不可用。
 
 本机如果设了全局 `CARGO_TARGET_DIR`，脚本会自动跟随；手工指定用 `-ExePath`。
 结果落 JSON 用 `-ResultJsonPath perf-local.json`。
@@ -89,6 +110,10 @@ pnpm perf:check                  # 空闲 ≤110MB、冷启动 ≤1500ms
 托管 runner 的名字每次都不同，拿它做相等判断等于永远不等。跨环境比较只打印参考值、
 不判失败（本地 521ms vs CI 123ms 那种差异是环境，不是回归）；`-WriteBaseline`
 也不会用本地数据覆盖 CI 基线。
+
+基线同时记 **scenario**（`idle-typical` / `large-100k`）。夹具或口径一变，旧基线的数字
+就不再可比，脚本会跳过相对判定并打 NOTE——所以换夹具后必须重测基线，别拿旧数字判回归
+（仓库里现存的 `idle-scaffold` 基线是票 #72 之前量空窗口的产物，属于待替换状态）。
 
 基线必须是**同类 runner 的产物**，否则比较没有意义。建立/刷新基线的流程：
 

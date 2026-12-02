@@ -11,9 +11,12 @@ use crate::fs::roots;
 use crate::state::AppState;
 
 /// 返回可用浏览根与默认打开的目录。
+///
+/// 启动参数 `--open` 提供了可信目标时优先用它（票 #72）：目标已经过
+/// `roots::resolve_input` 校验，前端拿到的仍是 `DirTarget`，不掺路径。
 #[tauri::command]
-pub fn get_browser_home() -> BrowserHome {
-    roots::browser_home()
+pub fn get_browser_home(state: State<'_, AppState>) -> BrowserHome {
+    roots::browser_home_with(state.startup_target.clone())
 }
 
 /// 解析地址栏里用户原样输入的文本为逻辑目标。

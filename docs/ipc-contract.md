@@ -22,23 +22,23 @@
 
 ## 命令
 
-| 命令                         | 作用                                                        |
-| ---------------------------- | ----------------------------------------------------------- |
-| `get_browser_home`           | 返回可用根（M0 为 `drive-x` 盘符根）、默认目标与快速访问项  |
-| `list_directory_page`        | 按页枚举：后端扫描 + 排序 + 分页，返回 `DirListingPage`     |
-| `resolve_navigation_target`  | 解析地址栏里用户原样输入的文本，返回 `NavigationTargetView` |
-| `describe_navigation_target` | 把逻辑目标格式化为地址栏显示文本，不访问磁盘                |
-| `probe_conflicts`            | 提交前只读探测同名冲突 + 目标介质，返回 `ConflictProbe`     |
-| `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执   |
-| `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效             |
-| `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`               |
-| `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                    |
-| `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）        |
-| `rename_entry`               | 重命名单个条目（单名称片段）                                |
-| `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                    |
-| `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                  |
-| `get_undo_state`             | 查询当前窗口撤销栈深度/容量，前端据此禁用 Ctrl+Z            |
-| `set_watched_directories`    | 声明当前关心的目录（替换语义）；订阅与去抖在 Rust（票 #14） |
+| 命令                         | 作用                                                                                                |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `get_browser_home`           | 返回可用根（M0 为 `drive-x` 盘符根）、默认目标与快速访问项（`--open` 指定了目录则优先用它，票 #72） |
+| `list_directory_page`        | 按页枚举：后端扫描 + 排序 + 分页，返回 `DirListingPage`                                             |
+| `resolve_navigation_target`  | 解析地址栏里用户原样输入的文本，返回 `NavigationTargetView`                                         |
+| `describe_navigation_target` | 把逻辑目标格式化为地址栏显示文本，不访问磁盘                                                        |
+| `probe_conflicts`            | 提交前只读探测同名冲突 + 目标介质，返回 `ConflictProbe`                                             |
+| `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执                                           |
+| `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效                                                     |
+| `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`                                                       |
+| `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                                                            |
+| `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）                                                |
+| `rename_entry`               | 重命名单个条目（单名称片段）                                                                        |
+| `create_folder`              | 新建文件夹；同名自动加序号，实际名称回传                                                            |
+| `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                                                          |
+| `get_undo_state`             | 查询当前窗口撤销栈深度/容量，前端据此禁用 Ctrl+Z                                                    |
+| `set_watched_directories`    | 声明当前关心的目录（替换语义）；订阅与去抖在 Rust（票 #14）                                         |
 
 ## 枚举语义（票 #6）
 
@@ -50,6 +50,7 @@
 - **导航**：进入子目录时前端只把 `EntrySummary.name` 追加为片段（M0 尚无 `.lnk` 显示名与磁盘名分离）；将来做显示名解析时必须新增独立的片段字段。
 - **面包屑 / 侧栏**：点击层级或快速访问项时只截取/透传已有的 `DirTarget`，不构造新路径；快速访问项由 `BrowserHome.quickAccess` 下发，前端只做 i18n 与高亮。
 - **地址栏**（票 #7）：`resolve_navigation_target` 是唯一接收用户输入文本的入口——输入原样转发，解析、盘符/UNC 判定与目录存在性检查都在 Rust；返回的仍是 `DirTarget`，显示文本 `displayPath` 也由后端生成（`describe_navigation_target` 同理）。这不是「前端拼路径」：前端不构造、不假设分隔符，只展示后端给的字符串。M0 不支持 UNC 与相对路径。
+- **启动参数**（票 #72）：`--open <path>` 与地址栏同一性质——Rust 用同一条 `roots::resolve_input` 解析出 `DirTarget`，经 `get_browser_home.initialTarget` 交给前端；参数写错只降级回默认首页并留诊断，不让应用打不开。多目录启动随 N 栏形态（#61）再做，当前只取第一个。
 
 ## 撤销与变更（票 #11）
 

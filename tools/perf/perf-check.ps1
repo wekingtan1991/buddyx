@@ -1,24 +1,41 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    BuddyX 性能门禁：冷启动 + 空闲内存（进程树专用工作集合计）。
+    BuddyX 性能门禁：指定夹具目录上的冷启动 + 空闲内存（进程树专用工作集合计）。
 
 .DESCRIPTION
-    口径按 ADR-0005：空闲内存 = 前台窗口打开后静置 N 秒的「主进程 + 全部 WebView2 子进程
-    WorkingSetPrivate 之和」（任务管理器口径，WMI 取值与系统语言无关）。
+    口径按 ADR-0005：空闲内存 = 前台窗口打开后静置 N 秒的「主进程 + 全部 WebView2
+    子进程 WorkingSetPrivate 之和」（任务管理器口径，WMI 取值与系统语言无关）。
+
+    应用用 `--open <夹具目录>` 启动（票 #72）——量的是真实目录，不是空窗口。
+
+    两个场景：
+      idle  —— 典型目录（1000 项，≤110MB）；夹具缺失时就地生成到 LOCALAPPDATA
+      large —— 10 万项目录（≤150MB 硬上限）；夹具必须显式给（生成要 1–3 分钟）
 
     三种模式：
-      local   —— 本地固定环境硬门禁：空闲 ≤110MB、冷启动 ≤1500ms（release 构建）
+      local   —— 本地固定环境硬门禁（release 构建）
       ci      —— 共享 runner 宽松冒烟：只防大幅回归，不替代本地硬门禁
-      nightly —— 同 runner 相对基线比较：不设绝对阈值，回归超过 -MaxRegressionPercent 即失败
+      nightly —— 同 runner + 同口径相对基线比较：不设绝对阈值
 
-    退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到）/ 3 场景未支持。
+    退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到）/
+            3 场景或夹具不可用。
 
 .PARAMETER Scenario
-    idle（默认）= 当前窗口的典型目录；large = 10 万项目录（尚未实现，需应用支持启动参数打开指定目录）。
+    idle（默认）= 典型目录；large = 10 万项目录。
+
+.PARAMETER FixturePath
+    本次要打开的夹具目录。缺省按场景取环境变量 BUDDYX_PERF_TYPICAL_DIR /
+    BUDDYX_PERF_LARGE_DIR；idle 两者都没有时就地生成 1000 项夹具（CI 免准备）。
+
+.PARAMETER MinEntries
+    夹具条目数下限，防止误指一个空目录把预算「测」过去。缺省 idle=100 / large=50000。
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local -Scenario large -FixturePath D:\perf-fixture-100k
 #>
 [CmdletBinding()]
 param(
@@ -31,6 +48,11 @@ param(
 
     [ValidateSet("idle", "large")]
     [string]$Scenario = "idle",
+
+    [string]$FixturePath,
+
+    # -1 表示按场景取缺省下限
+    [int]$MinEntries = -1,
 
     [string]$BaselinePath,
 
@@ -51,9 +73,54 @@ Set-StrictMode -Version Latest
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $identifier = "com.buddyx.app"
 
-if ($Scenario -eq "large") {
-    Write-Output "SKIP: large 场景尚未实现——票 #6 已落地目录枚举，但应用还没有「启动参数打开指定目录」的入口。"
-    Write-Output "      实现时先用 tools/perf/new-fixture.ps1 造 10 万项数据，再在此处实现 Get-LargeDirMetrics。"
+# 场景名进结果 JSON 与基线：夹具/口径一变，旧基线就不能再用来判回归。
+$scenarioName = if ($Scenario -eq "large") { "large-100k" } else { "idle-typical" }
+$defaultMinEntries = if ($Scenario -eq "large") { 50000 } else { 100 }
+if ($MinEntries -lt 0) { $MinEntries = $defaultMinEntries }
+
+function Resolve-FixturePath {
+    param([string]$CurrentScenario)
+
+    if ($FixturePath) { return $FixturePath }
+
+    $envName = if ($CurrentScenario -eq "large") { "BUDDYX_PERF_LARGE_DIR" } else { "BUDDYX_PERF_TYPICAL_DIR" }
+    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    if ($fromEnv) { return $fromEnv }
+
+    if ($CurrentScenario -eq "large") {
+        Write-Output "ERROR: large 场景需要 10 万项夹具，脚本不替你造（1–3 分钟、几百 MB 磁盘）。"
+        Write-Output "       指定 -FixturePath <目录>，或设环境变量 $envName"
+        Write-Output "       造夹具：powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile large -Path <目录>"
+        exit 3
+    }
+
+    # 典型夹具只有 1000 项：缺省就地生成并复用，CI 上不必额外准备。
+    # 掺少量图片与 exe，避免「缩略图/图标」类预算在纯空文件上测（#54 口径）。
+    $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
+    $cache = Join-Path $base "BuddyX\perf-fixtures\typical-1000"
+    if (-not (Test-Path -LiteralPath $cache)) {
+        Write-Output "NOTE: 典型夹具不存在，就地生成：$cache"
+        # StrictMode 下 $LASTEXITCODE 在被调脚本正常结束时可能是未定义变量，
+        # 先归零再判断：失败路径会 exit 非零，成功路径保持 0。
+        $LASTEXITCODE = 0
+        & (Join-Path $PSScriptRoot "new-fixture.ps1") -Profile typical -Path $cache -Images 20 -Executables 5
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output "ERROR: 典型夹具生成失败"
+            exit 3
+        }
+    }
+    return $cache
+}
+
+# ---- 夹具：路径与规模都得可信，否则「测过了」只是自欺 ----
+$fixture = Resolve-FixturePath -CurrentScenario $Scenario
+if (-not (Test-Path -LiteralPath $fixture)) {
+    Write-Output "ERROR: 夹具目录不存在：$fixture"
+    exit 3
+}
+$fixtureEntries = @(Get-ChildItem -LiteralPath $fixture -Force -ErrorAction SilentlyContinue).Count
+if ($fixtureEntries -lt $MinEntries) {
+    Write-Output "ERROR: 夹具只有 $fixtureEntries 项，低于 $Scenario 场景下限 $MinEntries，测出来的数字没有意义。"
     exit 3
 }
 
@@ -76,14 +143,19 @@ $exeName = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
 # 只记录"环境类别"而不是具体 runner 名：GitHub 托管 runner 的名字每次都不同，
 # 拿来做相等判断等于永远不等。镜像升级时基线本来就该重测（文档已写明）。
 $currentRunner = if ($env:GITHUB_ACTIONS -eq "true") { "ci/$($env:RUNNER_OS)" } else { "local" }
-$thresholds = @{
-    # 本地固定环境硬门禁（ADR-0005）
-    local   = @{ IdleMb = 110.0; ColdStartMs = 1500 }
-    # 共享 runner 宽松冒烟：只防大幅回归，硬门禁永远以 local 为准
-    ci      = @{ IdleMb = 200.0; ColdStartMs = 5000 }
-    # 夜间基准不做绝对判定，只跟同 runner 的基线比
-    nightly = @{ IdleMb = $null; ColdStartMs = $null }
-}[$Mode]
+
+# 本地固定环境硬门禁（ADR-0005）；CI 只做宽松冒烟，硬门禁永远以 local 为准
+$idleThreshold = switch ($Mode) {
+    "local" { if ($Scenario -eq "large") { 150.0 } else { 110.0 } }
+    "ci" { if ($Scenario -eq "large") { 260.0 } else { 200.0 } }
+    default { $null }
+}
+$coldThreshold = switch ($Mode) {
+    "local" { 1500 }
+    "ci" { 5000 }
+    default { $null }
+}
+$thresholds = @{ IdleMb = $idleThreshold; ColdStartMs = $coldThreshold }
 
 function Get-DescendantIds {
     param([int[]]$RootIds, $AllProcesses)
@@ -156,8 +228,12 @@ function Get-PercentChange {
 # ---- 测量 ----
 Stop-BuddyX
 
+# 参数是用户输入，和地址栏同一性质：应用自己解析与校验，脚本只负责把它传进去。
+# 路径可能含空格，必须带引号；Start-Process 会把数组按空格拼接。
+$launchArgs = @("--open", ('"{0}"' -f $fixture))
+
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-$proc = Start-Process -FilePath $ExePath -PassThru
+$proc = Start-Process -FilePath $ExePath -ArgumentList $launchArgs -PassThru
 $coldStartMs = $null
 while ($sw.ElapsedMilliseconds -lt 20000) {
     try { $proc.Refresh() } catch { break }
@@ -240,6 +316,16 @@ if ($Mode -eq "nightly") {
         $hasBaselineMetrics = $true
     }
 
+    # 口径不同就不能比：旧的 idle-scaffold 基线量的是空窗口，和当前典型目录
+    # 差了整整一个目录的权重，硬比只会红得毫无信息量（票 #72）。
+    $baselineScenario = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["scenario"]) { $baseline.scenario } else { $null }
+    $sameScenario = ($baselineScenario -eq $scenarioName)
+
+    if ($hasBaselineMetrics -and -not $sameScenario) {
+        Write-Output "NOTE: 基线 scenario=$baselineScenario 与当前 $scenarioName 口径不同（夹具变更），本次只记录、不做相对判定。"
+        Write-Output "      重测基线：Actions → Perf Nightly → Run workflow → update_baseline = true，下载 artifact 后人工提交。"
+    }
+
     if ($hasBaselineMetrics) {
         if ($baseline.runner -and $baseline.runner -ne $currentRunner) {
             Write-Output "WARN: 基线与当前环境不同（baseline: $($baseline.runner) / 当前: $currentRunner），相对比较只能当参考。"
@@ -251,12 +337,13 @@ if ($Mode -eq "nightly") {
             baselineCommit   = $baseline.commit
             baselineMeasured = $baseline.measuredAt
             baselineRunner   = $baseline.runner
-            comparable       = $sameRunner
+            baselineScenario = $baselineScenario
+            comparable       = ($sameRunner -and $sameScenario)
             idleDeltaPercent = $idleDelta
             coldDeltaPercent = $coldDelta
         }
-        # 跨环境比较不做判定：本地 553ms vs CI 123ms 这种差异是环境，不是回归
-        if ($sameRunner) {
+        # 跨环境、跨口径比较不做判定：本地 553ms vs CI 123ms 这种差异是环境，不是回归
+        if ($sameRunner -and $sameScenario) {
             if ($null -ne $idleDelta -and $idleDelta -gt $MaxRegressionPercent) {
                 [void]$failures.Add("空闲内存相对基线回退 $idleDelta%（上限 $MaxRegressionPercent%）")
             }
@@ -283,12 +370,15 @@ if ($Mode -eq "nightly") {
                 runner        = $currentRunner
                 measuredAt    = (Get-Date).ToString("yyyy-MM-dd")
                 commit        = "$commit"
-                scenario      = "idle-scaffold"
+                scenario      = $scenarioName
+                fixture       = [ordered]@{
+                    entries = $fixtureEntries
+                }
                 metrics       = [ordered]@{
                     idlePrivateWorkingSetMb = $idleMb
                     coldStartMs             = $coldStartMs
                 }
-                note          = "由 perf-check.ps1 -Mode nightly -WriteBaseline 生成；跨 runner 不可比。"
+                note          = "由 perf-check.ps1 -Mode nightly -WriteBaseline 生成；跨 runner / 跨 scenario 均不可比。"
             }
             $json = $payload | ConvertTo-Json -Depth 6
             [System.IO.File]::WriteAllText($BaselinePath, $json + "`n")
@@ -300,22 +390,25 @@ if ($Mode -eq "nightly") {
 $verdict = if ($failures.Count -eq 0) { "pass" } else { "fail" }
 
 $result = [ordered]@{
-    mode                     = $Mode
-    scenario                 = "idle-scaffold"
-    exePath                  = $ExePath
-    coldStartMs              = $coldStartMs
-    idlePrivateWorkingSetMb  = $idleMb
-    samplesMb                = @($samples)
-    processCount             = $procCount
-    processes                = @($lastProcesses)
-    thresholds               = [ordered]@{ idleMb = $thresholds.IdleMb; coldStartMs = $thresholds.ColdStartMs }
-    comparison               = $comparison
-    failures                 = @($failures)
-    verdict                  = $verdict
+    mode                    = $Mode
+    scenario                = $scenarioName
+    exePath                 = $ExePath
+    fixture                 = $fixture
+    fixtureEntries          = $fixtureEntries
+    coldStartMs             = $coldStartMs
+    idlePrivateWorkingSetMb = $idleMb
+    samplesMb               = @($samples)
+    processCount            = $procCount
+    processes               = @($lastProcesses)
+    thresholds              = [ordered]@{ idleMb = $thresholds.IdleMb; coldStartMs = $thresholds.ColdStartMs }
+    comparison              = $comparison
+    failures                = @($failures)
+    verdict                 = $verdict
 }
 
 Write-Output ""
-Write-Output "===== BuddyX perf ($Mode / $Scenario) ====="
+Write-Output "===== BuddyX perf ($Mode / $scenarioName) ====="
+Write-Output ("夹具              : {0}（{1} 项）" -f $fixture, $fixtureEntries)
 Write-Output ("冷启动            : {0} ms" -f $coldStartMs)
 Write-Output ("空闲专用工作集    : {0} MB  (采样: {1})" -f $idleMb, ($samples -join " / "))
 Write-Output ("进程数            : {0}" -f $procCount)
@@ -323,7 +416,7 @@ if ($null -ne $thresholds.IdleMb) {
     Write-Output ("阈值              : 空闲 ≤{0}MB / 冷启动 ≤{1}ms" -f $thresholds.IdleMb, $thresholds.ColdStartMs)
 }
 if ($null -ne $comparison) {
-    $suffix = if ($comparison.comparable) { "" } else { "（跨环境，仅供参考）" }
+    $suffix = if ($comparison.comparable) { "" } else { "（跨环境/跨口径，仅供参考）" }
     Write-Output ("相对基线          : 空闲 {0}% / 冷启动 {1}%{2}" -f $comparison.idleDeltaPercent, $comparison.coldDeltaPercent, $suffix)
 }
 if ($failures.Count -gt 0) {

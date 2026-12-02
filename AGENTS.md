@@ -36,7 +36,8 @@ pnpm test:rust      # cargo test：契约快照 + 契约校验单测
 pnpm lint           # ESLint（含 react-hooks / React Compiler 规则）
 pnpm format:check   # Prettier 排版检查（写回用 pnpm format）
 pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
-pnpm perf:check     # 本地性能硬门禁（release 构建后跑；≤110MB / ≤1.5s）
+pnpm perf:check     # 本地性能硬门禁（release 构建后跑；典型目录夹具，≤110MB / ≤1.5s）
+pnpm perf:check:large  # 10 万项夹具硬上限（≤150MB；夹具见 docs/ci-gates.md §3）
 ```
 
 - **改 IPC 契约要同时改两处**：Rust 权威定义 `src-tauri/src/contract/`，TS 镜像 `src/ipc/contract.ts`，快照在 `src-tauri/tests/fixtures/`。只改一边两侧测试都会红，流程见 `docs/ipc-contract.md`。
