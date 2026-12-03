@@ -1592,11 +1592,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           break;
         case "ArrowDown":
           event.preventDefault();
-          dispatch({ type: "moveCursor", delta: 1, extend: event.shiftKey });
+          dispatch({ type: "moveCursor", delta: 1, extend: event.shiftKey, reveal: true });
           break;
         case "ArrowUp":
           event.preventDefault();
-          dispatch({ type: "moveCursor", delta: -1, extend: event.shiftKey });
+          dispatch({ type: "moveCursor", delta: -1, extend: event.shiftKey, reveal: true });
           break;
         case "PageDown":
           event.preventDefault();
@@ -1604,6 +1604,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
             type: "moveCursor",
             delta: PAGE_JUMP,
             extend: event.shiftKey,
+            reveal: true,
           });
           break;
         case "PageUp":
@@ -1612,11 +1613,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
             type: "moveCursor",
             delta: -PAGE_JUMP,
             extend: event.shiftKey,
+            reveal: true,
           });
           break;
         case "Home":
           event.preventDefault();
-          dispatch({ type: "setCursor", index: 0, extend: event.shiftKey });
+          dispatch({ type: "setCursor", index: 0, extend: event.shiftKey, reveal: true });
           break;
         case "End":
           event.preventDefault();
@@ -1624,6 +1626,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
             type: "setCursor",
             index: state.total - 1,
             extend: event.shiftKey,
+            reveal: true,
           });
           break;
         case "Enter":

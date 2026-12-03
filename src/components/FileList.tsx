@@ -42,8 +42,8 @@ export function FileList({ pane }: { pane: PaneController }) {
   const status = resolveStatus(state);
   const paneTargetKey = pane.target ? targetKey(pane.target) : "";
 
-  // TanStack Virtual 返回的函数不满足 React Compiler 的可记忆化前提，编译器会跳过
-  // 记忆化本组件；虚拟列表的正确性依赖它自身的订阅机制，这里显式豁免。
+  // 虚拟列表靠 hook 自身的订阅驱动重渲染，不依赖本组件被记忆化（React Compiler
+  // 尚未接线），因此豁免 incompatible-library 规则。
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: state.total,
@@ -62,12 +62,22 @@ export function FileList({ pane }: { pane: PaneController }) {
     ensurePages(firstVisible, lastVisible);
   }, [ensurePages, firstVisible, lastVisible, retryNonce]);
 
-  // 键盘移动选中行时把它滚进视口，方向键不会把焦点带出屏幕。
+  // 只有键盘导航发来的意图才滚动：全选/鼠标选中只改选区，不该挪动视口（票 #73）。
+  // nonce 随标签各自计数；换标签时只更新基线，不把另一个标签的请求带进来。
+  const revealRef = useRef({ tabId, nonce: state.scrollToCursorNonce });
   useEffect(() => {
+    if (revealRef.current.tabId !== tabId) {
+      revealRef.current = { tabId, nonce: state.scrollToCursorNonce };
+      return;
+    }
+    if (revealRef.current.nonce === state.scrollToCursorNonce) {
+      return;
+    }
+    revealRef.current.nonce = state.scrollToCursorNonce;
     if (state.cursor !== null) {
       virtualizer.scrollToIndex(state.cursor, { align: "auto" });
     }
-  }, [state.cursor, virtualizer]);
+  }, [state.scrollToCursorNonce, state.cursor, tabId, virtualizer]);
 
   // 目录或排序变化回到顶部；栏内容换标签（含切栏、分屏交换）则还原该标签
   // 上次离开时的滚动位置。列表在加载态会短暂卸载，所以必须等到新的滚动
