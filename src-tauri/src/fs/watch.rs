@@ -5,6 +5,8 @@
 //!   独立线程，命令层只投递目标清单；失败降级成「手动刷新」，不重试风暴。
 //! - **一次突发合成一次刷新**：复制 100 个文件会打出成百上千个事件，去抖
 //!   窗口内按目录合并，前端只收到「哪个目录可能变了」。
+//! - **同一目录有最小通知间隔**：持续写入（如下载进当前目录）不能每秒触发
+//!   四次全量重扫；不足间隔的变化压到间隔满时合并发一次（票 #74）。
 //! - **只监听可见目录且非递归**：与「不建索引」的红线一致；进入子目录时
 //!   前端会重新下发目标清单，深层变化不需要常驻订阅。
 
@@ -21,6 +23,11 @@ use crate::fs::roots;
 
 /// 一次突发里的多次文件系统事件合并成同一个刷新窗口。
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// 同一目录两次通知之间的最小间隔（票 #74）。
+///
+/// 首次变化仍只等去抖窗口；之后不足这个间隔的变化压到间隔满时合并发一次。
+pub const MIN_NOTIFY_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// 同时监听的目录上限：分屏栏数的防御性上限，异常请求直接拒绝。
 pub const MAX_WATCH_TARGETS: usize = 8;
@@ -49,15 +56,29 @@ impl WatchService {
 
     /// 指定去抖窗口启动监听线程；测试用它把窗口拉长，避免时序抖动。
     ///
+    /// 同目录最小通知间隔取生产值 [`MIN_NOTIFY_INTERVAL`]。
+    ///
     /// # 错误
     /// 线程启动失败只记录本地日志：没有自动刷新不等于浏览不可用，
     /// 不能让启动期故障升级成整个应用不可开。
     pub fn with_debounce(sink: DirectoryChangeSink, debounce: Duration) -> Self {
+        Self::with_timing(sink, debounce, MIN_NOTIFY_INTERVAL)
+    }
+
+    /// 同时指定去抖窗口与同目录最小通知间隔（测试用短间隔验证节流）。
+    ///
+    /// # 错误
+    /// 线程启动失败只记录本地日志，不升级成启动期故障。
+    pub fn with_timing(
+        sink: DirectoryChangeSink,
+        debounce: Duration,
+        min_interval: Duration,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let events = commands.clone();
         let spawned = std::thread::Builder::new()
             .name("buddyx-directory-watch".to_owned())
-            .spawn(move || run_worker(receiver, events, sink, debounce));
+            .spawn(move || run_worker(receiver, events, sink, debounce, min_interval));
         if let Err(error) = spawned {
             eprintln!("[buddyx][watch] 监听线程启动失败：{error}");
         }
@@ -139,6 +160,7 @@ fn run_worker(
     events: Sender<WorkerMessage>,
     sink: DirectoryChangeSink,
     debounce: Duration,
+    min_interval: Duration,
 ) {
     let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         // 线程收尾后发送失败是正常现象，不产生日志噪音。
@@ -154,7 +176,10 @@ fn run_worker(
         dirty: BTreeSet::new(),
         degraded: BTreeSet::new(),
         deadline: None,
+        debounce_deadline: None,
+        last_sent: BTreeMap::new(),
         debounce,
+        min_interval,
         sink,
     };
     worker.run(receiver);
@@ -171,8 +196,14 @@ struct Worker {
     watched: BTreeMap<String, WatchedEntry>,
     dirty: BTreeSet<String>,
     degraded: BTreeSet<String>,
+    /// 下一次该醒来的时刻（去抖窗口与节流释放取较早者）。
     deadline: Option<Instant>,
+    /// 当前这批 pending 的去抖窗口到期时刻；flush 后清空。
+    debounce_deadline: Option<Instant>,
+    /// 每个目录上次发出通知的时刻；节流按目录独立计算。
+    last_sent: BTreeMap<String, Instant>,
     debounce: Duration,
+    min_interval: Duration,
     sink: DirectoryChangeSink,
 }
 
@@ -190,7 +221,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => self.flush(),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            self.arm();
+            self.schedule();
         }
     }
 
@@ -201,32 +232,93 @@ impl Worker {
         }
     }
 
-    /// 有待发事件时点燃去抖窗口；窗口已点燃则不改期（先到先发）。
-    fn arm(&mut self) {
-        let pending = !self.dirty.is_empty() || !self.degraded.is_empty();
-        if pending && self.deadline.is_none() {
-            self.deadline = Some(Instant::now() + self.debounce);
+    /// 计算下一次唤醒时刻：去抖窗口与「按目录节流」的释放时刻取较早者（票 #74）。
+    fn schedule(&mut self) {
+        let now = Instant::now();
+        if self.dirty.is_empty() && self.degraded.is_empty() {
+            self.deadline = None;
+            return;
+        }
+        let mut earliest = self.debounce_deadline;
+        for key in self.dirty.iter().chain(self.degraded.iter()) {
+            if let Some(last) = self.last_sent.get(key) {
+                let release = *last + self.min_interval;
+                if release > now {
+                    earliest = Some(earliest.map_or(release, |current| current.min(release)));
+                }
+            }
+        }
+        self.deadline = Some(earliest.unwrap_or(now));
+    }
+
+    /// 记一条待发变化：去抖窗口只在「本批第一条」时点燃，先到先发。
+    fn mark_pending(&mut self, key: String, degraded: bool) {
+        if self.debounce_deadline.is_none() {
+            self.debounce_deadline = Some(Instant::now() + self.debounce);
+        }
+        if degraded {
+            self.degraded.insert(key);
+        } else {
+            self.dirty.insert(key);
         }
     }
 
-    /// 把当前窗口内累计的变化合并成一次通知。
+    fn due(&self, key: &str, now: Instant) -> bool {
+        match self.last_sent.get(key) {
+            Some(last) => now.duration_since(*last) >= self.min_interval,
+            None => true,
+        }
+    }
+
+    /// 把到期的变化合并成一次通知；未到最小间隔的目录留到间隔满再发。
     fn flush(&mut self) {
-        self.deadline = None;
+        let now = Instant::now();
+        if self
+            .debounce_deadline
+            .is_some_and(|deadline| deadline > now)
+        {
+            return;
+        }
         if self.dirty.is_empty() && self.degraded.is_empty() {
+            self.debounce_deadline = None;
             return;
         }
 
+        let mut ready_dirty = BTreeSet::new();
+        let mut deferred_dirty = BTreeSet::new();
+        for key in std::mem::take(&mut self.dirty) {
+            if self.due(&key, now) {
+                ready_dirty.insert(key);
+            } else {
+                deferred_dirty.insert(key);
+            }
+        }
+        let mut ready_degraded = BTreeSet::new();
+        let mut deferred_degraded = BTreeSet::new();
+        for key in std::mem::take(&mut self.degraded) {
+            if self.due(&key, now) {
+                ready_degraded.insert(key);
+            } else {
+                deferred_degraded.insert(key);
+            }
+        }
+        self.debounce_deadline = None;
+        self.dirty = deferred_dirty;
+        self.degraded = deferred_degraded;
+
+        if ready_dirty.is_empty() && ready_degraded.is_empty() {
+            return;
+        }
         let change = DirectoryChange {
-            changed: self.targets_of(&self.dirty),
-            degraded: self.targets_of(&self.degraded),
+            changed: self.targets_of(&ready_dirty),
+            degraded: self.targets_of(&ready_degraded),
         };
-        self.dirty.clear();
-        self.degraded.clear();
-
-        if change.changed.is_empty() && change.degraded.is_empty() {
-            return;
+        for key in ready_dirty.iter().chain(ready_degraded.iter()) {
+            self.last_sent.insert(key.clone(), now);
         }
-        (self.sink)(change);
+        if !change.changed.is_empty() || !change.degraded.is_empty() {
+            (self.sink)(change);
+        }
     }
 
     fn targets_of(&self, keys: &BTreeSet<String>) -> Vec<DirTarget> {
@@ -263,6 +355,7 @@ impl Worker {
             }
             self.degraded.remove(&key);
             self.dirty.remove(&key);
+            self.last_sent.remove(&key);
         }
 
         for (key, entry) in wanted {
@@ -284,7 +377,7 @@ impl Worker {
             if subscribed {
                 self.degraded.remove(&key);
             } else {
-                self.degraded.insert(key.clone());
+                self.mark_pending(key.clone(), true);
             }
             self.watched.insert(
                 key,
@@ -318,22 +411,24 @@ impl Worker {
     }
 
     fn mark_event(&mut self, event: &Event) {
-        if event.paths.is_empty() {
-            for key in self.watched.keys() {
-                self.dirty.insert(key.clone());
-            }
-            return;
-        }
-
-        for path in &event.paths {
-            for (key, entry) in &self.watched {
-                let Some(watched) = entry.path.as_ref() else {
-                    continue;
-                };
-                if path == watched || path.starts_with(watched) {
-                    self.dirty.insert(key.clone());
+        let affected: Vec<String> = if event.paths.is_empty() {
+            self.watched.keys().cloned().collect()
+        } else {
+            let mut keys = Vec::new();
+            for path in &event.paths {
+                for (key, entry) in &self.watched {
+                    let Some(watched) = entry.path.as_ref() else {
+                        continue;
+                    };
+                    if path == watched || path.starts_with(watched) {
+                        keys.push(key.clone());
+                    }
                 }
             }
+            keys
+        };
+        for key in affected {
+            self.mark_pending(key, false);
         }
     }
 
@@ -363,7 +458,7 @@ impl Worker {
             if let Some(path) = self.watched.get(&key).and_then(|entry| entry.path.clone()) {
                 self.unwatch(&path);
             }
-            self.degraded.insert(key);
+            self.mark_pending(key, true);
         }
     }
 }

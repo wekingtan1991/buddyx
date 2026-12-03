@@ -83,6 +83,59 @@ fn throttles_a_burst_of_changes_into_a_single_refresh() {
 }
 
 #[test]
+fn defers_changes_within_the_min_interval_into_one_notification() {
+    // 票 #74：持续写入不能每秒打四次全量重扫。这里用短间隔把生产 1000ms
+    // 的语义压缩进几秒，断言的是「按目录节流」而不是具体毫秒数。
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    let (sender, receiver) = mpsc::channel();
+    let sink = Arc::new(move |change: DirectoryChange| {
+        let _ = sender.send((Instant::now(), change));
+    });
+    let service =
+        WatchService::with_timing(sink, Duration::from_millis(80), Duration::from_millis(500));
+    service
+        .set_targets(vec![target.clone()])
+        .expect("订阅临时目录");
+
+    let started = Instant::now();
+    write_file(dir.path(), "first.txt");
+    let (first_at, first) = receiver
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("首次变化应触发刷新");
+    assert!(first.changed.contains(&target));
+    assert!(
+        first_at.duration_since(started) < Duration::from_millis(500),
+        "首次变化只等去抖窗口，不该被最小间隔推迟"
+    );
+
+    let mut received = vec![first_at];
+    let mut index = 0;
+    while Instant::now() < first_at + Duration::from_millis(1_200) {
+        write_file(dir.path(), &format!("持续-{index}.txt"));
+        index += 1;
+        if let Ok((at, _)) = receiver.recv_timeout(Duration::from_millis(60)) {
+            received.push(at);
+        }
+    }
+    while let Ok((at, _)) = receiver.recv_timeout(Duration::from_millis(120)) {
+        received.push(at);
+    }
+
+    assert!(
+        received.len() <= 3,
+        "500ms 最小间隔下 1.2s 持续写入最多 3 次通知，实际 {} 次",
+        received.len()
+    );
+    for pair in received.windows(2) {
+        assert!(
+            pair[1].duration_since(pair[0]) >= Duration::from_millis(400),
+            "同目录两次通知的间隔不得短于最小间隔（留 100ms 抖动余量）"
+        );
+    }
+}
+
+#[test]
 fn reports_rename_and_delete_as_directory_changes() {
     let dir = temp_dir();
     let file = dir.path().join("before.txt");

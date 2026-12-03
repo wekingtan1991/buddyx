@@ -33,6 +33,16 @@ export const MAX_CACHED_PAGES = 8;
 export type BootPhase = "loading" | "ready" | "failed";
 export type ListingPhase = "loading" | "ready" | "error";
 
+/**
+ * 一页缓存及其所属 generation（票 #74）。
+ *
+ * 同目录刷新只换代不清页：旧页先留在原位显示，滚到时再按新代重取。
+ */
+export interface CachedPage {
+  entries: EntrySummary[];
+  generation: number;
+}
+
 /** Ctrl+L 聚焦请求：nonce 变化触发地址栏进入编辑态，text 是当时的显示文本。 */
 export interface AddressFocusRequest {
   nonce: number;
@@ -80,8 +90,15 @@ export interface BrowserState {
    * 若干页」而不是两份快照拼起来的。`selectionIntent` 用它组 `expectedRevision`。
    */
   revision: string | null;
-  /** 页序号 → 该页条目（LRU 上限见 `MAX_CACHED_PAGES`）。 */
-  pages: ReadonlyMap<number, EntrySummary[]>;
+  /**
+   * 采纳 `revision` 的 generation（票 #74）。
+   *
+   * 刷新会保留旧 `revision` 供「新页指纹是否变化」比对，但只有本代的第一页
+   * 才树立新基准；`revisionGeneration !== generation` 就是「本代还没定基准」。
+   */
+  revisionGeneration: number | null;
+  /** 页序号 → 该页条目与拉取时的 generation（LRU 上限见 `MAX_CACHED_PAGES`）。 */
+  pages: ReadonlyMap<number, CachedPage>;
   phase: ListingPhase;
   error: IpcError | null;
   /** 键盘焦点所在行；null 表示未选中。 */
@@ -109,6 +126,8 @@ export type BrowserAction =
   | { type: "retry" }
   /** 同一目录重新拉取（删除/重命名/新建/撤销后刷新）。 */
   | { type: "refresh" }
+  /** 后端判定选区过期：整表重拉，选区与位置都不再可信。 */
+  | { type: "refreshExpired" }
   /** `reveal` 只由键盘导航置位：请求列表把移动后的光标滚进视口（票 #73）。 */
   | { type: "moveCursor"; delta: number; extend: boolean; reveal?: boolean }
   | { type: "setCursor"; index: number; extend: boolean; reveal?: boolean }
@@ -130,6 +149,7 @@ export const initialBrowserState: BrowserState = {
   generation: 0,
   total: 0,
   revision: null,
+  revisionGeneration: null,
   pages: new Map(),
   phase: "loading",
   error: null,
@@ -236,11 +256,17 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         return state;
       }
 
+      // 刷新一代的第一页决定新基准：与刷新前的指纹相同说明目录其实没变，
+      // 选区仍对得上；不同则行号已经错位，宁可清空也不按过期行号动手。
+      const startsNewGeneration = state.revisionGeneration !== state.generation;
+      const selectionInvalidated =
+        startsNewGeneration && state.revision !== null && state.revision !== action.page.revision;
+
       // Map 的插入顺序就是 LRU 顺序：重设已存在的页会把它挪到队尾。
       const pages = new Map(state.pages);
       const pageIndex = Math.floor(action.offset / PAGE_SIZE);
       pages.delete(pageIndex);
-      pages.set(pageIndex, action.page.entries);
+      pages.set(pageIndex, { entries: action.page.entries, generation: action.generation });
       while (pages.size > MAX_CACHED_PAGES) {
         const oldest = pages.keys().next();
         if (oldest.done) {
@@ -252,11 +278,12 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       return {
         ...state,
         pages,
-        revision: state.revision ?? action.page.revision,
+        revision: action.page.revision,
+        revisionGeneration: state.generation,
         total: action.page.total,
         phase: "ready",
-        cursor: clampToTotal(state.cursor, action.page.total),
-        anchor: clampToTotal(state.anchor, action.page.total),
+        cursor: selectionInvalidated ? null : clampToTotal(state.cursor, action.page.total),
+        anchor: selectionInvalidated ? null : clampToTotal(state.anchor, action.page.total),
       };
     }
 
@@ -279,7 +306,20 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       };
 
     case "refresh":
-      // 文件系统已经变了：缓存与选区都可能指向已不存在的条目，整体重拉。
+      // 同目录刷新（票 #74）：换代让可见窗口重拉，但不清页、不清 total、
+      // 不动滚动位置——加载态一出现，虚拟列表就会卸载并把用户弹回顶部。
+      // 旧页带着旧 generation 留在原位，滚到时由 ensurePages 取新页；
+      // revision 暂时保留旧值，等本代第一页到达再决定选区是否还成立。
+      return state.historyIndex < 0
+        ? state
+        : {
+            ...state,
+            generation: state.generation + 1,
+            error: null,
+          };
+
+    case "refreshExpired":
+      // 后端已判定行号过期：这里没有「目录其实没变」的余地，整表重拉。
       return resetListing(state);
 
     case "moveCursor": {
@@ -327,11 +367,11 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
 /** 取某一行对应的条目；该页尚未加载时返回 `undefined`（渲染占位行）。 */
 export function entryAt(
-  pages: ReadonlyMap<number, EntrySummary[]>,
+  pages: ReadonlyMap<number, CachedPage>,
   index: number,
 ): EntrySummary | undefined {
   const page = pages.get(Math.floor(index / PAGE_SIZE));
-  return page?.[index % PAGE_SIZE];
+  return page?.entries[index % PAGE_SIZE];
 }
 
 /** 当前目录意图；`null` 表示还没有可浏览的目录（无盘符或启动失败）。 */
@@ -414,16 +454,18 @@ export function selectionIntent(state: BrowserState): SelectionIntent | null {
 }
 
 /**
- * 该页是否属于当前 generation 已采纳的那份快照（票 #70）。
+ * 该页是否属于当前 generation 已采纳的那份快照（票 #70 / #74）。
  *
- * 首个到达的页决定本 generation 的 `revision`；此后不同源的页一律丢弃。
- * 判断抽成函数是为了让 reducer 与「监听降级时补刷新」的副作用共用同一口径。
+ * 本代还没有基准页时（换目录后，或刚同目录刷新完）第一页无条件采纳；
+ * 基准确立后不同源的页一律丢弃。旧 generation 的 `revision` 只用于比对，
+ * 不参与同源判断，否则「目录真的变了」的首次刷新会被自己挡回去。
+ * reducer 与「监听降级时补刷新」的副作用共用这一个口径。
  */
 export function pageBelongsToSnapshot(
-  state: Pick<BrowserState, "revision">,
+  state: Pick<BrowserState, "generation" | "revision" | "revisionGeneration">,
   page: DirListingPage,
 ): boolean {
-  return state.revision === null || state.revision === page.revision;
+  return state.revisionGeneration !== state.generation || state.revision === page.revision;
 }
 
 /**
@@ -501,6 +543,7 @@ function resetListing(state: BrowserState): BrowserState {
     generation: state.generation + 1,
     total: 0,
     revision: null,
+    revisionGeneration: null,
     pages: new Map(),
     phase: "loading",
     error: null,

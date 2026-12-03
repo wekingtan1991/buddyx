@@ -94,7 +94,8 @@
 - **长度上限**：`MAX_FILTER_LEN = 256`（字符数）；超限 `CONTRACT_VIOLATION` / `ipc.error.filterTooLong`，含 `\0` 判 `ipc.error.filterInvalid`。
 - **只监听可见目录**：前端按可见栏（未分屏 = 活动栏）调 `set_watched_directories(targets)`，后端子线程用 `notify` 非递归订阅；清单外的订阅会被摘掉。同目录多栏去重后只订阅一次。
 - **去抖**：一次突发（复制 100 个文件会打出成百上千个事件）在 250ms 窗口内按目录合并，前端最多收一次刷新；不重试、不轮询。
-- **事件**：`buddyx://directory-changed` 下发 `DirectoryChange { changed, degraded }`——只有逻辑目标，没有路径、没有事件明细。前端按目标匹配标签刷新，保留过滤词与滚动位置。
+- **同目录最小间隔**（票 #74）：工作循环按目录记上次发出时刻；距上次不足 1000ms 的变化压到满 1000ms 再合并发一次，首次变化仍只等 250ms 去抖。持续写入（如下载进当前目录）不会每秒触发多次全量重扫。
+- **事件**：`buddyx://directory-changed` 下发 `DirectoryChange { changed, degraded }`——只有逻辑目标，没有路径、没有事件明细。前端按目标匹配标签刷新，保留过滤词与滚动位置；同目录刷新只换代重拉可见窗口，不清缓存页、不显示加载态（票 #74）。
 - **断连降级**：网络盘断连、路径打不开时订阅失败只进 `degraded`，前端状态栏提示「自动刷新已暂停」，列表与手动操作照常；重新进入目录或重试才会再次尝试订阅。命令是异步 + `spawn_blocking`，订阅阻塞不会冻结 UI。
 - **上限**：同时监听 ≤ `MAX_WATCH_TARGETS`（8）个目录，超限 `ipc.error.watchTargetLimit`。
 
