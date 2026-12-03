@@ -11,8 +11,8 @@ use buddyx_lib::contract::{
     MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome,
     NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
     OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor,
-    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
-    StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
+    RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey,
+    SortSpec, StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
     UndoOutcome, UndoState, ViewRange,
 };
 
@@ -92,10 +92,18 @@ fn sample_home() -> BrowserHome {
             RootDescriptor {
                 id: "drive-c".to_owned(),
                 label: "C:".to_owned(),
+                kind: RootKind::Drive,
             },
             RootDescriptor {
                 id: "drive-d".to_owned(),
                 label: "D:".to_owned(),
+                kind: RootKind::Drive,
+            },
+            // UNC 共享根：标识是不透明编码，展示文案是用户可读的完整地址。
+            RootDescriptor {
+                id: "unc-6e61735c7368617265".to_owned(),
+                label: "\\\\nas\\share".to_owned(),
+                kind: RootKind::Unc,
             },
         ],
         initial_target: Some(DirTarget {
@@ -132,6 +140,11 @@ fn sample_view() -> NavigationTargetView {
         target: DirTarget {
             root_id: "drive-c".to_owned(),
             segments: vec!["Users".to_owned(), "示例 用户".to_owned()],
+        },
+        root: RootDescriptor {
+            id: "drive-c".to_owned(),
+            label: "C:".to_owned(),
+            kind: RootKind::Drive,
         },
         display_path: "C:\\Users\\示例 用户".to_owned(),
     }
@@ -249,6 +262,7 @@ fn sample_operation_request() -> FileOperationRequest {
         ],
         range: None,
         conflict_policy: Default::default(),
+        allow_permanent_overwrite: false,
     }
 }
 
@@ -285,6 +299,7 @@ fn sample_operation_request_range() -> FileOperationRequest {
             filter: Some("报告 😀".to_owned()),
         }),
         conflict_policy: Default::default(),
+        allow_permanent_overwrite: false,
     }
 }
 
@@ -864,6 +879,7 @@ macro_rules! enum_tags {
 
 fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
     BTreeMap::from([
+        ("RootKind".to_owned(), enum_tags!(RootKind: Drive, Unc)),
         (
             "SortKey".to_owned(),
             enum_tags!(SortKey: Name, Modified, Kind, Size),

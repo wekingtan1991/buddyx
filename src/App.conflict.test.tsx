@@ -65,6 +65,37 @@ describe("粘贴冲突与删除强确认", () => {
     expect(stub.operations[0].conflictPolicy?.overrides["file-a"]).toBe("overwrite");
   });
 
+  it("网络目的地覆盖：勾选不可恢复才提交，且带 allowPermanentOverwrite", async () => {
+    const stub = createBrowserStub();
+    stub.conflictProbe = {
+      conflicts: [{ entryId: "file-a", name: "a.txt" }],
+      medium: "network",
+    };
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "c", ctrlKey: true });
+    fireEvent.doubleClick(screen.getByText("docs"));
+    await screen.findByText("共 1 项");
+    fireEvent.keyDown(window, { key: "v", ctrlKey: true });
+
+    const dialog = await screen.findByRole("dialog");
+    // 网络目的地：对话框先明示旧文件不可恢复。
+    expect(dialog.textContent).toContain("覆盖时旧文件直接删除");
+
+    fireEvent.click(screen.getByRole("button", { name: "覆盖（旧文件可撤销还原）" }));
+    const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "确认处理" });
+    expect(confirm.disabled).toBe(true);
+    expect(stub.operations).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(stub.operations).toHaveLength(1));
+    expect(stub.operations[0].allowPermanentOverwrite).toBe(true);
+  });
+
   it("取消冲突对话框不提交任何操作", async () => {
     const stub = createBrowserStub();
     stub.conflictProbe = {

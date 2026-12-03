@@ -117,7 +117,8 @@ function App({ client = ipcClient }: AppProps) {
       {browser.conflictPrompt ? (
         <ConflictDialog
           conflicts={browser.conflictPrompt.conflicts}
-          onResolve={(policy) => void browser.resolveConflicts(policy)}
+          permanentOverwrite={browser.conflictPrompt.medium === "network"}
+          onResolve={(policy, acknowledged) => void browser.resolveConflicts(policy, acknowledged)}
           onCancel={browser.cancelConflicts}
         />
       ) : null}

@@ -72,6 +72,9 @@ impl WatchService {
     /// 目标超过 [`MAX_WATCH_TARGETS`] 或不合契约返回 `CONTRACT_VIOLATION`；
     /// 监听线程不可用返回 `IO_ERROR`。单个目录订阅失败不报错，走
     /// `DirectoryChange.degraded` 降级通知。
+    ///
+    /// 解析不出路径的目标（UNC 共享断连）同样只降级它自己（票 #55）：整批
+    /// 拒绝会让分屏里另一栏的本地目录也失去自动刷新，而那一栏根本没问题。
     pub fn set_targets(&self, targets: Vec<DirTarget>) -> Result<(), IpcError> {
         if targets.len() > MAX_WATCH_TARGETS {
             return Err(IpcError::contract_violation("ipc.error.watchTargetLimit")
@@ -80,8 +83,11 @@ impl WatchService {
 
         let mut resolved = Vec::with_capacity(targets.len());
         for target in targets {
+            // 契约违规整批拒绝：那是前端构造错了，不是运行期事实。
             validate_target(&target)?;
-            let path = roots::resolve_target(&target)?;
+            // 解析失败（UNC 根断连后就是 NOT_FOUND）只影响这一个目标：把它
+            // 一并送进 worker 按降级处理，其余目标照常订阅。
+            let path = roots::resolve_target(&target).ok();
             resolved.push(WatchedTarget { target, path });
         }
 
@@ -111,9 +117,13 @@ impl std::fmt::Debug for WatchService {
 }
 
 /// 一个逻辑目标 + 它的真实路径（路径不跨 IPC）。
+///
+/// `path` 为 `None` 表示这一刻解析不出来（UNC 根断连后 `resolve_target` 就会
+/// 失败）。这种目标仍要送进 worker：它是「订阅已降级」的事实来源，直接丢掉
+/// 等于让前端永远收不到降级通知（票 #55）。
 struct WatchedTarget {
     target: DirTarget,
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 enum WorkerMessage {
@@ -152,7 +162,7 @@ fn run_worker(
 
 struct WatchedEntry {
     target: DirTarget,
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 struct Worker {
@@ -240,10 +250,15 @@ impl Worker {
             .cloned()
             .collect();
         for key in stale {
-            if let Some(entry) = self.watched.remove(&key) {
-                let still_used = self.watched.values().any(|other| other.path == entry.path);
+            if let Some(entry) = self.watched.remove(&key)
+                && let Some(path) = entry.path
+            {
+                let still_used = self
+                    .watched
+                    .values()
+                    .any(|other| other.path.as_ref() == Some(&path));
                 if !still_used {
-                    self.unwatch(&entry.path);
+                    self.unwatch(&path);
                 }
             }
             self.degraded.remove(&key);
@@ -258,7 +273,14 @@ impl Worker {
             if !retry {
                 continue;
             }
-            let subscribed = self.subscribe(&entry.path);
+            // 解析不出路径的目标没有句柄可订阅，直接记降级；其余目标不受影响。
+            let subscribed = match entry.path.as_deref() {
+                Some(path) => self.subscribe(path),
+                None => {
+                    eprintln!("[buddyx][watch] 目标当前不可解析，降级为手动刷新");
+                    false
+                }
+            };
             if subscribed {
                 self.degraded.remove(&key);
             } else {
@@ -305,7 +327,10 @@ impl Worker {
 
         for path in &event.paths {
             for (key, entry) in &self.watched {
-                if path == &entry.path || path.starts_with(&entry.path) {
+                let Some(watched) = entry.path.as_ref() else {
+                    continue;
+                };
+                if path == watched || path.starts_with(watched) {
                     self.dirty.insert(key.clone());
                 }
             }
@@ -321,10 +346,13 @@ impl Worker {
             self.watched
                 .iter()
                 .filter(|(_, entry)| {
+                    let Some(watched) = entry.path.as_ref() else {
+                        return true;
+                    };
                     error
                         .paths
                         .iter()
-                        .any(|path| path == &entry.path || path.starts_with(&entry.path))
+                        .any(|path| path == watched || path.starts_with(watched))
                 })
                 .map(|(key, _)| key.clone())
                 .collect()
@@ -332,8 +360,7 @@ impl Worker {
 
         for key in affected {
             // 摘掉坏订阅，避免对已失效的句柄反复操作拖慢工作线程。
-            if let Some(entry) = self.watched.get(&key) {
-                let path = entry.path.clone();
+            if let Some(path) = self.watched.get(&key).and_then(|entry| entry.path.clone()) {
                 self.unwatch(&path);
             }
             self.degraded.insert(key);

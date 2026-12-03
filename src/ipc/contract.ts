@@ -78,10 +78,19 @@ export interface DirListingRequest {
   filter?: string | null;
 }
 
-/** 后端发放的浏览根（M0 为盘符根）。`label` 是语言无关标签，如 `C:`。 */
+/** 浏览根的种类：盘符根 / UNC 共享根（票 #55）。 */
+export type RootKind = "drive" | "unc";
+
+/**
+ * 后端发放的浏览根。
+ *
+ * `label` 是语言无关标签：盘符根是 `C:`，UNC 共享根是 `\\server\share`。
+ * 展示文案按 `kind` 选模板，前端不解析 `id`（UNC 标识是不透明编码）。
+ */
 export interface RootDescriptor {
   id: string;
   label: string;
+  kind: RootKind;
 }
 
 /** 侧栏快速访问项：`labelKey` 由前端查 i18n 文案，目标仍是逻辑标识。 */
@@ -95,9 +104,12 @@ export interface QuickAccessEntry {
  * 地址栏命令的返回值。
  *
  * `displayPath` 由 Rust 生成：前端不拼路径、不假设分隔符（coding-standards §7）。
+ * `root` 是目标所属根的描述符：UNC 根是用户临时敲进来的，启动根清单里没有它，
+ * 后端随导航结果带回来，前端据此登记（票 #55）。
  */
 export interface NavigationTargetView {
   target: DirTarget;
+  root: RootDescriptor;
   displayPath: string;
 }
 
@@ -238,6 +250,13 @@ export interface FileOperationRequest {
   range?: ViewRange | null;
   /** 缺省时后端按 `skip` 处理（兼容票 #10 的旧前端）。 */
   conflictPolicy?: ConflictPolicy;
+  /**
+   * 网络目的地上的覆盖是否已获强确认（票 #55）。
+   *
+   * 网络盘 / UNC 到本机是跨卷，旧文件不能进暂存区（等于整份下载再上传），
+   * 所以那边的覆盖不可撤销，必须先弹「旧文件不可恢复」再置 true。
+   */
+  allowPermanentOverwrite?: boolean;
 }
 
 /** 提交回执：操作已在后台排队，用 operationId 订阅进度/取消。 */

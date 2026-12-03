@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use crate::contract::{
     ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, EntryKind, FailureKind,
     FileOperationRequest, IpcError, OperationFailure, OperationKind, OperationProgress,
-    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, TransactionState,
+    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, StorageMedium, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
@@ -74,12 +74,63 @@ pub struct ExecutionOutcome {
     pub undo_degraded: bool,
 }
 
+/// 目的地是否允许把被覆盖的旧文件搬进暂存区（票 #55）。
+///
+/// 网络盘 / UNC 到本机是跨卷：把旧文件「暂存」到 `%LOCALAPPDATA%` 等于整份
+/// 下载再上传，流量翻倍、大文件还会撞 512 MiB 上限。所以那边的覆盖直接接管，
+/// 旧文件一去不回——与删除的强确认语义对称（ADR-0003 的介质例外），必须先
+/// 拿到 `allow_permanent_overwrite` 才放行。
+///
+/// 返回 `Ok(false)` 表示本次操作不备份覆盖，执行器会把撤销标记为降级。
+///
+/// # 错误
+/// 网络目的地 + 可能覆盖 + 没拿到强确认 → `ipc.error.operation.needsPermanentConfirmation`。
+pub fn destination_backs_up_overwrites(request: &FileOperationRequest) -> Result<bool, IpcError> {
+    let root = roots::resolve_target(&request.destination)?;
+    if media::medium_of(&root) != StorageMedium::Network {
+        return Ok(true);
+    }
+    if request.conflict_policy.may_overwrite() && !request.allow_permanent_overwrite {
+        return Err(IpcError::contract_violation(
+            "ipc.error.operation.needsPermanentConfirmation",
+        ));
+    }
+    Ok(false)
+}
+
+/// 覆盖备份策略：会话级暂存区 + 这一趟要不要真的备份被覆盖的旧文件。
+///
+/// 网络盘 / UNC 目的地不备份（票 #55）：跨卷「备份」等于把旧文件整份下载到
+/// 本机再上传新文件，流量翻倍还受 512 MiB 上限约束；那边的覆盖直接接管目标，
+/// 旧文件不可恢复，与删除的强确认语义对称（ADR-0003 介质例外）。
+#[derive(Debug, Clone, Copy)]
+pub struct OverwriteBackup<'a> {
+    pub area: &'a StagingArea,
+    /// `false`：覆盖不搬旧文件进暂存区，撤销必然降级。
+    pub backup: bool,
+}
+
+impl<'a> OverwriteBackup<'a> {
+    /// 固定盘等可跨卷快速 rename 的目的地：照旧备份，覆盖可撤销。
+    pub fn staged(area: &'a StagingArea) -> Self {
+        Self { area, backup: true }
+    }
+
+    /// 网络目的地：不备份，覆盖不可撤销。
+    pub fn direct(area: &'a StagingArea) -> Self {
+        Self {
+            area,
+            backup: false,
+        }
+    }
+}
+
 /// 对一组已解析条目执行复制或移动（票 #12：带同名冲突策略）。
 ///
 /// # 参数
 /// `cancel` 由调用方持有，置为 `true` 后执行器在下一个条目边界停止；已完成的
 /// 条目不会回滚（回滚是撤销栈的职责）。`on_progress` 在每个条目边界收到快照。
-/// `staging` 是会话级暂存区，`policy` 决定同名冲突怎么处理。
+/// `overwrite` 决定覆盖时旧文件进不进暂存区，`policy` 决定同名冲突怎么处理。
 ///
 /// # 返回
 /// 进度快照 + 成功条目明细（含被覆盖旧文件的备份句柄）。任何条目失败都会
@@ -89,7 +140,7 @@ pub fn execute<F>(
     kind: OperationKind,
     entries: &[ResolvedEntry],
     cancel: &AtomicBool,
-    staging: &StagingArea,
+    overwrite: OverwriteBackup<'_>,
     policy: &ConflictPolicy,
     mut on_progress: F,
 ) -> ExecutionOutcome
@@ -155,28 +206,29 @@ where
         //
         // 票 #69：先按大小做预算，超出双上限就整步降级。不能等 stage 登记
         // 后再被 enforce_limits 淘汰——那会在新文件写入前删掉旧文件。
-        let staged = if conflict && resolution == ConflictResolution::Overwrite {
-            if staging_degraded || !staging.is_available() {
+        let staged = if conflict && resolution == ConflictResolution::Overwrite && overwrite.backup
+        {
+            if staging_degraded || !overwrite.area.is_available() {
                 staging_degraded = true;
-                if drop_all_staged(staging, &mut completed_entries) {
+                if drop_all_staged(overwrite.area, &mut completed_entries) {
                     overwrite_undo_degraded = true;
                 }
                 None
             } else {
                 match StagingArea::measure(&entry.destination) {
                     Ok(bytes) => {
-                        let usage = staging.usage();
+                        let usage = overwrite.area.usage();
                         let exceeds = bytes > STAGING_MAX_BYTES
                             || u64::from(usage.items) + 1 > u64::from(STAGING_MAX_ITEMS)
                             || usage.bytes.saturating_add(bytes) > STAGING_MAX_BYTES;
                         if exceeds {
                             staging_degraded = true;
-                            if drop_all_staged(staging, &mut completed_entries) {
+                            if drop_all_staged(overwrite.area, &mut completed_entries) {
                                 overwrite_undo_degraded = true;
                             }
                             None
                         } else {
-                            match staging.stage(
+                            match overwrite.area.stage(
                                 &format!("{operation_id}#{index}"),
                                 &entry.destination,
                                 &entry.name,
@@ -276,7 +328,7 @@ where
                     if resolution == ConflictResolution::Overwrite {
                         remove_partial_destination(&destination);
                     }
-                    if let Err(error) = staging.restore(&backup.key, &entry.destination) {
+                    if let Err(error) = overwrite.area.restore(&backup.key, &entry.destination) {
                         // 还原失败不能静默：旧文件仍在暂存区，账本有记录。
                         eprintln!(
                             "[buddyx][operation] restore overwritten failed: \
@@ -920,7 +972,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |snapshot| snapshots.borrow_mut().push((*snapshot).clone()),
         )
@@ -955,7 +1007,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |_| {},
         )
@@ -988,7 +1040,7 @@ mod tests {
             OperationKind::Move,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |_| {},
         )
@@ -1020,7 +1072,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &cancel,
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |snapshot| {
                 if snapshot.completed == 1 {
@@ -1054,7 +1106,7 @@ mod tests {
             OperationKind::Copy,
             &[item],
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |_| {},
         )
@@ -1086,7 +1138,7 @@ mod tests {
             OperationKind::Copy,
             &[item],
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |snapshot| {
                 // on_child 在读取子项元数据后、实际复制前上报名字；此刻移走源文件，
@@ -1129,7 +1181,7 @@ mod tests {
             OperationKind::Copy,
             &[item],
             &cancel,
-            &staging,
+            OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
             |snapshot| {
                 if snapshot.current_name.ends_with(".txt") {
@@ -1170,7 +1222,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &policy,
             |_| {},
         );
@@ -1207,7 +1259,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &policy,
             |_| {},
         );
@@ -1355,7 +1407,7 @@ mod tests {
             OperationKind::Copy,
             &entries,
             &AtomicBool::new(false),
-            &staging,
+            OverwriteBackup::staged(&staging),
             &policy,
             |_| {},
         );
@@ -1400,7 +1452,54 @@ mod tests {
                 .collect(),
             range: None,
             conflict_policy: ConflictPolicy::default(),
+            allow_permanent_overwrite: false,
         }
+    }
+
+    #[test]
+    fn network_destination_overwrite_needs_explicit_confirmation() {
+        let unc =
+            crate::fs::roots::target_from_path(Path::new(r"\\nas\share")).expect("UNC 目标可解析");
+
+        let mut request =
+            operation_request(("drive-c", &["Users"]), ("drive-c", &["归档"]), &["a.txt"]);
+        request.destination = unc;
+        request.conflict_policy = ConflictPolicy {
+            default: ConflictResolution::Overwrite,
+            overrides: std::collections::BTreeMap::new(),
+        };
+
+        // 没强确认：一个字节都不许动。
+        let error = destination_backs_up_overwrites(&request).expect_err("未确认的覆盖必须被拒");
+        assert_eq!(
+            error.message_key,
+            "ipc.error.operation.needsPermanentConfirmation"
+        );
+
+        // 确认之后放行，但不再搬旧文件进暂存区（跨卷备份 = 流量翻倍）。
+        request.allow_permanent_overwrite = true;
+        assert!(
+            !destination_backs_up_overwrites(&request).expect("确认后放行"),
+            "网络目的地的覆盖不备份"
+        );
+
+        // 策略里不会覆盖时不需要确认。
+        request.allow_permanent_overwrite = false;
+        request.conflict_policy = ConflictPolicy {
+            default: ConflictResolution::KeepBoth,
+            overrides: std::collections::BTreeMap::new(),
+        };
+        assert!(!destination_backs_up_overwrites(&request).expect("不覆盖时无需确认"));
+    }
+
+    #[test]
+    fn local_destination_keeps_the_overwrite_backup() {
+        let request =
+            operation_request(("drive-c", &["Users"]), ("drive-c", &["归档"]), &["a.txt"]);
+        assert!(
+            destination_backs_up_overwrites(&request).expect("固定盘不需要确认"),
+            "固定盘的覆盖必须照旧进暂存区"
+        );
     }
 
     #[test]

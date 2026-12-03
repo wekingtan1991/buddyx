@@ -19,6 +19,7 @@ import type {
   OperationProgress,
   PageRequest,
   RenameRequest,
+  RootDescriptor,
   UndoOutcome,
   UndoState,
 } from "../ipc/contract";
@@ -28,6 +29,19 @@ import { requestEntryCount } from "../features/browser/browserState";
 /** 测试用键：把「根 + 片段」拼成查表键，仅存在于测试替身里。 */
 export function targetKey(rootId: string, segments: string[]): string {
   return JSON.stringify([rootId, ...segments]);
+}
+
+/** 测试夹具里的 UNC 共享（票 #55）。 */
+export const UNC_SHARE = "\\\\nas\\share";
+export const UNC_ROOT_ID = "unc-fixture";
+
+/** 测试替身里的根描述符：只区分盘符根，够用即可（真实映射在 Rust 侧）。 */
+export function rootDescriptorOf(rootId: string): RootDescriptor {
+  if (rootId === UNC_ROOT_ID) {
+    return { id: rootId, label: UNC_SHARE, kind: "unc" };
+  }
+  const letter = rootId.replace(/^drive-/, "").toUpperCase();
+  return { id: rootId, label: `${letter}:`, kind: "drive" };
 }
 
 /**
@@ -127,7 +141,22 @@ export class StubIpcClient implements IpcClient {
    * `src-tauri/src/fs/roots.rs` 的 Rust 测试覆盖，这里模拟的是传输层往返。
    */
   resolveNavigationTarget(input: string): Promise<NavigationTargetView> {
-    const match = /^([A-Za-z]):[\\/](.*)$/.exec(input.trim());
+    const trimmed = input.trim();
+    // UNC 只认夹具里那一个共享：真实的 UNC 判定与编码在 Rust 侧测。
+    if (trimmed.toLowerCase().startsWith(UNC_SHARE.toLowerCase())) {
+      const rest = trimmed.slice(UNC_SHARE.length).split(/[\\/]/).filter(Boolean);
+      const uncTarget: DirTarget = { rootId: UNC_ROOT_ID, segments: rest };
+      if (!this.pages.has(targetKey(UNC_ROOT_ID, rest))) {
+        return Promise.reject(addressError("ipc.error.addressNotDirectory"));
+      }
+      return Promise.resolve({
+        target: uncTarget,
+        root: rootDescriptorOf(UNC_ROOT_ID),
+        displayPath: [UNC_SHARE, ...rest].join("\\"),
+      });
+    }
+
+    const match = /^([A-Za-z]):[\\/](.*)$/.exec(trimmed);
     if (!match) {
       return Promise.reject(addressError("ipc.error.addressInvalid"));
     }
@@ -141,14 +170,23 @@ export class StubIpcClient implements IpcClient {
     }
     return Promise.resolve({
       target,
+      root: rootDescriptorOf(target.rootId),
       displayPath: `${match[1].toUpperCase()}:\\${segments.join("\\")}`,
     });
   }
 
   describeNavigationTarget(target: DirTarget): Promise<NavigationTargetView> {
+    if (target.rootId === UNC_ROOT_ID) {
+      return Promise.resolve({
+        target,
+        root: rootDescriptorOf(target.rootId),
+        displayPath: [UNC_SHARE, ...target.segments].join("\\"),
+      });
+    }
     const letter = target.rootId.replace(/^drive-/, "").toUpperCase();
     return Promise.resolve({
       target,
+      root: rootDescriptorOf(target.rootId),
       displayPath: `${letter}:\\${target.segments.join("\\")}`,
     });
   }
@@ -372,11 +410,27 @@ const DOCS_PAGE: DirListingPage = {
   revision: "2222222222222222",
 };
 
+const UNC_SHARE_PAGE: DirListingPage = {
+  entries: [
+    {
+      id: "dir-archive",
+      name: "archive",
+      kind: "directory",
+      sizeBytes: null,
+      modifiedAtMs: 1_796_112_000_000,
+      isPlaceholder: false,
+    },
+  ],
+  total: 1,
+  nextOffset: null,
+  revision: "3333333333333333",
+};
+
 /** 固定夹具：`C:\Users` 有 3 项，`C:\Users\docs` 有 1 项。 */
 export function createBrowserStub(): StubIpcClient {
   return new StubIpcClient(
     {
-      roots: [{ id: "drive-c", label: "C:" }],
+      roots: [{ id: "drive-c", label: "C:", kind: "drive" }],
       initialTarget: { rootId: "drive-c", segments: ["Users"] },
       quickAccess: [
         {
@@ -394,6 +448,7 @@ export function createBrowserStub(): StubIpcClient {
     new Map([
       [targetKey("drive-c", ["Users"]), USERS_PAGE],
       [targetKey("drive-c", ["Users", "docs"]), DOCS_PAGE],
+      [targetKey(UNC_ROOT_ID, []), UNC_SHARE_PAGE],
     ]),
   );
 }

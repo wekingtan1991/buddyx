@@ -7,12 +7,18 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::contract::{
     BrowserHome, DirTarget, IpcError, NavigationTargetView, QuickAccessEntry, RootDescriptor,
-    validate_target,
+    RootKind, validate_target,
 };
 use crate::fs::paths;
 
 /// 盘符根标识前缀，例如 `drive-c` 表示 `C:\`。
 const DRIVE_ROOT_PREFIX: &str = "drive-";
+
+/// UNC 根标识前缀，例如 `unc-6e6173...` 表示 `\\nas\share`（票 #55）。
+const UNC_ROOT_PREFIX: &str = "unc-";
+
+/// 十六进制字符表；UNC 根标识只用小写，保证同一共享只有一个标识。
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// 组装启动信息：可用根 + 默认打开的目录。
 ///
@@ -26,8 +32,17 @@ pub fn browser_home() -> BrowserHome {
 ///
 /// `startup` 必须是通过 `resolve_input` 校验过的真实目录；给了它就不再回退到
 /// `USERPROFILE`——启动参数是用户的明确意图，不该被默认值悄悄覆盖。
+///
+/// 启动参数落在 UNC 共享上时，根清单里不会有这个根（盘符位图查不到共享），
+/// 这里补上它的描述符，否则首屏面包屑只能显示裸标识（票 #55）。
 pub fn browser_home_with(startup: Option<DirTarget>) -> BrowserHome {
-    let roots = list_roots();
+    let mut roots = list_roots();
+    if let Some(target) = startup.as_ref()
+        && !roots.iter().any(|root| root.id == target.root_id)
+        && let Ok(descriptor) = root_descriptor(&target.root_id)
+    {
+        roots.push(descriptor);
+    }
     let initial_target = startup.or_else(|| initial_target(&roots));
     let quick_access = quick_access_entries(&roots);
     BrowserHome {
@@ -39,20 +54,23 @@ pub fn browser_home_with(startup: Option<DirTarget>) -> BrowserHome {
 
 /// 把「根 + 片段」格式化为地址栏可读文本，不做磁盘访问。
 ///
-/// 前端拿到的是后端生成的显示串，不需要也不允许自己拼路径。
+/// 前端拿到的是后端生成的显示串，不需要也不允许自己拼路径；随带的根描述符
+/// 让前端能登记「用户临时敲进来的 UNC 根」而不必解析标识（票 #55）。
 pub fn navigation_target_view(target: &DirTarget) -> Result<NavigationTargetView, IpcError> {
     validate_target(target)?;
     let path = resolve_target(target)?;
     Ok(NavigationTargetView {
         target: target.clone(),
+        root: root_descriptor(&target.root_id)?,
         display_path: path.to_string_lossy().into_owned(),
     })
 }
 
 /// 解析用户在地址栏原样输入的文本。
 ///
-/// 只接受指向现有目录的绝对路径：UNC 与相对路径在 M0 无对应根标识，
-/// 不存在或不是目录的目标直接报错，避免导航到一个注定加载失败的页面。
+/// 只接受指向现有目录的绝对路径：相对路径没有对应根标识，不存在或不是目录的
+/// 目标直接报错，避免导航到一个注定加载失败的页面。盘符路径与 UNC 路径
+/// （`\\server\share\...`、`\\?\UNC\server\share\...`）都可以（票 #55）。
 /// 错误对象不带用户输入的路径文本。
 pub fn resolve_input(input: &str) -> Result<NavigationTargetView, IpcError> {
     let trimmed = input.trim();
@@ -70,7 +88,8 @@ pub fn resolve_input(input: &str) -> Result<NavigationTargetView, IpcError> {
     }
 
     Ok(NavigationTargetView {
-        target,
+        target: target.clone(),
+        root: root_descriptor(&target.root_id)?,
         display_path: path.to_string_lossy().into_owned(),
     })
 }
@@ -102,12 +121,17 @@ pub fn list_roots() -> Vec<RootDescriptor> {
 
 /// 把绝对路径反向解析成「根标识 + 相对片段」。
 ///
-/// 给启动默认目录与测试夹具使用；失败（相对路径、UNC、非 UTF-8 片段）返回 `None`。
+/// 给启动默认目录、地址栏解析与测试夹具使用；失败（相对路径、非 UTF-8 片段）
+/// 返回 `None`。盘符与 UNC 都有一等根标识（票 #55）。
 pub fn target_from_path(path: &Path) -> Option<DirTarget> {
     let mut components = path.components();
     let root_id = match components.next()? {
         Component::Prefix(prefix) => match prefix.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => drive_root_id(letter),
+            // `\\server\share\...` 与 `\\?\UNC\server\share\...` 归一到同一个根。
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                unc_root_id(server.to_str()?, share.to_str()?)?
+            }
             _ => return None,
         },
         _ => return None,
@@ -126,8 +150,12 @@ pub fn target_from_path(path: &Path) -> Option<DirTarget> {
     Some(DirTarget { root_id, segments })
 }
 
-/// 解析根标识为本地路径（M0 仅盘符根）。
+/// 解析根标识为本地路径（盘符根或 UNC 共享根）。
 pub fn resolve_root(root_id: &str) -> Result<PathBuf, IpcError> {
+    if let Some((server, share)) = unc_root_parts(root_id) {
+        return Ok(PathBuf::from(format!(r"\\{server}\{share}")));
+    }
+
     let letter = root_id
         .strip_prefix(DRIVE_ROOT_PREFIX)
         .and_then(parse_drive_letter);
@@ -139,6 +167,25 @@ pub fn resolve_root(root_id: &str) -> Result<PathBuf, IpcError> {
         ))),
         None => Err(IpcError::not_found("ipc.error.rootIdInvalid")),
     }
+}
+
+/// 由根标识还原根描述符：给侧栏与面包屑提供展示文案（票 #55）。
+///
+/// 前端只需要 `label` 与 `kind`，不需要（也不允许）自己从标识反推路径。
+pub fn root_descriptor(root_id: &str) -> Result<RootDescriptor, IpcError> {
+    if let Some((server, share)) = unc_root_parts(root_id) {
+        return Ok(RootDescriptor {
+            id: root_id.to_owned(),
+            label: format!(r"\\{server}\{share}"),
+            kind: RootKind::Unc,
+        });
+    }
+
+    let letter = root_id
+        .strip_prefix(DRIVE_ROOT_PREFIX)
+        .and_then(parse_drive_letter)
+        .ok_or_else(|| IpcError::not_found("ipc.error.rootIdInvalid"))?;
+    Ok(descriptor_for(letter))
 }
 
 /// 把请求目标拼成本地路径。片段合法性由 `DirListingRequest::validate()` 保证。
@@ -208,6 +255,70 @@ fn descriptor_for(letter: u8) -> RootDescriptor {
     RootDescriptor {
         id: drive_root_id(letter),
         label: format!("{}:", (letter as char).to_ascii_uppercase()),
+        kind: RootKind::Drive,
+    }
+}
+
+/// 把 `server` + `share` 编成 UNC 根标识（票 #55）。
+///
+/// 根标识里不许出现分隔符（契约红线：标识不是路径），而服务器名与共享名可能
+/// 含点、空格与中文（`\\nas\项目 归档`）。所以先把两者小写归一，再逐字节
+/// 十六进制编码：结果是纯 ASCII、可逆，且大小写不敏感的文件系统上同一个共享
+/// 只会有一个标识——否则 `\\NAS\Share` 与 `\\nas\share` 会分裂成两个根，
+/// 监听订阅与列表缓存各存一份。
+fn unc_root_id(server: &str, share: &str) -> Option<String> {
+    let key = unc_key(server, share)?;
+    let mut id = String::with_capacity(UNC_ROOT_PREFIX.len() + key.len() * 2);
+    id.push_str(UNC_ROOT_PREFIX);
+    for byte in key.as_bytes() {
+        id.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+        id.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    Some(id)
+}
+
+/// 解码 UNC 根标识为 `(server, share)`；不是 UNC 标识或编码不合法返回 `None`。
+fn unc_root_parts(root_id: &str) -> Option<(String, String)> {
+    let encoded = root_id.strip_prefix(UNC_ROOT_PREFIX)?;
+    let raw = encoded.as_bytes();
+    if raw.is_empty() || raw.len() % 2 != 0 {
+        return None;
+    }
+
+    let mut bytes = Vec::with_capacity(raw.len() / 2);
+    for pair in raw.as_chunks::<2>().0 {
+        bytes.push(hex_value(pair[0])? << 4 | hex_value(pair[1])?);
+    }
+
+    let key = String::from_utf8(bytes).ok()?;
+    let (server, share) = key.split_once('\\')?;
+    let (server, share) = (server.to_owned(), share.to_owned());
+    // 只认规范编码：`unc-` 后面跟任意十六进制不该能凑出一个根。
+    if unc_key(&server, &share)?.as_str() != key {
+        return None;
+    }
+    Some((server, share))
+}
+
+/// 校验 UNC 的两段名称并返回小写组合键（`server\share`）。
+fn unc_key(server: &str, share: &str) -> Option<String> {
+    let valid =
+        |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '/']);
+    if !valid(server) || !valid(share) {
+        return None;
+    }
+    Some(format!(
+        "{}\\{}",
+        server.to_lowercase(),
+        share.to_lowercase()
+    ))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
     }
 }
 
@@ -352,16 +463,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn rejects_relative_and_unc_address_input() {
+    fn rejects_relative_address_input() {
         assert_eq!(
             resolve_input("Users\\Documents")
                 .expect_err("相对路径必须被拒")
-                .message_key,
-            "ipc.error.addressInvalid"
-        );
-        assert_eq!(
-            resolve_input("\\\\nas\\share")
-                .expect_err("UNC 在 M0 没有对应根标识")
                 .message_key,
             "ipc.error.addressInvalid"
         );
@@ -371,6 +476,64 @@ mod tests {
                 .message_key,
             "ipc.error.addressEmpty"
         );
+    }
+
+    #[test]
+    fn maps_unc_path_to_unc_root_and_segments() {
+        let target =
+            target_from_path(Path::new(r"\\nas\项目 归档\sub")).expect("UNC 路径必须可解析");
+
+        assert!(target.root_id.starts_with(UNC_ROOT_PREFIX));
+        assert_eq!(target.segments, vec!["sub"]);
+        assert_eq!(
+            resolve_target(&target).expect("UNC 根可还原"),
+            Path::new(r"\\nas\项目 归档\sub")
+        );
+    }
+
+    #[test]
+    fn unc_root_id_is_case_insensitive() {
+        let upper = target_from_path(Path::new(r"\\NAS\Share")).expect("可解析");
+        let lower = target_from_path(Path::new(r"\\nas\share")).expect("可解析");
+
+        assert_eq!(
+            upper.root_id, lower.root_id,
+            "同一共享只应有一个根标识，否则缓存与监听各存一份"
+        );
+    }
+
+    #[test]
+    fn verbatim_unc_path_maps_to_the_same_root() {
+        let plain = target_from_path(Path::new(r"\\nas\share\sub")).expect("可解析");
+        let verbatim = target_from_path(Path::new(r"\\?\UNC\nas\share\sub")).expect("可解析");
+
+        assert_eq!(plain, verbatim);
+    }
+
+    #[test]
+    fn unc_root_descriptor_carries_no_path_segments() {
+        let target = target_from_path(Path::new(r"\\nas\share")).expect("可解析");
+        let descriptor = root_descriptor(&target.root_id).expect("根描述符可构造");
+
+        assert_eq!(descriptor.kind, RootKind::Unc);
+        assert_eq!(descriptor.label, r"\\nas\share");
+        assert_eq!(
+            descriptor.id, target.root_id,
+            "描述符只回传标识，不回传路径"
+        );
+
+        // 契约红线：UNC 根描述符里不允许出现完整路径字段。
+        let json = serde_json::to_value(&descriptor).expect("可序列化");
+        let text = json.to_string().to_lowercase();
+        assert!(!text.contains("path"), "红线：根描述符不得出现 path 字段");
+    }
+
+    #[test]
+    fn rejects_malformed_unc_root_id() {
+        for root_id in ["unc-", "unc-abc", "unc-zzzz", "unc-6e6173", "unc-5c5c"] {
+            let error = resolve_root(root_id).expect_err("非法 UNC 标识必须被拒");
+            assert_eq!(error.message_key, "ipc.error.rootIdInvalid", "{root_id}");
+        }
     }
 
     #[cfg(windows)]

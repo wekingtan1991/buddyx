@@ -1,4 +1,8 @@
 {
+  "RootKind": {
+    "Drive": "drive",
+    "Unc": "unc"
+  },
   "SortKey": {
     "Name": "name",
     "Modified": "modified",

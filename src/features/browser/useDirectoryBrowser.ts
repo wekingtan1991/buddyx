@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ipcClient, type IpcClient } from "../../ipc/client";
 import type {
   ConflictEntry,
+  ConflictProbe,
   ConflictPolicy,
   DeleteProbe,
   DeleteRequest,
@@ -20,6 +21,7 @@ import type {
   OperationKind,
   OperationProgress,
   RestoreRename,
+  RootDescriptor,
   SortKey,
   UndoState,
   ViewRange,
@@ -173,6 +175,8 @@ export interface ConflictPrompt {
   conflicts: ConflictEntry[];
   /** 冲突解决后提交时是否清空剪贴板（粘贴路径为真，跨栏搬运为假）。 */
   clearClipboardOnSubmit: boolean;
+  /** 目的地介质；网络盘 / UNC 上的覆盖不可撤销，须在对话框里显式确认（票 #55）。 */
+  medium: ConflictProbe["medium"];
 }
 
 /** 待强确认的不可回收删除。 */
@@ -228,8 +232,16 @@ export interface BrowserController {
   renaming: RenameTarget | null;
   /** 待用户决策的同名冲突；非 null 时 Application 应弹 ConflictDialog。 */
   conflictPrompt: ConflictPrompt | null;
-  /** 用户选完冲突策略后提交（policy 里 default 用于「应用到全部」）。 */
-  resolveConflicts: (policy: ConflictPolicy) => Promise<void>;
+  /**
+   * 用户选完冲突策略后提交（policy 里 default 用于「应用到全部」）。
+   *
+   * 第二个参数只在网络目的地（`conflictPrompt.medium === "network"`）且用户
+   * 确认了「旧文件不可恢复」时为 true（票 #55）。
+   */
+  resolveConflicts: (
+    policy: ConflictPolicy,
+    acknowledgedPermanentOverwrite?: boolean,
+  ) => Promise<void>;
   /** 取消冲突对话框：整个粘贴作废。 */
   cancelConflicts: () => void;
   /** 待强确认的不可回收删除；非 null 时 Application 应弹 PermanentDeleteDialog。 */
@@ -298,6 +310,23 @@ export interface BrowserController {
   watchDegraded: boolean;
 }
 
+/**
+ * 把会话内登记过的根并入当前标签的根清单（票 #55）。
+ *
+ * 没有新根时原样返回同一个对象：`state` 被大量 effect 依赖，凭空换引用
+ * 会让分页与订阅白白重跑一轮。
+ */
+function withDiscoveredRoots(
+  state: BrowserState,
+  discovered: readonly RootDescriptor[],
+): BrowserState {
+  if (discovered.length === 0) {
+    return state;
+  }
+  const missing = discovered.filter((root) => !state.roots.some((known) => known.id === root.id));
+  return missing.length === 0 ? state : { ...state, roots: [...state.roots, ...missing] };
+}
+
 /** 单个标签的分页请求去重桶：同代同页只发一次请求。 */
 interface PageBucket {
   inFlight: Set<number>;
@@ -336,7 +365,19 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   );
   const activeId = tabsState.activeId;
   const active = activeTab(tabsState);
-  const state = active.browser;
+  /**
+   * 会话内登记过的 UNC 根（票 #55）。
+   *
+   * 启动根清单只来自盘符位图；UNC 根是用户敲地址栏时才存在的。后端随导航
+   * 结果带回根描述符，这里按应用级收集：分屏里另一栏也能立刻在侧栏看到它。
+   * 跨重启的「最近 UNC 根」需要持久化，属票 #73；这里只活到进程退出。
+   */
+  const [discoveredRoots, setDiscoveredRoots] = useState<RootDescriptor[]>([]);
+  const activeState = active.browser;
+  const state = useMemo(
+    () => withDiscoveredRoots(activeState, discoveredRoots),
+    [activeState, discoveredRoots],
+  );
   const target = currentTarget(state);
   const operationIdRef = useRef(0);
   // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
@@ -371,6 +412,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     const next = clipboardReducer(clipboardRef.current, action);
     clipboardRef.current = next;
     setClipboard(next);
+  }, []);
+
+  /** 登记后端回来的根描述符；同一个根只留一份。 */
+  const rememberRoot = useCallback((root: RootDescriptor) => {
+    setDiscoveredRoots((previous) =>
+      previous.some((known) => known.id === root.id) ? previous : [...previous, root],
+    );
   }, []);
 
   useEffect(() => {
@@ -526,6 +574,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       void client
         .describeNavigationTarget(tabTarget)
         .then((view) => {
+          rememberRoot(view.root);
           dispatchAt(tab.id, {
             type: "addressTextLoaded",
             target: tabTarget,
@@ -536,7 +585,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           dispatchAt(tab.id, { type: "addressTextLoaded", target: tabTarget, text: "" });
         });
     }
-  }, [client, dispatchAt, tabsState]);
+  }, [client, dispatchAt, rememberRoot, tabsState]);
 
   // 只监听可见栏所在目录（票 #14）：不在清单里的目录会被后端摘掉订阅，
   // 既不多占句柄，也不会因为看不到的目录在变而反复刷新。
@@ -758,6 +807,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     async (input: string): Promise<AddressResolution> => {
       try {
         const view = await client.resolveNavigationTarget(input);
+        rememberRoot(view.root);
         dispatch({ type: "navigate", target: view.target });
         dispatch({ type: "addressTextLoaded", target: view.target, text: view.displayPath });
         return { ok: true, view };
@@ -765,7 +815,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         return { ok: false, error: toIpcError(error) };
       }
     },
-    [client, dispatch],
+    [client, dispatch, rememberRoot],
   );
 
   const focusAddress = useCallback(() => {
@@ -880,6 +930,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       request: FileOperationRequest,
       policy: ConflictPolicy,
       clearClipboardOnSubmit: boolean,
+      /** 网络目的地上的覆盖已被强确认（票 #55）；固定盘上无意义。 */
+      allowPermanentOverwrite = false,
     ) => {
       setProgress({
         operationId: request.operationId,
@@ -896,7 +948,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       setOperationError(null);
 
       try {
-        await client.startOperation({ ...request, conflictPolicy: policy });
+        await client.startOperation({
+          ...request,
+          conflictPolicy: policy,
+          ...(allowPermanentOverwrite ? { allowPermanentOverwrite: true } : {}),
+        });
         // 剪切粘贴成功后清空剪贴板：一个 Transaction 只能粘贴一次。
         // 跨栏搬运（F5/F6/拖拽）不经过剪贴板，不动它。
         if (clearClipboardOnSubmit) {
@@ -944,7 +1000,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         // 提交前先探测同名冲突：后端解析真实路径，前端只展示决策UI（路径红线）。
         const probe = await client.probeConflicts(request);
         if (probe.conflicts.length > 0) {
-          setConflictPrompt({ request, conflicts: probe.conflicts, clearClipboardOnSubmit });
+          setConflictPrompt({
+            request,
+            conflicts: probe.conflicts,
+            clearClipboardOnSubmit,
+            medium: probe.medium,
+          });
           return;
         }
         await submitOperation(request, { default: "skip", overrides: {} }, clearClipboardOnSubmit);
@@ -974,11 +1035,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   }, [submitTransfer]);
 
   const resolveConflicts = useCallback(
-    async (policy: ConflictPolicy) => {
+    async (policy: ConflictPolicy, acknowledgedPermanentOverwrite = false) => {
       const pending = conflictPrompt;
       setConflictPrompt(null);
       if (pending) {
-        await submitOperation(pending.request, policy, pending.clearClipboardOnSubmit);
+        const permanent = acknowledgedPermanentOverwrite && pending.medium === "network";
+        await submitOperation(pending.request, policy, pending.clearClipboardOnSubmit, permanent);
       }
     },
     [conflictPrompt, submitOperation],

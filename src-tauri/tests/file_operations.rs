@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use buddyx_lib::contract::{
     ConflictPolicy, EntryKind, FailureKind, OperationKind, OperationProgress, TransactionState,
 };
-use buddyx_lib::fs::operations::{self, ResolvedEntry};
+use buddyx_lib::fs::operations::{self, OverwriteBackup, ResolvedEntry};
 use buddyx_lib::fs::staging::StagingArea;
 use tempfile::TempDir;
 
@@ -56,7 +56,7 @@ fn run(
         kind,
         entries,
         cancel,
-        &staging,
+        OverwriteBackup::staged(&staging),
         &ConflictPolicy::default(),
         |_| {},
     )
@@ -251,7 +251,7 @@ fn cancelling_mid_directory_removes_the_partial_destination() {
         OperationKind::Copy,
         &[item],
         &cancel,
-        &staging,
+        OverwriteBackup::staged(&staging),
         &ConflictPolicy::default(),
         |snapshot| {
             if snapshot.current_name.starts_with("file-") {

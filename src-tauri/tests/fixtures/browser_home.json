@@ -2,11 +2,18 @@
   "roots": [
     {
       "id": "drive-c",
-      "label": "C:"
+      "label": "C:",
+      "kind": "drive"
     },
     {
       "id": "drive-d",
-      "label": "D:"
+      "label": "D:",
+      "kind": "drive"
+    },
+    {
+      "id": "unc-6e61735c7368617265",
+      "label": "\\\\nas\\share",
+      "kind": "unc"
     }
   ],
   "initialTarget": {
