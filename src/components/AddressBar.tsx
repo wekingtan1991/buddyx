@@ -119,7 +119,12 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
     ? [
         {
           key: "root",
-          label: root ? t("browser.root.drive", { label: root.label }) : target.rootId,
+          // 根描述符由后端随导航结果带回；拿不到时退回裸标识（不解析、不拼路径）。
+          label: root
+            ? t(root.kind === "unc" ? "browser.root.unc" : "browser.root.drive", {
+                label: root.label,
+              })
+            : target.rootId,
           target: { rootId: target.rootId, segments: [] },
         },
         ...target.segments.map((segment, index) => ({

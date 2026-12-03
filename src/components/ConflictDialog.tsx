@@ -9,17 +9,27 @@ import type { ConflictEntry, ConflictResolution } from "../ipc/contract";
  * 每个冲突项可单独选「跳过 / 覆盖 / 保留两者」，另有「应用到全部」把当前
  * 选择铺开到所有条目。全程键盘可完成：Tab 在控件间移动、方向键在单选组内
  * 切换、Enter 确认、Esc 取消。
+ *
+ * 网络目的地（`permanentOverwrite`）上的覆盖不可撤销（票 #55）：对话框列出
+ * 告警，且只有显式勾选「我明白不可恢复」之后才允许确认——覆盖 = 旧文件直接
+ * 消失，不进本机暂存区。
  */
 export function ConflictDialog({
   conflicts,
+  permanentOverwrite = false,
   onResolve,
   onCancel,
 }: {
   conflicts: ConflictEntry[];
-  onResolve: (policy: {
-    default: ConflictResolution;
-    overrides: Record<string, ConflictResolution>;
-  }) => void;
+  /** 目的地是网络盘 / UNC：覆盖不可撤销，需要显式确认。 */
+  permanentOverwrite?: boolean;
+  onResolve: (
+    policy: {
+      default: ConflictResolution;
+      overrides: Record<string, ConflictResolution>;
+    },
+    acknowledgedPermanentOverwrite: boolean,
+  ) => void;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
@@ -28,6 +38,9 @@ export function ConflictDialog({
   const [selected, setSelected] = useState<Record<string, ConflictResolution>>(() =>
     Object.fromEntries(conflicts.map((entry) => [entry.entryId, DEFAULT_RESOLUTION])),
   );
+  const [acknowledged, setAcknowledged] = useState(false);
+  const anyOverwrite = Object.values(selected).includes("overwrite");
+  const requiresAck = permanentOverwrite && anyOverwrite;
   const [focused, setFocused] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = "conflict-dialog-title";
@@ -42,6 +55,13 @@ export function ConflictDialog({
     setSelected(Object.fromEntries(conflicts.map((entry) => [entry.entryId, resolution])));
   };
 
+  const submit = () => {
+    if (requiresAck && !acknowledged) {
+      return;
+    }
+    onResolve({ default: DEFAULT_RESOLUTION, overrides: selected }, requiresAck);
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -50,7 +70,7 @@ export function ConflictDialog({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      onResolve({ default: DEFAULT_RESOLUTION, overrides: selected });
+      submit();
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -75,6 +95,22 @@ export function ConflictDialog({
           {t("browser.conflict.title")}
         </h2>
         <p className="mb-3 text-xs text-text-muted">{t("browser.conflict.hint")}</p>
+
+        {permanentOverwrite ? (
+          <div className="mb-3 rounded border border-danger/50 px-3 py-2">
+            <p className="text-xs text-danger">{t("browser.conflict.permanentOverwrite")}</p>
+            {anyOverwrite ? (
+              <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={acknowledged}
+                  onChange={(event) => setAcknowledged(event.currentTarget.checked)}
+                />
+                {t("browser.conflict.permanentOverwriteAck")}
+              </label>
+            ) : null}
+          </div>
+        ) : null}
 
         <ul id={listId} className="mb-3 flex flex-col gap-2">
           {conflicts.map((entry, index) => (
@@ -134,8 +170,9 @@ export function ConflictDialog({
           </button>
           <button
             type="button"
-            onClick={() => onResolve({ default: DEFAULT_RESOLUTION, overrides: selected })}
-            className="rounded border border-accent bg-accent/10 px-3 py-1 text-xs hover:bg-accent/20"
+            disabled={requiresAck && !acknowledged}
+            onClick={submit}
+            className="rounded border border-accent bg-accent/10 px-3 py-1 text-xs hover:bg-accent/20 disabled:opacity-40"
           >
             {t("browser.conflict.confirm")}
           </button>

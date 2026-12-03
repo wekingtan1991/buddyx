@@ -175,12 +175,26 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "goBack":
       return state.historyIndex > 0
-        ? resetListing(withFilterReset({ ...state, historyIndex: state.historyIndex - 1 }))
+        ? resetListing(
+            withFilterReset({
+              ...state,
+              historyIndex: state.historyIndex - 1,
+              // 地址文本必须由后端重新描述：留着上一处的文本，Ctrl+L 会
+              // 显示一个已经不是当前目录的路径（票 #55）。
+              addressText: "",
+            }),
+          )
         : state;
 
     case "goForward":
       return state.historyIndex < state.history.length - 1
-        ? resetListing(withFilterReset({ ...state, historyIndex: state.historyIndex + 1 }))
+        ? resetListing(
+            withFilterReset({
+              ...state,
+              historyIndex: state.historyIndex + 1,
+              addressText: "",
+            }),
+          )
         : state;
 
     case "goUp": {
@@ -516,6 +530,8 @@ function navigateTo(state: BrowserState, target: DirTarget): BrowserState {
       ...state,
       history,
       historyIndex: history.length - 1,
+      // 换目录先清空地址文本：上一条路径的文本留在框里会误导下一次编辑。
+      addressText: "",
     }),
   );
 }

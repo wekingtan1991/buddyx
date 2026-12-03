@@ -15,7 +15,7 @@ use buddyx_lib::contract::{
     ConflictPolicy, ConflictResolution, EntryKind, FailureKind, OperationKind, TransactionState,
     UndoKind,
 };
-use buddyx_lib::fs::operations::{self, ResolvedEntry};
+use buddyx_lib::fs::operations::{self, OverwriteBackup, ResolvedEntry};
 use buddyx_lib::fs::staging::StagingArea;
 use buddyx_lib::undo::{self, OverwrittenItem, UndoAction, UndoService, UndoStep};
 
@@ -53,7 +53,7 @@ fn run_overwrite(
         OperationKind::Copy,
         std::slice::from_ref(&entry),
         &AtomicBool::new(false),
-        staging,
+        OverwriteBackup::staged(staging),
         &overwrite_policy(),
         |_| {},
     )
@@ -104,6 +104,44 @@ fn overwrite_then_undo_restores_the_old_file_while_keeping_the_new_one() {
     );
     assert_eq!(report.renames.len(), 1);
     assert_eq!(staging.usage().items, 0, "撤销后备份必须被消费掉");
+}
+
+/// 票 #55：网络盘 / UNC 上的覆盖不搬旧文件进暂存区（跨卷备份等于整份下载再
+/// 上传），旧文件直接消失，撤销标记为降级——与删除的强确认语义一致。
+#[test]
+fn overwriting_without_backup_replaces_the_file_and_degrades_undo() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("a.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("a.txt"), b"old").expect("旧文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-no-backup",
+        OperationKind::Copy,
+        &[entry("a.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.completed, 1);
+    assert_eq!(
+        std::fs::read(destination.join("a.txt")).unwrap(),
+        b"new",
+        "新文件必须落到目标位置"
+    );
+    assert!(
+        outcome.undo_degraded,
+        "旧文件没进暂存区，这一步必须标记为不可撤销"
+    );
+    assert!(outcome.progress.undo_degraded);
+    assert!(outcome.completed_entries[0].staged.is_none());
+    assert_eq!(staging.usage().items, 0, "网络目的地不该产生暂存备份");
 }
 
 #[test]
@@ -330,7 +368,7 @@ fn overwriting_more_items_than_the_limit_degrades_the_whole_step() {
         OperationKind::Copy,
         &entries,
         &AtomicBool::new(false),
-        &staging,
+        OverwriteBackup::staged(&staging),
         &overwrite_policy(),
         |_| {},
     );
@@ -393,7 +431,7 @@ fn cancelling_after_staging_restores_the_old_file() {
         OperationKind::Copy,
         &[entry("a.txt", &source, &destination)],
         &cancel,
-        &staging,
+        OverwriteBackup::staged(&staging),
         &overwrite_policy(),
         |snapshot| {
             // 条目开始上报时置取消：旧文件已暂存、新文件还没开始写。

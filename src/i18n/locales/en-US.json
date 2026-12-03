@@ -62,7 +62,8 @@
       "empty": "No drives available"
     },
     "root": {
-      "drive": "Local Disk ({{label}})"
+      "drive": "Local Disk ({{label}})",
+      "unc": "Network share ({{label}})"
     },
     "columns": {
       "name": "Name",
@@ -150,7 +151,9 @@
         "keepBoth": "Keep both"
       },
       "cancel": "Cancel paste",
-      "confirm": "Apply choices"
+      "confirm": "Apply choices",
+      "permanentOverwrite": "The destination is a network share: overwriting deletes the old file for good — no local backup, no undo.",
+      "permanentOverwriteAck": "I understand the overwritten file cannot be recovered"
     },
     "permanentDelete": {
       "title": "Confirm permanent deletion",

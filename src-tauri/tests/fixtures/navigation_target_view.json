@@ -6,5 +6,10 @@
       "示例 用户"
     ]
   },
+  "root": {
+    "id": "drive-c",
+    "label": "C:",
+    "kind": "drive"
+  },
   "displayPath": "C:\\Users\\示例 用户"
 }

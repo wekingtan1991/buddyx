@@ -62,7 +62,8 @@
       "empty": "无可用驱动器"
     },
     "root": {
-      "drive": "本地磁盘 ({{label}})"
+      "drive": "本地磁盘 ({{label}})",
+      "unc": "网络共享 ({{label}})"
     },
     "columns": {
       "name": "名称",
@@ -150,7 +151,9 @@
         "keepBoth": "保留两者"
       },
       "cancel": "取消粘贴",
-      "confirm": "确认处理"
+      "confirm": "确认处理",
+      "permanentOverwrite": "目标在网络共享上：覆盖时旧文件直接删除，不进本机暂存区，也不可撤销。",
+      "permanentOverwriteAck": "我明白被覆盖的旧文件不可恢复"
     },
     "permanentDelete": {
       "title": "永久删除确认",

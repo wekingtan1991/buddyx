@@ -26,7 +26,12 @@ const MAX_SEGMENT_LEN: usize = 255;
 pub const MAX_FILTER_LEN: usize = 256;
 
 /// 根标识的长度上限，仅为防御性约束（正常标识形如 `drive-local`）。
-const MAX_ROOT_ID_LEN: usize = 64;
+///
+/// UNC 根的标识要把 `server\share` 编码进标识本身（见 `fs::roots`）：服务器名
+/// 最长 253 字符、共享名最长 80 字符，UTF-8 逐字节十六进制编码后最坏约 670
+/// 字符。上限放宽到 1024 只为容纳这一种形态，其余字符集约束不变——标识里
+/// 仍然不允许出现任何分隔符。
+const MAX_ROOT_ID_LEN: usize = 1024;
 
 /// 覆盖暂存区的条目数上限（票 #12 定稿）。
 pub const STAGING_MAX_ITEMS: u32 = 100;
@@ -77,15 +82,29 @@ pub struct DirTarget {
     pub segments: Vec<String>,
 }
 
-/// 后端发放的浏览根（M0 为盘符根，后续可扩展映射盘与 UNC）。
+/// 后端发放的浏览根（盘符根 / UNC 共享根，票 #55）。
 ///
-/// `label` 是语言无关的技术标签（如 `C:`），界面文案由前端按 i18n 模板包装。
+/// `label` 是语言无关的技术标签（如 `C:`、`\\nas\share`），界面文案由前端按
+/// i18n 模板包装；`kind` 决定用哪条模板——盘符根要加「本地磁盘」前缀，
+/// UNC 根本身就是完整地址，不再包装。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RootDescriptor {
-    /// 根标识，形如 `drive-c`，是请求里唯一允许出现的根引用。
+    /// 根标识，形如 `drive-c` / `unc-<编码>`，是请求里唯一允许出现的根引用。
     pub id: String,
     pub label: String,
+    /// 根的种类；前端据此选择展示文案，不解析 `id`。
+    pub kind: RootKind,
+}
+
+/// 浏览根的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RootKind {
+    /// 本地盘符根，如 `C:\`。
+    Drive,
+    /// UNC 共享根，如 `\\server\share`（票 #55）。
+    Unc,
 }
 
 /// 启动信息：可用根 + 默认打开的目录 + 侧栏快速访问项。
@@ -115,10 +134,16 @@ pub struct QuickAccessEntry {
 ///
 /// 显示路径必须由后端生成（coding-standards §7）：前端不假设分隔符，
 /// 也不得从片段自行拼出完整路径。
+///
+/// `root` 是该目标所属根的描述符（票 #55）。前端在侧栏/面包屑里只需要它来
+/// 决定展示文案——UNC 根是用户临时敲进来的，启动时的根清单里不会有它；
+/// 随导航结果带回来，前端不必自己解析根标识（也就不会违反路径红线）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavigationTargetView {
     pub target: DirTarget,
+    /// 目标所属的根；前端用它登记「访问过的 UNC 根」。
+    pub root: RootDescriptor,
     /// 供地址栏展示的规范化文本，如 `C:\Users\示例 用户`。
     pub display_path: String,
 }
@@ -342,6 +367,18 @@ impl ConflictPolicy {
             .get(entry_id)
             .copied()
             .unwrap_or(self.default)
+    }
+
+    /// 这条策略里是否可能出现覆盖（票 #55）。
+    ///
+    /// 只用于提交前的守卫：网络目的地上的覆盖不可撤销，必须先拿到强确认。
+    /// 保守按「可能覆盖」判断——真正有没有同名项由执行器在运行期看磁盘。
+    pub fn may_overwrite(&self) -> bool {
+        self.default == ConflictResolution::Overwrite
+            || self
+                .overrides
+                .values()
+                .any(|resolution| *resolution == ConflictResolution::Overwrite)
     }
 }
 
@@ -606,6 +643,14 @@ pub struct FileOperationRequest {
     pub range: Option<ViewRange>,
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
+    /// 网络目的地上的覆盖是否已获用户强确认（票 #55）。
+    ///
+    /// 网络盘 / UNC 没有暂存区语义：把旧文件搬进本机暂存区等于整份下载再上传，
+    /// 流量翻倍且受 512 MiB 上限约束，所以那边的覆盖直接接管、不可撤销。
+    /// 与 `DeleteRequest.allow_permanent` 对称——没有这一位就不许覆盖，
+    /// 前端先弹「旧文件不可恢复」强确认再带上它重投。固定盘上该字段无意义。
+    #[serde(default)]
+    pub allow_permanent_overwrite: bool,
 }
 
 /// 删除请求：目标目录 + 条目 id/名称片段。
@@ -1010,6 +1055,7 @@ mod tests {
             entries,
             range,
             conflict_policy: ConflictPolicy::default(),
+            allow_permanent_overwrite: false,
         }
     }
 

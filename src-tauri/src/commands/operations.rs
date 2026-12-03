@@ -15,7 +15,7 @@ use crate::contract::{
     OperationProgress, TransactionState,
 };
 use crate::fs::listing::ListingService;
-use crate::fs::operations;
+use crate::fs::operations::{self, OverwriteBackup};
 use crate::undo::{MoveBackItem, OverwrittenItem, UndoStep};
 
 use super::run_blocking;
@@ -226,11 +226,12 @@ pub async fn start_file_operation(
     // 必须放在 begin 之前完成——进度分母要用物化后的条目数——且不能占着
     // 异步调度线程。
     let listings = Arc::clone(&state.listings);
-    let (request, entries) = run_blocking(move || {
+    let (request, entries, backup_overwrites) = run_blocking(move || {
         let request = materialize_operation(&listings, request)?;
         reject_destination_inside_source(&request)?;
         let entries = operations::resolve_entries(&request)?;
-        Ok((request, entries))
+        let backup_overwrites = operations::destination_backs_up_overwrites(&request)?;
+        Ok((request, entries, backup_overwrites))
     })
     .await?;
 
@@ -253,7 +254,11 @@ pub async fn start_file_operation(
             kind,
             &entries,
             &cancel,
-            &staging,
+            if backup_overwrites {
+                OverwriteBackup::staged(&staging)
+            } else {
+                OverwriteBackup::direct(&staging)
+            },
             &policy,
             |snapshot| {
                 registry.update(&operation_id, Arc::clone(&snapshot));

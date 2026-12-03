@@ -120,6 +120,36 @@ fn degrades_instead_of_failing_when_a_directory_cannot_be_watched() {
 }
 
 #[test]
+fn one_unresolvable_target_does_not_stop_the_other_pane() {
+    // 票 #55：分屏里一栏的根标识失效（UNC 共享断连时前端手里的旧标识），
+    // 另一栏的本地目录仍必须保有自动刷新——整批拒绝会让好的一栏白白失去刷新。
+    let dir = temp_dir();
+    let good = target_of(dir.path());
+    let stale = DirTarget {
+        root_id: "unc-0000".to_owned(),
+        segments: Vec::new(),
+    };
+
+    let (service, events) = spawn_service();
+    service
+        .set_targets(vec![stale.clone(), good.clone()])
+        .expect("单个目标解析失败不应整批拒绝");
+
+    let degraded = events.recv_timeout(EVENT_TIMEOUT).expect("应收到降级通知");
+    assert_eq!(degraded.degraded, vec![stale], "坏目标必须被告知降级");
+    assert!(degraded.changed.is_empty(), "此时还没有变化");
+
+    write_file(dir.path(), "另一栏.txt");
+    let change = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("好的一栏仍应收到变化");
+    assert!(
+        change.changed.contains(&good),
+        "本地目录必须仍在自动刷新清单里"
+    );
+}
+
+#[test]
 fn rejects_more_targets_than_the_pane_limit() {
     let (service, _events) = spawn_service();
     let targets: Vec<DirTarget> = (0..=MAX_WATCH_TARGETS)

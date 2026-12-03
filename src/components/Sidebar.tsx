@@ -3,7 +3,12 @@ import { useTranslation } from "react-i18next";
 import { sameTarget } from "../features/browser/browserState";
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 
-/** 快速访问 + 盘符根列表；点击只传逻辑目标，高亮由当前目标比较得出。 */
+/**
+ * 快速访问 + 根列表；点击只传逻辑目标，高亮由当前目标比较得出。
+ *
+ * 根文案按 `kind` 取模板（票 #55）：盘符根加「本地磁盘」前缀，UNC 共享根
+ * 本身就是完整地址，不再套壳。
+ */
 export function Sidebar({ controller }: { controller: BrowserController }) {
   const { t } = useTranslation();
   const { state, target } = controller;
@@ -38,7 +43,9 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
         state.roots.map((root) => (
           <SidebarItem
             key={root.id}
-            label={t("browser.root.drive", { label: root.label })}
+            label={t(root.kind === "unc" ? "browser.root.unc" : "browser.root.drive", {
+              label: root.label,
+            })}
             active={target?.rootId === root.id}
             indented
             onClick={() => controller.openRoot(root.id)}

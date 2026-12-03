@@ -25,13 +25,22 @@ pub fn path_units(path: &Path) -> usize {
 ///
 /// 只在路径确实超限时才加前缀：短路径保持原样，避免改变 `..` 的语义
 /// （verbatim 路径不做点段规范化）。
+///
+/// 边界是 `<` 而不是 `<=`（票 #55 顺带修 #39 P3-7）：MAX_PATH 的 260 含结尾
+/// NUL，实际可用长度只有 259；恰好 260 个 UTF-16 单元的路径不加前缀同样失败。
+///
+/// UNC 的 verbatim 形态是 `\\?\UNC\server\share\...`：直接套 `\\?\` 会拼成
+/// `\\?\\\server\share`，Win32 一律当非法路径拒绝，必须替换前导的 `\\`。
 #[cfg(windows)]
 pub fn verbose_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if path_units(path) <= LEGACY_MAX_PATH || text.starts_with(r"\\?\") {
+    if text.starts_with(r"\\?\") || path_units(path) < LEGACY_MAX_PATH {
         return path.to_path_buf();
     }
-    PathBuf::from(format!(r"\\?\{text}"))
+    match text.strip_prefix(r"\\") {
+        Some(rest) => PathBuf::from(format!(r"\\?\UNC\{rest}")),
+        None => PathBuf::from(format!(r"\\?\{text}")),
+    }
 }
 
 #[cfg(not(windows))]

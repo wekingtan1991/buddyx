@@ -17,7 +17,7 @@ import {
 } from "./browserState";
 
 const HOME: BrowserHome = {
-  roots: [{ id: "drive-c", label: "C:" }],
+  roots: [{ id: "drive-c", label: "C:", kind: "drive" }],
   initialTarget: { rootId: "drive-c", segments: ["Users"] },
   quickAccess: [
     {

@@ -29,5 +29,6 @@
   "conflictPolicy": {
     "default": "skip",
     "overrides": {}
-  }
+  },
+  "allowPermanentOverwrite": false
 }

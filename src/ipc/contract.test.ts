@@ -50,6 +50,7 @@ import {
   type OperationAccepted,
   type OperationProgress,
   type RenameRequest,
+  type RootKind,
   type UndoOutcome,
   type UndoState,
 } from "./contract";
@@ -100,8 +101,9 @@ const samplePage: DirListingPage = {
 
 const sampleHome: BrowserHome = {
   roots: [
-    { id: "drive-c", label: "C:" },
-    { id: "drive-d", label: "D:" },
+    { id: "drive-c", label: "C:", kind: "drive" },
+    { id: "drive-d", label: "D:", kind: "drive" },
+    { id: "unc-6e61735c7368617265", label: "\\\\nas\\share", kind: "unc" },
   ],
   initialTarget: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
   quickAccess: [
@@ -120,6 +122,7 @@ const sampleHome: BrowserHome = {
 
 const sampleView: NavigationTargetView = {
   target: { rootId: "drive-c", segments: ["Users", "示例 用户"] },
+  root: { id: "drive-c", label: "C:", kind: "drive" },
   displayPath: "C:\\Users\\示例 用户",
 };
 
@@ -133,6 +136,7 @@ const sampleOperationRequest: FileOperationRequest = {
     { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
   ],
   conflictPolicy: { default: "skip", overrides: {} },
+  allowPermanentOverwrite: false,
 };
 
 const sampleConflictProbe: ConflictProbe = {
@@ -234,6 +238,7 @@ const sampleOperationRequestRange: FileOperationRequest = {
     filter: "报告 😀",
   },
   conflictPolicy: { default: "skip", overrides: {} },
+  allowPermanentOverwrite: false,
 };
 
 const sampleDeleteRequestRange: DeleteRequest = {
@@ -454,6 +459,7 @@ describe("IPC 传输表面（票 #71）", () => {
         overwrite: true,
         keepBoth: true,
       } satisfies Record<ConflictResolution, true>,
+      RootKind: { drive: true, unc: true } satisfies Record<RootKind, true>,
       StorageMedium: {
         fixed: true,
         removable: true,
