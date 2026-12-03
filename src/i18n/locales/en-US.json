@@ -46,7 +46,7 @@
     },
     "watch": {
       "degraded": "Auto-refresh paused",
-      "hint": "This location may be disconnected (network drive or permissions). Reopen the folder or retry to resume auto-refresh."
+      "hint": "This location may be disconnected (network drive or permissions). Press Ctrl+R to refresh and retry auto-refresh."
     },
     "sidebar": {
       "label": "Navigation pane",
@@ -101,6 +101,7 @@
       "undoDegraded": "This operation cannot be undone: it exceeded the undo limit or the staging area is unavailable.",
       "skipped": "Some items were not completed:",
       "selectionExpired": "The folder changed, so the selection expired. Select again.",
+      "progressLost": "Progress updates were interrupted; the operation finished and the list was refreshed.",
       "renamedItem": "{{from}} → {{to}}",
       "failedItem": "{{name}}: {{reason}}",
       "failedFallback": "Operation failed",
@@ -113,6 +114,7 @@
       "noMatches": "No matching items",
       "bootFailed": "Could not load the drive list",
       "loadFailed": "Could not read this folder",
+      "pageFailed": "Could not read this page",
       "noRoots": "No drives to browse"
     },
     "error": {
@@ -125,6 +127,12 @@
     },
     "placeholderBadge": "Online only",
     "operation": {
+      "listLabel": "Operations in progress",
+      "kind": {
+        "copy": "Copy",
+        "move": "Move",
+        "delete": "Delete"
+      },
       "state": {
         "queued": "Queued",
         "running": "Working",
@@ -138,7 +146,8 @@
       "cancelHint": "Cancel operation (Esc)",
       "heldBy": "held by {{holder}}",
       "dismiss": "Dismiss",
-      "finished": "Operation finished"
+      "finished": "Operation finished",
+      "subscribeFailed": "Live progress updates are unavailable; falling back to periodic checks."
     },
     "conflict": {
       "title": "Items with the same name already exist",

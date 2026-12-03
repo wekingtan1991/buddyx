@@ -13,6 +13,7 @@ function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardC
     altKey: false,
     ctrlKey: false,
     shiftKey: false,
+    repeat: false,
     target: null,
     preventDefault: () => undefined,
     ...init,
@@ -244,5 +245,73 @@ describe("浏览控制器的文件操作", () => {
     });
     expect(result.current.operation?.total).toBe(1);
     expect(result.current.operation?.canCancel).toBe(true);
+  });
+
+  it("相同载荷搬往相同目标不重复提交（票 #34 第 8 项）", async () => {
+    const { client, result } = await mountBrowser();
+
+    // 第二个标签导航到 docs，作为拖放/搬运的目的栏。
+    act(() => {
+      result.current.newTab();
+    });
+    await waitFor(() => {
+      expect(result.current.tabs).toHaveLength(2);
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    const tabs = result.current.tabs.map((tab) => tab.id);
+    const payload = {
+      sourceTabId: tabs[0] ?? "",
+      source: { rootId: "drive-c", segments: ["Users"] },
+      entries: [{ id: "file-a", name: "a.txt" }],
+      range: null,
+    };
+    act(() => {
+      result.current.dropIntoPane(tabs[1] ?? "", payload, false);
+    });
+    act(() => {
+      result.current.dropIntoPane(tabs[1] ?? "", payload, false);
+    });
+
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+  });
+
+  it("长按 Ctrl+V 的自动重复不提交（event.repeat）", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true, repeat: true }));
+    });
+    expect(client.operations).toHaveLength(0);
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
   });
 });

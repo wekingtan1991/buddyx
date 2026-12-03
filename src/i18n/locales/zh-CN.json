@@ -46,7 +46,7 @@
     },
     "watch": {
       "degraded": "自动刷新已暂停",
-      "hint": "该位置可能已断开（网络盘断连或权限变化）。重新进入文件夹或重试可恢复自动刷新。"
+      "hint": "该位置可能已断开（网络盘断连或权限变化）。按 Ctrl+R 刷新可重试自动刷新。"
     },
     "sidebar": {
       "label": "导航窗格",
@@ -101,6 +101,7 @@
       "undoDegraded": "本次操作无法撤销：内容超出撤销上限，或暂存区不可用。",
       "skipped": "以下项目未完成：",
       "selectionExpired": "文件夹已变化，之前的选择已失效，请重新选择。",
+      "progressLost": "进度订阅中断，操作已结束，列表已刷新。",
       "renamedItem": "{{from}} → {{to}}",
       "failedItem": "{{name}}：{{reason}}",
       "failedFallback": "操作失败",
@@ -113,6 +114,7 @@
       "noMatches": "没有匹配的项目",
       "bootFailed": "无法读取驱动器列表",
       "loadFailed": "无法读取此文件夹",
+      "pageFailed": "这一页读取失败",
       "noRoots": "当前没有可浏览的驱动器"
     },
     "error": {
@@ -125,6 +127,12 @@
     },
     "placeholderBadge": "联机可用",
     "operation": {
+      "listLabel": "进行中的操作",
+      "kind": {
+        "copy": "复制",
+        "move": "移动",
+        "delete": "删除"
+      },
       "state": {
         "queued": "操作排队中",
         "running": "正在处理",
@@ -138,7 +146,8 @@
       "cancelHint": "取消操作（Esc）",
       "heldBy": "被 {{holder}} 占用",
       "dismiss": "关闭",
-      "finished": "操作已结束"
+      "finished": "操作已结束",
+      "subscribeFailed": "无法实时接收操作进度，已改为定期查询。"
     },
     "conflict": {
       "title": "目标位置已有同名项目",

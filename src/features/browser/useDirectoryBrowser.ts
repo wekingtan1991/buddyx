@@ -43,6 +43,7 @@ import {
   canGoUp,
   currentTarget,
   entryAt,
+  isTerminalTransactionState,
   PAGE_SIZE,
   pageBelongsToSnapshot,
   requestEntryCount,
@@ -77,6 +78,8 @@ export interface KeyboardCommandEvent {
   altKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
+  /** 长按产生的自动重复；粘贴与跨栏搬运不重复提交（票 #34）。 */
+  repeat: boolean;
   target: EventTarget | null;
   preventDefault(): void;
 }
@@ -114,6 +117,13 @@ export interface PaneController {
   trackScroll: (offset: number) => void;
   /** 保证 `[first, last]` 行覆盖的页都在本栏缓存里；重复调用无副作用。 */
   ensurePages: (first: number, last: number, generation?: number) => void;
+  /**
+   * 重拉本栏失败的页（票 #34）。
+   *
+   * 可见窗口里的失败页会在行内给出错误与「重试」；分屏时非活动栏也走这里，
+   * 不必先点一下把它变成活动栏。
+   */
+  retryPages: () => void;
   selectIndex: (index: number, extend: boolean) => void;
   openIndex: (index: number) => void;
   sortBy: (key: SortKey) => void;
@@ -142,6 +152,7 @@ export type AddressResolution =
 /** 文件操作进度面板的展示模型；null 表示当前没有进行中的操作。 */
 export interface OperationView {
   operationId: string;
+  kind: OperationKind;
   state: OperationProgress["state"];
   completed: number;
   failed: number;
@@ -204,8 +215,19 @@ export interface BrowserController {
   hasClipboard: boolean;
   /** 剪贴板里的操作类型；无内容时为 null。 */
   clipboardKind: ClipboardPayload["kind"] | null;
-  /** 当前操作进度；无操作时为 null。 */
+  /** 面板当前展示的操作；无操作时为 null。 */
   operation: OperationView | null;
+  /**
+   * 已登记的全部操作，按提交顺序（最旧 → 最新）。
+   *
+   * 并发 Operation 各有自己的进度与取消入口（#54 用户故事 11）；面板只展示
+   * 其中一个，这条清单就是切换来源（票 #34）。
+   */
+  operations: OperationView[];
+  /** 面板切到指定操作；传 null 回到「跟随最新」。 */
+  selectOperation: (operationId: string | null) => void;
+  /** 关闭已结束的操作进度项：从面板与登记表移除。 */
+  dismissOperation: (operationId: string) => void;
   /** 提交文件操作的错误；null 表示无错误。 */
   operationError: IpcError | null;
   /** 清除操作错误提示。 */
@@ -216,7 +238,7 @@ export interface BrowserController {
   cutSelection: () => void;
   /** 把剪贴板内容粘贴到当前目录（Ctrl+V）。 */
   pasteIntoCurrent: () => Promise<void>;
-  /** 取消当前操作。 */
+  /** 取消面板当前展示的操作；已终结的项不发请求。 */
   cancelOperation: () => void;
   /** 撤销栈是否可以后退（Ctrl+Z 的可用性）。 */
   canUndo: boolean;
@@ -345,6 +367,101 @@ interface PendingRefresh {
   dirty: boolean;
 }
 
+/** 进度订阅不可用时的对账间隔（票 #34）；事件通道正常时不轮询。 */
+const PROGRESS_POLL_INTERVAL_MS = 1_500;
+
+/** 面板最多同时保留的进度项；超限只淘汰已结束的项，绝不丢可取消的操作。 */
+const MAX_TRACKED_OPERATIONS = 8;
+
+/**
+ * 一次提交的载荷指纹（票 #34）。
+ *
+ * 去重口径是「相同载荷 + 相同目标」：`entries` 与 `range` 二选一，跨未加载
+ * 页的选区只有行号，就只能比较行号与视图口径（总数 / 排序 / 过滤词）。
+ */
+function operationFingerprint(input: {
+  kind: OperationKind;
+  source: DirTarget;
+  destination?: DirTarget | null;
+  entries: readonly OperationEntry[];
+  range?: ViewRange | null;
+}): string {
+  const { range } = input;
+  const scope = range
+    ? `range:${range.start}-${range.end}:${range.expectedTotal}:${range.sort.key}:${range.sort.direction}:${range.filter ?? ""}`
+    : `entries:${input.entries.map((entry) => entry.id).join(",")}`;
+  return [
+    input.kind,
+    targetKey(input.source),
+    input.destination ? targetKey(input.destination) : "",
+    scope,
+  ].join("|");
+}
+
+/** 复制 / 移动请求的指纹。 */
+function transferFingerprint(request: FileOperationRequest): string {
+  return operationFingerprint({
+    kind: request.kind,
+    source: request.source,
+    destination: request.destination,
+    entries: request.entries,
+    range: request.range,
+  });
+}
+
+/** 删除请求的指纹；与复制/移动共用一套口径。 */
+function deleteFingerprint(request: DeleteRequest): string {
+  return operationFingerprint({
+    kind: "delete",
+    source: request.target,
+    entries: request.entries,
+    range: request.range,
+  });
+}
+
+/** 进度快照 → 面板展示模型；`canCancel` 只对未终结状态为真。 */
+function toOperationView(progress: OperationProgress): OperationView {
+  return {
+    operationId: progress.operationId,
+    kind: progress.kind,
+    state: progress.state,
+    completed: progress.completed,
+    failed: progress.failed,
+    total: progress.total,
+    currentName: progress.currentName,
+    canCancel: !isTerminalTransactionState(progress.state),
+    failures: progress.failures,
+  };
+}
+
+/** 登记表超限时先淘汰最旧的已结束项；都在跑就宁可超限，也不丢可取消的操作。 */
+function pruneOperations(draft: Map<string, OperationProgress>, incomingId: string): void {
+  while (draft.size > MAX_TRACKED_OPERATIONS) {
+    let removed = false;
+    for (const [operationId, progress] of draft) {
+      if (operationId !== incomingId && isTerminalTransactionState(progress.state)) {
+        draft.delete(operationId);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) {
+      return;
+    }
+  }
+}
+
+/** 登记表里最新提交的一项（Map 插入顺序即提交顺序）。 */
+function lastOperation(
+  operations: ReadonlyMap<string, OperationProgress>,
+): OperationProgress | undefined {
+  let latest: OperationProgress | undefined;
+  for (const progress of operations.values()) {
+    latest = progress;
+  }
+  return latest;
+}
+
 /**
  * 主窗口浏览控制器：每个标签各持一份浏览状态，导航历史、分页窗口、
  * 选区与滚动位置随标签切换整体换入换出。
@@ -359,7 +476,24 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const [bootNonce, setBootNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
   const [clipboard, setClipboard] = useState(initialClipboardState);
-  const [progress, setProgress] = useState<OperationProgress | null>(null);
+  /**
+   * 已登记的 Operation 进度，键为 operationId（票 #34）。
+   *
+   * 单槽 `progress` 会让后提交的操作覆盖前一个：前一个从面板消失、Esc 也
+   * 取消不到它。Map 的插入顺序就是提交顺序，面板据此切换（#54 用户故事 11）。
+   */
+  const [operations, setOperations] = useState<ReadonlyMap<string, OperationProgress>>(
+    () => new Map(),
+  );
+  /** 登记表的实时镜像：事件回调与轮询都要读最新值，不能依赖闭包里的 state。 */
+  const operationsRef = useRef<ReadonlyMap<string, OperationProgress>>(new Map());
+  /** 显式选中的操作；null 表示「跟随最新」。 */
+  const [selectedOperationId, setSelectedOperationId] = useState<string | null>(null);
+  const selectedOperationIdRef = useRef<string | null>(null);
+  /** 进度事件订阅失败：之后靠 `getOperationProgress` 定时对账（票 #34）。 */
+  const [progressWatchFailed, setProgressWatchFailed] = useState(false);
+  /** 提交中的载荷指纹 → operationId；终态或提交失败时释放（票 #34 去重）。 */
+  const inFlightOperationsRef = useRef(new Map<string, string>());
   /** 提交文件操作失败时的错误；由 ErrorBanner 展示，用户可见。 */
   const [operationError, setOperationError] = useState<IpcError | null>(null);
   /** 撤销栈状态：后端是权威，前端只在动作后刷新。 */
@@ -530,48 +664,6 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [],
   );
 
-  /** 刷新所有可见栏：文件操作可能同时影响源栏与目的栏的列表。 */
-  const refreshVisible = useCallback(() => {
-    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
-    for (const tabId of visible) {
-      refreshTab(tabId);
-    }
-  }, [activeId, refreshTab, tabsState]);
-
-  /** 清掉所有可见栏的选区：自己的变更落盘后，旧行号不再指向原条目。 */
-  const clearVisibleSelection = useCallback(() => {
-    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
-    for (const tabId of visible) {
-      dispatchAt(tabId, { type: "clearSelection" });
-    }
-  }, [activeId, dispatchAt, tabsState]);
-
-  /**
-   * 提交类错误的统一出口（票 #33）。
-   *
-   * 选区过期（`selectionExpired`）不是普通失败：行号已经对不上用户看到的条目，
-   * 必须刷新列表（`resetListing` 会连带清空选区）并让用户重选，而不是把
-   * 一条看不懂的错误丢进横幅。
-   */
-  const reportError = useCallback(
-    (error: unknown) => {
-      const ipcError = toIpcError(error);
-      if (ipcError.messageKey === "ipc.error.selectionExpired") {
-        setOperationError(null);
-        // 后端已明确判行号过期：这里必须整表重拉（连带清选区与回顶），
-        // 不能走「同目录刷新」的指纹比对——那会给过期行号第二次机会。
-        const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
-        for (const tabId of visible) {
-          dispatchAt(tabId, { type: "refreshExpired" });
-        }
-        showNotice("browser.notice.selectionExpired", [], []);
-        return;
-      }
-      setOperationError(ipcError);
-    },
-    [activeId, dispatchAt, showNotice, tabsState],
-  );
-
   /** 变更/撤销后的提示条：改名恢复与跳过项必须让用户看见（ADR-0003）。 */
   const showMutationNotice = useCallback(
     (progress: OperationProgress) => {
@@ -584,7 +676,145 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [showNotice],
   );
 
-  /** 进度事件是操作状态的唯一来源；终端态也保留最后一份快照供面板展示。 */
+  /**
+   * 登记表唯一的写入口：同步更新 ref 与 state。
+   *
+   * 事件回调、轮询与提交路径都从这里改，避免「ref 与 state 各说各话」。
+   */
+  const updateOperations = useCallback(
+    (mutate: (draft: Map<string, OperationProgress>) => void) => {
+      const draft = new Map(operationsRef.current);
+      mutate(draft);
+      operationsRef.current = draft;
+      setOperations(draft);
+    },
+    [],
+  );
+
+  /** 切换面板展示的操作；ref 与 state 一起走，Esc / 取消读得到最新值。 */
+  const chooseOperation = useCallback((operationId: string | null) => {
+    selectedOperationIdRef.current = operationId;
+    setSelectedOperationId(operationId);
+  }, []);
+
+  /**
+   * 刷新所有可见栏：文件操作可能同时影响源栏与目的栏的列表。
+   *
+   * 读 `tabsStateRef` 而不是闭包里的 `tabsState`：进度事件订阅的 effect 依赖
+   * 这个回调，身份稳定后订阅才不会被每一次 dispatch 拆掉重装（票 #34 第 6 项）。
+   */
+  const refreshVisible = useCallback(() => {
+    const current = tabsStateRef.current;
+    const visible = isSplit(current) ? current.panes : [current.activeId];
+    for (const tabId of visible) {
+      refreshTab(tabId);
+    }
+  }, [refreshTab]);
+
+  /** 清掉所有可见栏的选区：自己的变更落盘后，旧行号不再指向原条目。 */
+  const clearVisibleSelection = useCallback(() => {
+    const current = tabsStateRef.current;
+    const visible = isSplit(current) ? current.panes : [current.activeId];
+    for (const tabId of visible) {
+      dispatchAt(tabId, { type: "clearSelection" });
+    }
+  }, [dispatchAt]);
+
+  /**
+   * 提交类错误的统一出口（票 #33）。
+   *
+   * 选区过期（`selectionExpired`）不是普通失败：行号已经对不上用户看到的条目，
+   * 必须刷新列表（`refreshExpired` 会连带清空选区）并让用户重选，而不是把
+   * 一条看不懂的错误丢进横幅。
+   */
+  const reportError = useCallback(
+    (error: unknown) => {
+      const ipcError = toIpcError(error);
+      if (ipcError.messageKey === "ipc.error.selectionExpired") {
+        setOperationError(null);
+        // 后端已明确判行号过期：这里必须整表重拉（连带清选区与回顶），
+        // 不能走「同目录刷新」的指纹比对——那会给过期行号第二次机会。
+        const current = tabsStateRef.current;
+        const visible = isSplit(current) ? current.panes : [current.activeId];
+        for (const tabId of visible) {
+          dispatchAt(tabId, { type: "refreshExpired" });
+        }
+        showNotice("browser.notice.selectionExpired", [], []);
+        return;
+      }
+      setOperationError(ipcError);
+    },
+    [dispatchAt, showNotice],
+  );
+
+  /** 记录一次提交的载荷指纹：相同载荷在 queued / running 期间不重复提交（票 #34）。 */
+  const reserveInFlight = useCallback((fingerprint: string, operationId: string) => {
+    inFlightOperationsRef.current.set(fingerprint, operationId);
+  }, []);
+
+  /** 该载荷是否已有操作在跑。 */
+  const isInFlight = useCallback(
+    (fingerprint: string) => inFlightOperationsRef.current.has(fingerprint),
+    [],
+  );
+
+  /** 操作结束（终态 / 提交失败 / 弹窗取消）：释放它占的指纹。 */
+  const releaseInFlight = useCallback((operationId: string) => {
+    for (const [fingerprint, id] of inFlightOperationsRef.current) {
+      if (id === operationId) {
+        inFlightOperationsRef.current.delete(fingerprint);
+      }
+    }
+  }, []);
+
+  /**
+   * 登记一份进度快照（事件与轮询共用，票 #34）。
+   *
+   * 终态不可被非终态覆盖：轮询与事件可能乱序，晚到的 running 快照不能把
+   * 「已完成」改回去。终态只收口一次——刷新列表、刷新撤销栈、提示跳过项。
+   */
+  const applyProgress = useCallback(
+    (next: OperationProgress) => {
+      const previous = operationsRef.current.get(next.operationId);
+      if (previous && isTerminalTransactionState(previous.state)) {
+        return;
+      }
+      updateOperations((draft) => {
+        draft.set(next.operationId, next);
+        pruneOperations(draft, next.operationId);
+      });
+      if (!isTerminalTransactionState(next.state)) {
+        return;
+      }
+      releaseInFlight(next.operationId);
+      refreshUndoState();
+      // 自己的删除已落盘：旧行号直接清掉，不等指纹比对（票 #44）。
+      // 复制/移动保留选区，由新页指纹决定是否清空——复制后源行本来还在。
+      if (next.kind === "delete") {
+        clearVisibleSelection();
+      }
+      // 复制/移动同样刷新（票 #34 第 7 项）：监听降级时没有事件兜底，
+      // 目的栏会一直显示旧内容，选区还指向已经搬走的行。
+      refreshVisible();
+      showMutationNotice(next);
+    },
+    [
+      clearVisibleSelection,
+      refreshUndoState,
+      refreshVisible,
+      releaseInFlight,
+      showMutationNotice,
+      updateOperations,
+    ],
+  );
+
+  /**
+   * 进度事件订阅只装一次（票 #34 第 6 项）。
+   *
+   * 这个 effect 过去依赖 `refreshVisible`，而它随每次 dispatch 换身份：翻页、
+   * 按键都会触发一轮 unsubscribe → subscribe，空窗期里的终态事件永久丢失。
+   * 回调现在走稳定的 `applyProgress`，依赖只剩 `client`。
+   */
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -592,39 +822,107 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     void client
       .onOperationProgress((next) => {
         if (active) {
-          setProgress(next);
-          const settled = next.state === "completed" || next.state === "partiallyCompleted";
-          // 终态（含取消）后撤销栈可能已变化，重新查询让 Ctrl+Z 及时可用。
-          if (next.state === "cancelled" || settled) {
-            refreshUndoState();
-          }
-          // 删除是票 #44 后唯一会走到进度面板的变更：终态重拉列表 + 提示
-          // 跳过项 / 撤销降级。重复终态事件（订阅重放）由后端保证只推一次。
-          if (settled && next.kind === "delete") {
-            // 删除终态：选区指向的条目已落盘删除，不等指纹比对直接清掉。
-            clearVisibleSelection();
-            refreshVisible();
-            showMutationNotice(next);
-          }
+          applyProgress(next);
         }
       })
       .then((dispose) => {
         if (active) {
           unlisten = dispose;
+          setProgressWatchFailed(false);
         } else {
           dispose();
         }
       })
       .catch((error: unknown) => {
-        // 订阅失败不打断浏览，但要让用户知道进度可能不更新。
-        setOperationError(toIpcError(error));
+        if (!active) {
+          return;
+        }
+        // 订阅失败不打断浏览：改用 getOperationProgress 定时对账，并给一条
+        // 专用文案——归到「磁盘操作失败」会让用户去查盘，方向是错的。
+        setProgressWatchFailed(true);
+        setOperationError({
+          ...toIpcError(error),
+          messageKey: "browser.operation.subscribeFailed",
+        });
       });
 
     return () => {
       active = false;
       unlisten?.();
     };
-  }, [client, clearVisibleSelection, refreshUndoState, refreshVisible, showMutationNotice]);
+  }, [applyProgress, client]);
+
+  /**
+   * 轮询对账一次（票 #34 第 4 项）。
+   *
+   * 后端已不认识这个 id 说明操作在事件丢失期间结束了；终态快照拿不到，
+   * 就不编造「已完成」——把这一项收起来、刷新列表与撤销栈，并如实提示。
+   */
+  const reconcileOperation = useCallback(
+    async (operationId: string) => {
+      let snapshot: OperationProgress | null;
+      try {
+        snapshot = await client.getOperationProgress(operationId);
+      } catch {
+        // 一次查询失败不打断面板，下一轮再试。
+        return;
+      }
+      if (snapshot) {
+        applyProgress(snapshot);
+        return;
+      }
+      if (!operationsRef.current.has(operationId)) {
+        return;
+      }
+      updateOperations((draft) => {
+        draft.delete(operationId);
+      });
+      if (selectedOperationIdRef.current === operationId) {
+        chooseOperation(null);
+      }
+      releaseInFlight(operationId);
+      refreshUndoState();
+      refreshVisible();
+      showNotice("browser.notice.progressLost", [], []);
+    },
+    [
+      applyProgress,
+      chooseOperation,
+      client,
+      refreshUndoState,
+      refreshVisible,
+      releaseInFlight,
+      showNotice,
+      updateOperations,
+    ],
+  );
+
+  /** 还有多少个操作没结束；归零后不必再排轮询。 */
+  const pendingOperationCount = useMemo(
+    () =>
+      [...operations.values()].filter((progress) => !isTerminalTransactionState(progress.state))
+        .length,
+    [operations],
+  );
+
+  /** 对账所有未终结的操作；订阅正常时不会走到这里。 */
+  const reconcilePendingOperations = useCallback(() => {
+    for (const progress of operationsRef.current.values()) {
+      if (!isTerminalTransactionState(progress.state)) {
+        void reconcileOperation(progress.operationId);
+      }
+    }
+  }, [reconcileOperation]);
+
+  useEffect(() => {
+    if (!progressWatchFailed || pendingOperationCount === 0) {
+      return;
+    }
+    // 立即对一次，再按间隔补：新提交的操作不必等满一个周期才见到进度。
+    reconcilePendingOperations();
+    const timer = window.setInterval(reconcilePendingOperations, PROGRESS_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [pendingOperationCount, progressWatchFailed, reconcilePendingOperations]);
 
   useEffect(() => {
     let cancelled = false;
@@ -852,7 +1150,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         })
         .catch((error: unknown) => {
           bucket?.failed.add(pageIndex);
-          dispatchAt(tabId, { type: "pageFailed", generation, error: toIpcError(error) });
+          dispatchAt(tabId, {
+            type: "pageFailed",
+            generation,
+            pageIndex,
+            error: toIpcError(error),
+          });
         })
         .finally(() => {
           bucket.inFlight.delete(pageIndex);
@@ -991,6 +1294,39 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     setWatchNonce((value) => value + 1);
   }, [activeId, dispatch, requestPage]);
 
+  /**
+   * 按栏重试失败页（票 #34 第 9 项）。
+   *
+   * 分屏里非活动栏过去没有任何重试入口：失败页被 `bucket.failed` 永久挡住，
+   * 用户只能看到一个无法解释的骨架屏。行内「重试」按栏调用这里。
+   */
+  const retryPagesFor = useCallback(
+    (tabId: string) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      bucketsRef.current.get(`${tabId}:${tab.browser.generation}`)?.failed.clear();
+      pendingRefreshRef.current.delete(tabId);
+      dispatchAt(tabId, { type: "retry" });
+      // 让所有栏的 ensurePages 重跑一遍：只有失败页会真正发请求，其余命中缓存。
+      setRetryNonce((value) => value + 1);
+    },
+    [dispatchAt],
+  );
+
+  /**
+   * Ctrl+R 手动刷新（票 #34 第 2 项）。
+   *
+   * 刷新可见栏（外部程序增删过后用户唯一能自己恢复的手段），并顺带重试
+   * 已 `degraded` 的监听——`docs/ipc-contract.md`「断连降级」里的「重试」
+   * 入口就是它。F5 / F6 保持跨栏搬运，不在这里。
+   */
+  const refreshCurrent = useCallback(() => {
+    refreshVisible();
+    setWatchNonce((value) => value + 1);
+  }, [refreshVisible]);
+
   const reload = useCallback(() => {
     setBootNonce((value) => value + 1);
   }, []);
@@ -1031,26 +1367,35 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       /** 网络目的地上的覆盖已被强确认（票 #55）；固定盘上无意义。 */
       allowPermanentOverwrite = false,
     ) => {
-      setProgress({
-        operationId: request.operationId,
-        kind: request.kind,
-        state: "queued",
-        completed: 0,
-        // 区间形态的条目数就是行数：后端解析后会在回执/进度里给权威值。
-        total: requestEntryCount(request),
-        failed: 0,
-        currentName: "",
-        failures: [],
-        undoDegraded: false,
-      });
       setOperationError(null);
-
       try {
         await client.startOperation({
           ...request,
           conflictPolicy: policy,
           ...(allowPermanentOverwrite ? { allowPermanentOverwrite: true } : {}),
         });
+        // 后端受理后才登记进面板：受理之前这个 id 在后端还不存在，轮询会查到
+        // null 而被误判成「已结束」，把刚提交的操作从面板上抹掉（票 #34）。
+        // 进度事件若先到，登记表里已有更准的快照，这里不覆盖。
+        updateOperations((draft) => {
+          if (!draft.has(request.operationId)) {
+            draft.set(request.operationId, {
+              operationId: request.operationId,
+              kind: request.kind,
+              state: "queued",
+              completed: 0,
+              // 区间形态的条目数就是行数：后端回执会给权威值。
+              total: requestEntryCount(request),
+              failed: 0,
+              currentName: "",
+              failures: [],
+              undoDegraded: false,
+            });
+            pruneOperations(draft, request.operationId);
+          }
+        });
+        // 新提交的操作接管面板（「展示最新」）；用户仍可切回并发的另一个。
+        chooseOperation(null);
         // 剪切粘贴成功后清空剪贴板：一个 Transaction 只能粘贴一次。
         // 跨栏搬运（F5/F6/拖拽）不经过剪贴板，不动它。
         if (clearClipboardOnSubmit) {
@@ -1058,16 +1403,20 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         }
       } catch (error: unknown) {
         // 提交失败必须让用户看见：静默吞掉等于「按了 Ctrl+V 什么都没发生」。
-        setProgress(null);
+        releaseInFlight(request.operationId);
         reportError(error);
       }
     },
-    [client, dispatchClipboard, reportError],
+    [chooseOperation, client, dispatchClipboard, releaseInFlight, reportError, updateOperations],
   );
 
   /**
    * 跨目录搬运的统一入口：探测同名冲突 → 有冲突先弹决策 UI，
    * 否则按缺省策略提交。source 与 destination 同目录时无事可做。
+   *
+   * 相同载荷搬往相同目标、且已有相同的 Operation 在 queued / running 时忽略
+   * （票 #34 第 8 项）：并发模型允许多个 Operation 并存，但同一件事不该提交
+   * 两遍——重复提交会让第二份 Transaction 抢同一批源条目，报一堆跳过。
    */
   const submitTransfer = useCallback(
     async (
@@ -1093,11 +1442,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         entries: selection.entries,
         range: selection.range,
       };
+      const fingerprint = transferFingerprint(request);
+      if (isInFlight(fingerprint)) {
+        return;
+      }
+      // 先占位再探测：探测是异步往返，空窗期里连按两下 Ctrl+V 会各提交一份。
+      reserveInFlight(fingerprint, operationId);
 
       try {
         // 提交前先探测同名冲突：后端解析真实路径，前端只展示决策UI（路径红线）。
         const probe = await client.probeConflicts(request);
         if (probe.conflicts.length > 0) {
+          // 决策弹窗期间保留占位：弹窗是模态的，重复提交只会互相打架。
           setConflictPrompt({
             request,
             conflicts: probe.conflicts,
@@ -1108,10 +1464,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         }
         await submitOperation(request, { default: "skip", overrides: {} }, clearClipboardOnSubmit);
       } catch (error: unknown) {
+        releaseInFlight(operationId);
         reportError(error);
       }
     },
-    [client, reportError, submitOperation],
+    [client, isInFlight, releaseInFlight, reportError, reserveInFlight, submitOperation],
   );
 
   const pasteIntoCurrent = useCallback(async () => {
@@ -1145,18 +1502,47 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   );
 
   const cancelConflicts = useCallback(() => {
+    // 整个粘贴作废：连占位一起释放，否则同一载荷会被永久当成「在跑」。
+    if (conflictPrompt) {
+      releaseInFlight(conflictPrompt.request.operationId);
+    }
     setConflictPrompt(null);
-  }, []);
+  }, [conflictPrompt, releaseInFlight]);
 
+  /** 取消面板当前展示的操作（Esc / 面板按钮）；已终结的项不发请求。 */
   const cancelOperation = useCallback(() => {
-    if (!progress) {
+    const selectedId = selectedOperationIdRef.current;
+    const tracked = operationsRef.current;
+    const target = (selectedId ? tracked.get(selectedId) : undefined) ?? lastOperation(tracked);
+    if (!target || isTerminalTransactionState(target.state)) {
       return;
     }
-    void client.cancelOperation(progress.operationId).then(
+    void client.cancelOperation(target.operationId).then(
       () => undefined,
       (error: unknown) => setOperationError(toIpcError(error)),
     );
-  }, [client, progress]);
+  }, [client]);
+
+  /**
+   * 关闭已结束的操作项。
+   *
+   * 未终结的项不能靠关闭隐藏：那会把唯一的取消入口藏掉（票 #34 第 1 项）。
+   */
+  const dismissOperation = useCallback(
+    (operationId: string) => {
+      const tracked = operationsRef.current.get(operationId);
+      if (!tracked || !isTerminalTransactionState(tracked.state)) {
+        return;
+      }
+      updateOperations((draft) => {
+        draft.delete(operationId);
+      });
+      if (selectedOperationIdRef.current === operationId) {
+        chooseOperation(null);
+      }
+    },
+    [chooseOperation, updateOperations],
+  );
 
   const dismissOperationError = useCallback(() => setOperationError(null), []);
 
@@ -1201,26 +1587,33 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
    */
   const submitDelete = useCallback(
     async (request: DeleteRequest) => {
-      setProgress({
-        operationId: request.operationId,
-        kind: "delete",
-        state: "queued",
-        completed: 0,
-        total: requestEntryCount(request),
-        failed: 0,
-        currentName: "",
-        failures: [],
-        undoDegraded: false,
-      });
       setOperationError(null);
       try {
         await client.deleteEntries(request);
+        // 与复制/移动同一套登记口径（原因见 submitOperation）。
+        updateOperations((draft) => {
+          if (!draft.has(request.operationId)) {
+            draft.set(request.operationId, {
+              operationId: request.operationId,
+              kind: "delete",
+              state: "queued",
+              completed: 0,
+              total: requestEntryCount(request),
+              failed: 0,
+              currentName: "",
+              failures: [],
+              undoDegraded: false,
+            });
+            pruneOperations(draft, request.operationId);
+          }
+        });
+        chooseOperation(null);
       } catch (error: unknown) {
-        setProgress(null);
+        releaseInFlight(request.operationId);
         reportError(error);
       }
     },
-    [client, reportError],
+    [chooseOperation, client, releaseInFlight, reportError, updateOperations],
   );
 
   const deleteSelection = useCallback(async () => {
@@ -1229,19 +1622,22 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     if (!currentTarget || selection === null) {
       return;
     }
-    // 已有进行中的 Operation 时不重复提交：面板只表达一个 Transaction。
-    if (progress && (progress.state === "queued" || progress.state === "running")) {
+    const request: DeleteRequest = {
+      operationId: `del-${Date.now()}-${(operationIdRef.current += 1)}`,
+      target: currentTarget,
+      entries: selection.entries,
+      range: selection.range,
+      allowPermanent: false,
+    };
+    // 去重与复制/移动同口径（票 #34 第 8 项）：同一选区在 queued / running
+    // 期间再按 Del 直接忽略——按住 Del 的自动重复也由这一层挡住。
+    const fingerprint = deleteFingerprint(request);
+    if (isInFlight(fingerprint)) {
       return;
     }
+    reserveInFlight(fingerprint, request.operationId);
     try {
       const probe = await client.probeDeleteTarget(currentTarget);
-      const request: DeleteRequest = {
-        operationId: `del-${Date.now()}-${(operationIdRef.current += 1)}`,
-        target: currentTarget,
-        entries: selection.entries,
-        range: selection.range,
-        allowPermanent: false,
-      };
       if (probe.permanent) {
         // 不可回收介质：必须先强确认，确认前不碰文件系统。
         setPermanentDeletePrompt({ request, medium: probe.medium });
@@ -1249,9 +1645,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       }
       await submitDelete(request);
     } catch (error: unknown) {
+      releaseInFlight(request.operationId);
       reportError(error);
     }
-  }, [client, progress, reportError, submitDelete]);
+  }, [client, isInFlight, releaseInFlight, reportError, reserveInFlight, submitDelete]);
 
   const confirmPermanentDelete = useCallback(async () => {
     const pending = permanentDeletePrompt;
@@ -1263,8 +1660,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   }, [permanentDeletePrompt, submitDelete]);
 
   const cancelPermanentDelete = useCallback(() => {
+    // 取消强确认：占位跟着作废，同一选区可以重新发起删除。
+    if (permanentDeletePrompt) {
+      releaseInFlight(permanentDeletePrompt.request.operationId);
+    }
     setPermanentDeletePrompt(null);
-  }, []);
+  }, [permanentDeletePrompt, releaseInFlight]);
 
   const beginRename = useCallback(() => {
     const currentState = stateRef.current;
@@ -1381,8 +1782,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       // 编辑态跟着活动标签走：切走就放弃未提交的名字，避免写到错误的目录。
       cancelRename();
       dispatchTabs({ type: "tabActivated", id, scrollTop: saveActiveScroll() });
+      // 后台标签的列表可能已经落后于磁盘（票 #34 第 3 项）：删除 / 撤销只刷新
+      // 当时可见的栏，切回来时已删的文件还挂在列表上，点它才报句柄过期。
+      // 走同目录刷新：指纹没变时页、滚动位置与选区都保留（票 #74）。
+      refreshTab(id);
     },
-    [activeId, cancelRename, saveActiveScroll, tabsState.tabs],
+    [activeId, cancelRename, refreshTab, saveActiveScroll, tabsState.tabs],
   );
 
   const closeTab = useCallback(
@@ -1463,7 +1868,12 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [submitTransfer, tabsState],
   );
 
-  /** 拖放跨栏：激活目的栏后提交搬运（目的栏刷新由 refreshVisible 兜住）。 */
+  /**
+   * 拖放跨栏：激活目的栏后提交搬运。
+   *
+   * 两栏的刷新由终态收尾统一兜住（票 #34 第 7 项起复制/移动也会刷新），
+   * 不再只有「监听事件到达」这一条路。
+   */
   const dropIntoPane = useCallback(
     (destTabId: string, payload: PaneDropPayload, copy: boolean) => {
       const destTab = tabsState.tabs.find((candidate) => candidate.id === destTabId);
@@ -1518,6 +1928,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         },
         ensurePages: (first: number, last: number, generation?: number) =>
           ensurePagesFor(tabId, first, last, generation),
+        retryPages: () => retryPagesFor(tabId),
         selectIndex: (index: number, extend: boolean) => {
           dispatchAt(tabId, { type: "setCursor", index, extend });
         },
@@ -1541,6 +1952,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     openIndexAt,
     renaming,
     retryNonce,
+    retryPagesFor,
     tabsState,
   ]);
 
@@ -1553,6 +1965,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [transferToOtherPane],
   );
 
+  /** 面板展示的操作：显式选择优先，否则跟随最新提交的那个。 */
+  const currentOperation = useMemo(() => {
+    const picked = selectedOperationId ? operations.get(selectedOperationId) : undefined;
+    const progress = picked ?? lastOperation(operations);
+    return progress ? toOperationView(progress) : null;
+  }, [operations, selectedOperationId]);
+
+  /** 面板的切换列表，按提交顺序（最旧 → 最新）。 */
+  const operationViews = useMemo(() => [...operations.values()].map(toOperationView), [operations]);
+
   const onKeyDown = useCallback(
     (event: KeyboardCommandEvent) => {
       if (event.ctrlKey && !event.altKey) {
@@ -1560,6 +1982,15 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         if (key === "t") {
           event.preventDefault();
           newTab();
+          return;
+        }
+        // Ctrl+R = 手动刷新（票 #34）：必须先拦掉 WebView2 的默认重载，
+        // 再走「同目录刷新」。长按的自动重复只拦默认行为，不叠加换代。
+        if (key === "r") {
+          event.preventDefault();
+          if (!event.repeat) {
+            refreshCurrent();
+          }
           return;
         }
         if (event.key === "Tab") {
@@ -1609,16 +2040,17 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       // F5/F6 跨栏搬运：任何时候都要拦下 WebView2 的刷新默认行为，
       // 未分屏或没有选区时按了等于无事发生。焦点在文本控件里时只拦默认行为，
       // 不搬运动作——地址栏里按 F5 的用户意图是「刷新/重试」（票 #63）。
+      // 长按不重复搬运：同一份载荷搬两遍只会撞一堆同名冲突（票 #34 第 8 项）。
       if (event.key === "F5") {
         event.preventDefault();
-        if (!isTextEntry(event.target)) {
+        if (!isTextEntry(event.target) && !event.repeat) {
           void copySelectionToOtherPane();
         }
         return;
       }
       if (event.key === "F6") {
         event.preventDefault();
-        if (!isTextEntry(event.target)) {
+        if (!isTextEntry(event.target) && !event.repeat) {
           void moveSelectionToOtherPane();
         }
         return;
@@ -1666,7 +2098,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         }
         if (key === "v") {
           event.preventDefault();
-          void pasteIntoCurrent();
+          // 长按 Ctrl+V 不重复提交：粘贴一次就够了（票 #34 第 8 项）。
+          if (!event.repeat) {
+            void pasteIntoCurrent();
+          }
           return;
         }
         if (key === "a") {
@@ -1742,8 +2177,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           dispatch({ type: "goUp" });
           break;
         case "Escape":
-          // 优先级：取消进行中的操作 → 清空过滤（恢复全列表）→ 清空选区。
-          if (progress && (progress.state === "queued" || progress.state === "running")) {
+          // 优先级：取消面板展示的操作 → 清空过滤（恢复全列表）→ 清空选区。
+          if (currentOperation?.canCancel) {
             event.preventDefault();
             cancelOperation();
           } else if (state.filter.applied !== "" || state.filter.draft !== "") {
@@ -1764,6 +2199,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       copySelection,
       copySelectionToOtherPane,
       createFolder,
+      currentOperation,
       cutSelection,
       cycleTab,
       deleteSelection,
@@ -1773,7 +2209,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       newTab,
       openIndex,
       pasteIntoCurrent,
-      progress,
+      refreshCurrent,
       state.cursor,
       state.filter.applied,
       state.filter.draft,
@@ -1797,19 +2233,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     activeTabId: activeId,
     hasClipboard: clipboard.payload !== null,
     clipboardKind: clipboard.payload?.kind ?? null,
-    operation: progress
-      ? {
-          operationId: progress.operationId,
-          state: progress.state,
-          completed: progress.completed,
-          failed: progress.failed,
-          total: progress.total,
-          currentName: progress.currentName,
-          // partiallyCompleted 是终态：记录已从后端登记表移除，不能再取消。
-          canCancel: progress.state === "queued" || progress.state === "running",
-          failures: progress.failures,
-        }
-      : null,
+    operation: currentOperation,
+    operations: operationViews,
+    selectOperation: chooseOperation,
+    dismissOperation,
     operationError,
     dismissOperationError,
     canUndo: undoState?.canUndo ?? false,

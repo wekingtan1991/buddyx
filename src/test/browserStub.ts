@@ -24,7 +24,7 @@ import type {
   UndoState,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
-import { requestEntryCount } from "../features/browser/browserState";
+import { isTerminalTransactionState, requestEntryCount } from "../features/browser/browserState";
 
 /** 测试用键：把「根 + 片段」拼成查表键，仅存在于测试替身里。 */
 export function targetKey(rootId: string, segments: string[]): string {
@@ -54,6 +54,18 @@ export class StubIpcClient implements IpcClient {
   readonly calls: DirListingRequest[] = [];
   /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
   progressListener: ((progress: OperationProgress) => void) | null = null;
+  /** 设为 true 时进度订阅失败，用于验证轮询兜底（票 #34 第 4 项）。 */
+  failProgressSubscription = false;
+  /** 订阅次数：断言进度 effect 不随 dispatch 拆装（票 #34 第 6 项）。 */
+  progressSubscriptions = 0;
+  /** 轮询 `getOperationProgress` 会回的快照；不在表里即「后端已忘记该 id」。 */
+  readonly progressSnapshots = new Map<string, OperationProgress>();
+  /** 未登记的 id 也回这份快照（模拟后端已有进度，免去测试猜 operationId）。 */
+  progressSnapshotFallback: OperationProgress | null = null;
+  /** 被查询过的 operationId，供断言轮询确实发生。 */
+  readonly progressQueries: string[] = [];
+  /** 指定「目录键#页序号」拉取失败，用于验证失败页的行内错误与按栏重试（票 #34）。 */
+  readonly failingPages = new Set<string>();
   /** 设为 true 时 startOperation 失败，用于验证错误可见性。 */
   failOperations = false;
   /** 测试注入的冲突探测结果；默认无冲突、固定盘。 */
@@ -79,6 +91,11 @@ export class StubIpcClient implements IpcClient {
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
     this.calls.push(request);
     const key = targetKey(request.target.rootId, request.target.segments);
+    // 失败页按页序号登记（offset / limit），与调用方拿到的页号同一口径。
+    const pageIndex = Math.floor(request.page.offset / request.page.limit);
+    if (this.failingPages.has(`${key}#${pageIndex}`)) {
+      return Promise.reject(pageError());
+    }
     const largeTotal = this.largeDirectories.get(key);
     if (largeTotal !== undefined) {
       // 大目录按请求页合成，不把 10 万条塞进内存（ADR-0005 的测试等价物）。
@@ -132,6 +149,16 @@ export class StubIpcClient implements IpcClient {
 
   /** 模拟后端推送一次操作进度（票 #44：删除也走同一条事件通道）。 */
   emitOperationProgress(progress: OperationProgress): void {
+    // 终态意味着后端可能登记了一步撤销：桩先更新撤销栈再推事件，否则
+    // 「终态 → 刷新撤销栈」的查询会读到旧值，这条接线删掉也不会红（票 #34）。
+    // 复制本来就不产生撤销步骤（ADR-0003），所以只有移动/删除会翻。
+    if (isTerminalTransactionState(progress.state) && progress.kind !== "copy") {
+      this.undoState = {
+        canUndo: true,
+        depth: this.undoState.depth + 1,
+        capacity: this.undoState.capacity,
+      };
+    }
     this.progressListener?.(progress);
   }
 
@@ -221,11 +248,27 @@ export class StubIpcClient implements IpcClient {
   }
 
   getOperationProgress(operationId: string): Promise<OperationProgress | null> {
-    void operationId;
-    return Promise.resolve(null);
+    this.progressQueries.push(operationId);
+    const snapshot =
+      this.progressSnapshots.get(operationId) ??
+      (this.progressSnapshotFallback
+        ? { ...this.progressSnapshotFallback, operationId }
+        : undefined);
+    return Promise.resolve(snapshot ?? null);
   }
 
   onOperationProgress(listener: (progress: OperationProgress) => void): Promise<UnlistenFn> {
+    this.progressSubscriptions += 1;
+    if (this.failProgressSubscription) {
+      // 与真实 Tauri listen 失败同形：一个带 code / messageKey 的拒绝。
+      return Promise.reject(
+        Object.assign(new Error("listen failed"), {
+          code: "IO_ERROR" as const,
+          messageKey: "ipc.error.ioError",
+          params: {},
+        }),
+      );
+    }
     this.progressListener = listener;
     return Promise.resolve(noopUnlisten);
   }
@@ -358,6 +401,15 @@ function addressError(messageKey: string): Error & IpcError {
   return Object.assign(new Error(messageKey), {
     code: "CONTRACT_VIOLATION" as const,
     messageKey,
+    params: {},
+  });
+}
+
+/** 分页拉取失败：形状与真实 IPC 错误一致（票 #34 的失败页重试）。 */
+function pageError(): Error & IpcError {
+  return Object.assign(new Error("page failed"), {
+    code: "IO_ERROR" as const,
+    messageKey: "ipc.error.ioError",
     params: {},
   });
 }

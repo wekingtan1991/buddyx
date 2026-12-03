@@ -3,16 +3,22 @@ import { useTranslation } from "react-i18next";
 import type { OperationView } from "../features/browser/useDirectoryBrowser";
 
 /**
- * 文件操作进度条：显示当前 Transaction 的完成/跳过计数与当前条目名。
+ * 文件操作进度面板：显示当前 Transaction 的完成/跳过计数与当前条目名。
  *
+ * 并发 Operation 各有自己的进度（#54 用户故事 11）：面板默认展示最新提交的
+ * 那个，多于一个时在上方列出全部，点一下即可切换查看并取消（票 #34）。
  * 终态保留在面板上，让「部分完成」的汇总被看见；用户按 Esc 或点关闭清除。
  */
 export function OperationPanel({
   operation,
+  operations,
+  onSelect,
   onCancel,
   onDismiss,
 }: {
   operation: OperationView;
+  operations: OperationView[];
+  onSelect: (operationId: string) => void;
   onCancel: () => void;
   onDismiss: () => void;
 }) {
@@ -29,6 +35,35 @@ export function OperationPanel({
       aria-live="polite"
       className="flex shrink-0 flex-col border-b border-border bg-surface-raised px-3 py-1.5 text-xs"
     >
+      {operations.length > 1 ? (
+        <div
+          role="tablist"
+          aria-label={t("browser.operation.listLabel")}
+          className="mb-1 flex flex-wrap items-center gap-1"
+        >
+          {operations.map((item) => {
+            const selected = item.operationId === operation.operationId;
+            return (
+              <button
+                key={item.operationId}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => onSelect(item.operationId)}
+                className={`rounded border px-2 py-0.5 tabular-nums ${
+                  selected
+                    ? "border-accent bg-accent/10 text-accent-strong"
+                    : "border-border text-text-muted hover:bg-surface-hover"
+                }`}
+              >
+                {t(`browser.operation.kind.${item.kind}`)} {item.completed + item.failed}/
+                {item.total}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div className="flex items-center gap-3">
         <span className="shrink-0 font-medium text-accent">
           {t(`browser.operation.state.${operation.state}`)}

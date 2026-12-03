@@ -14,6 +14,7 @@ function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardC
     altKey: false,
     ctrlKey: false,
     shiftKey: false,
+    repeat: false,
     target: null,
     preventDefault: () => undefined,
     ...init,
