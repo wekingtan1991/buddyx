@@ -5,6 +5,7 @@ import {
   browserReducer,
   canGoForward,
   currentTarget,
+  entryAt,
   initialBrowserState,
   isIndexSelected,
   MAX_CACHED_PAGES,
@@ -134,11 +135,13 @@ describe("浏览状态机", () => {
     expect(second.pages.size).toBe(2);
   });
 
-  it("刷新清空已采纳的指纹，下一代重新采纳", () => {
-    const state = browserReducer(loaded(), { type: "refresh" });
+  it("换目录/改排序仍然整体重置，不沿用上一处列表", () => {
+    const reset = browserReducer(loaded(), { type: "setSort", key: "size" });
 
-    expect(state.revision).toBeNull();
-    expect(state.pages.size).toBe(0);
+    expect(reset.total).toBe(0);
+    expect(reset.pages.size).toBe(0);
+    expect(reset.revision).toBeNull();
+    expect(reset.phase).toBe("loading");
   });
 
   it("导航会截断前进历史", () => {
@@ -281,6 +284,92 @@ describe("浏览状态机", () => {
 
     // 没有选区时不产生意图：调用方据此直接返回，不发空请求。
     expect(selectionIntent(browserReducer(cached, { type: "clearSelection" }))).toBeNull();
+  });
+});
+
+describe("同目录刷新（票 #74）", () => {
+  function selectedState(): BrowserState {
+    return browserReducer(loaded(), { type: "setCursor", index: 1, extend: false });
+  }
+
+  it("保留页、总数、选区与指纹，只换代；旧页继续可显示", () => {
+    const state = selectedState();
+    const refreshed = browserReducer(state, { type: "refresh" });
+
+    expect(refreshed.generation).toBe(state.generation + 1);
+    expect(refreshed.total).toBe(state.total);
+    expect(refreshed.phase).toBe("ready");
+    expect(refreshed.cursor).toBe(1);
+    expect(refreshed.revision).toBe(PAGE.revision);
+    expect(refreshed.revisionGeneration).toBe(state.generation);
+    expect(refreshed.pages.size).toBe(1);
+    expect(refreshed.pages.get(0)?.generation).toBe(state.generation);
+    expect(entryAt(refreshed.pages, 0)).toEqual(PAGE.entries[0]);
+  });
+
+  it("本代第一页与原指纹相同则保留选区，不同则清空", () => {
+    const state = selectedState();
+    const refreshed = browserReducer(state, { type: "refresh" });
+
+    const unchanged = browserReducer(refreshed, {
+      type: "pageLoaded",
+      generation: refreshed.generation,
+      offset: 0,
+      page: PAGE,
+    });
+    expect(unchanged.cursor).toBe(1);
+    expect(unchanged.revisionGeneration).toBe(refreshed.generation);
+    expect(unchanged.pages.get(0)?.generation).toBe(refreshed.generation);
+
+    const changed = browserReducer(refreshed, {
+      type: "pageLoaded",
+      generation: refreshed.generation,
+      offset: 0,
+      page: { ...PAGE, revision: "2222222222222222" },
+    });
+    expect(changed.cursor).toBeNull();
+    expect(changed.anchor).toBeNull();
+    expect(changed.revision).toBe("2222222222222222");
+    expect(changed.total).toBe(PAGE.total);
+  });
+
+  it("刷新后本代不同源的页仍被丢弃，旧代页不参与比对", () => {
+    const state = selectedState();
+    const refreshed = browserReducer(state, { type: "refresh" });
+    const adopted = browserReducer(refreshed, {
+      type: "pageLoaded",
+      generation: refreshed.generation,
+      offset: 0,
+      page: { ...PAGE, revision: "2222222222222222" },
+    });
+
+    const drifted = browserReducer(adopted, {
+      type: "pageLoaded",
+      generation: adopted.generation,
+      offset: PAGE_SIZE,
+      page: { ...PAGE, total: 999, revision: "3333333333333333" },
+    });
+    expect(drifted).toBe(adopted);
+    expect(drifted.total).toBe(PAGE.total);
+  });
+
+  it("刷新失败保留旧页与错误态，retry 可继续", () => {
+    const state = selectedState();
+    const refreshed = browserReducer(state, { type: "refresh" });
+    const failed = browserReducer(refreshed, {
+      type: "pageFailed",
+      generation: refreshed.generation,
+      error: {
+        code: "IO_ERROR",
+        messageKey: "ipc.error.ioError",
+        params: {},
+      },
+    });
+
+    expect(failed.phase).toBe("ready");
+    expect(failed.error?.code).toBe("IO_ERROR");
+    expect(failed.pages.size).toBe(1);
+    expect(browserReducer(failed, { type: "retry" }).error).toBeNull();
   });
 });
 

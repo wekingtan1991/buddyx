@@ -34,7 +34,6 @@ export function FileList({ pane }: { pane: PaneController }) {
   const locale = i18n.resolvedLanguage ?? "zh-CN";
   const scrollRef = useRef<HTMLDivElement>(null);
   const { state, tabId, trackScroll } = pane;
-  const previousTabId = useRef(tabId);
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
   const paneRef = useRef(pane);
@@ -59,8 +58,10 @@ export function FileList({ pane }: { pane: PaneController }) {
   const { ensurePages, retryNonce } = pane;
 
   useEffect(() => {
-    ensurePages(firstVisible, lastVisible);
-  }, [ensurePages, firstVisible, lastVisible, retryNonce]);
+    ensurePages(firstVisible, lastVisible, state.generation);
+    // generation 变化（含同目录刷新）会让旧页过期：不重跑 effect 的话，
+    // 可见窗口会一直显示旧页，直到用户滚到别的页才触发重取（票 #74）。
+  }, [ensurePages, firstVisible, lastVisible, retryNonce, state.generation]);
 
   // 只有键盘导航发来的意图才滚动：全选/鼠标选中只改选区，不该挪动视口（票 #73）。
   // nonce 随标签各自计数；换标签时只更新基线，不把另一个标签的请求带进来。
@@ -79,9 +80,16 @@ export function FileList({ pane }: { pane: PaneController }) {
     }
   }, [state.scrollToCursorNonce, state.cursor, tabId, virtualizer]);
 
-  // 目录或排序变化回到顶部；栏内容换标签（含切栏、分屏交换）则还原该标签
-  // 上次离开时的滚动位置。列表在加载态会短暂卸载，所以必须等到新的滚动
-  // 容器就位（status 为 null）。
+  // 换目录/排序/过滤词回到顶部；同标签的同目录刷新沿用当前滚动位置，换标签
+  // 则还原该标签上次离开时的位置。列表只有换目录的加载态才会卸载，所以必须
+  // 等新的滚动容器就位（status 为 null）再落位（票 #74）。
+  const layoutRef = useRef({
+    tabId,
+    targetKey: paneTargetKey,
+    sortKey: state.sort.key,
+    sortDirection: state.sort.direction,
+    filter: state.filter.applied,
+  });
   useEffect(() => {
     if (status !== null) {
       return;
@@ -90,13 +98,33 @@ export function FileList({ pane }: { pane: PaneController }) {
     if (!node) {
       return;
     }
-    const switchedTab = previousTabId.current !== tabId;
-    previousTabId.current = tabId;
-    const offset = switchedTab ? paneRef.current.readScroll() : 0;
+    const previous = layoutRef.current;
+    const switchedTab = previous.tabId !== tabId;
+    const layoutChanged =
+      previous.targetKey !== paneTargetKey ||
+      previous.sortKey !== state.sort.key ||
+      previous.sortDirection !== state.sort.direction ||
+      previous.filter !== state.filter.applied;
+    layoutRef.current = {
+      tabId,
+      targetKey: paneTargetKey,
+      sortKey: state.sort.key,
+      sortDirection: state.sort.direction,
+      filter: state.filter.applied,
+    };
+    const offset = switchedTab || !layoutChanged ? paneRef.current.readScroll() : 0;
     node.scrollTop = offset;
     virtualizer.scrollToOffset(offset);
     paneRef.current.trackScroll(offset);
-  }, [status, tabId, paneTargetKey, state.sort.key, state.sort.direction, virtualizer]);
+  }, [
+    status,
+    tabId,
+    paneTargetKey,
+    state.sort.key,
+    state.sort.direction,
+    state.filter.applied,
+    virtualizer,
+  ]);
 
   // 列表首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
   // 过滤框里正在打字时不能抢：每次击键都会重拉列表，抢焦点会打断输入。

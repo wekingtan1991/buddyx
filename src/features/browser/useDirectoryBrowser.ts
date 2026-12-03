@@ -113,7 +113,7 @@ export interface PaneController {
   readScroll: () => number;
   trackScroll: (offset: number) => void;
   /** 保证 `[first, last]` 行覆盖的页都在本栏缓存里；重复调用无副作用。 */
-  ensurePages: (first: number, last: number) => void;
+  ensurePages: (first: number, last: number, generation?: number) => void;
   selectIndex: (index: number, extend: boolean) => void;
   openIndex: (index: number) => void;
   sortBy: (key: SortKey) => void;
@@ -334,6 +334,18 @@ interface PageBucket {
 }
 
 /**
+ * 同目录刷新的在途标记（票 #74）。
+ *
+ * 刷新换代后，可见窗口的所有页都要重取；期间又来的同目录事件只记 dirty，
+ * 等这一轮页请求全部落地再补一次，避免「generation 追赶循环」。
+ */
+interface PendingRefresh {
+  sourceGeneration: number;
+  targetGeneration: number;
+  dirty: boolean;
+}
+
+/**
  * 主窗口浏览控制器：每个标签各持一份浏览状态，导航历史、分页窗口、
  * 选区与滚动位置随标签切换整体换入换出。
  *
@@ -387,10 +399,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const targetRef = useRef(target);
   /** 全部标签的实时快照：分页请求按标签身份取目标，不依赖活动栏闭包。 */
   const tabsStateRef = useRef(tabsState);
+  // FileList 的 effect 先于本 hook 的 effect 执行：换目录/同目录刷新的那一帧
+  // 必须让子组件的 ensurePages 读到新目标与第二代，否则会拿旧目录的页冒充新页。
+  // eslint-disable-next-line react-hooks/refs -- 最新值镜像，非渲染输入；仅此一处写入。
+  tabsStateRef.current = tabsState;
   /** 每栏滚动位置的实时值；切换栏/标签时 reducer 侧再落一份快照。 */
   const scrollTopMapRef = useRef(new Map<string, number>());
   /** 分页去重桶，键为 `${tabId}:${generation}`。 */
   const bucketsRef = useRef(new Map<string, PageBucket>());
+  /** 每个标签当前在途的同目录刷新；键为 tabId。 */
+  const pendingRefreshRef = useRef(new Map<string, PendingRefresh>());
   /** 已发起过地址文本解析的 `${tabId}:${generation}`，失败不重试造成风暴。 */
   const describedRef = useRef(new Set<string>());
   /** 自动刷新降级的目录键；只影响提示，不影响浏览本身。 */
@@ -426,10 +444,6 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     targetRef.current = target;
   }, [state, target]);
 
-  useEffect(() => {
-    tabsStateRef.current = tabsState;
-  }, [tabsState]);
-
   const dispatch = useCallback((action: BrowserAction) => {
     dispatchTabs({ type: "browser", action });
   }, []);
@@ -438,6 +452,66 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const dispatchAt = useCallback((tabId: string, action: BrowserAction) => {
     dispatchTabs({ type: "browserAt", tabId, action });
   }, []);
+
+  /**
+   * 发起一次「同目录」刷新（票 #74）。
+   *
+   * 与 `resetListing` 不同，它不清列表也不动滚动位置；在途时只记一次 dirty，
+   * 让本轮可见窗口的页请求落地后再补一轮，事件再密也不会叠加 generation。
+   */
+  const refreshTab = useCallback(
+    (tabId: string) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab || !currentTarget(tab.browser)) {
+        return;
+      }
+      const pending = pendingRefreshRef.current.get(tabId);
+      // 导航/改排序/改过滤也会换代；那之后的旧 in-flight 标记已经失效。
+      if (
+        pending &&
+        tab.browser.generation !== pending.sourceGeneration &&
+        tab.browser.generation !== pending.targetGeneration
+      ) {
+        pendingRefreshRef.current.delete(tabId);
+      }
+      const current = pendingRefreshRef.current.get(tabId);
+      if (current) {
+        current.dirty = true;
+        return;
+      }
+      dispatchAt(tabId, { type: "refresh" });
+      pendingRefreshRef.current.set(tabId, {
+        sourceGeneration: tab.browser.generation,
+        targetGeneration: tab.browser.generation + 1,
+        dirty: false,
+      });
+    },
+    [dispatchAt],
+  );
+
+  /** 本轮刷新的页请求全部落地：有 dirty 就补一次，否则清掉 in-flight 标记。 */
+  const settleRefresh = useCallback(
+    (tabId: string, generation: number, requestsRemaining: number) => {
+      if (requestsRemaining > 0) {
+        return;
+      }
+      const pending = pendingRefreshRef.current.get(tabId);
+      if (pending?.targetGeneration !== generation) {
+        return;
+      }
+      if (pending.dirty) {
+        dispatchAt(tabId, { type: "refresh" });
+        pendingRefreshRef.current.set(tabId, {
+          sourceGeneration: generation,
+          targetGeneration: generation + 1,
+          dirty: false,
+        });
+      } else {
+        pendingRefreshRef.current.delete(tabId);
+      }
+    },
+    [dispatchAt],
+  );
 
   /** 撤销栈状态以后端为准；每次变更/撤销后重新查询。 */
   const refreshUndoState = useCallback(() => {
@@ -460,7 +534,15 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const refreshVisible = useCallback(() => {
     const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
     for (const tabId of visible) {
-      dispatchAt(tabId, { type: "refresh" });
+      refreshTab(tabId);
+    }
+  }, [activeId, refreshTab, tabsState]);
+
+  /** 清掉所有可见栏的选区：自己的变更落盘后，旧行号不再指向原条目。 */
+  const clearVisibleSelection = useCallback(() => {
+    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
+    for (const tabId of visible) {
+      dispatchAt(tabId, { type: "clearSelection" });
     }
   }, [activeId, dispatchAt, tabsState]);
 
@@ -476,13 +558,18 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       const ipcError = toIpcError(error);
       if (ipcError.messageKey === "ipc.error.selectionExpired") {
         setOperationError(null);
-        refreshVisible();
+        // 后端已明确判行号过期：这里必须整表重拉（连带清选区与回顶），
+        // 不能走「同目录刷新」的指纹比对——那会给过期行号第二次机会。
+        const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
+        for (const tabId of visible) {
+          dispatchAt(tabId, { type: "refreshExpired" });
+        }
         showNotice("browser.notice.selectionExpired", [], []);
         return;
       }
       setOperationError(ipcError);
     },
-    [refreshVisible, showNotice],
+    [activeId, dispatchAt, showNotice, tabsState],
   );
 
   /** 变更/撤销后的提示条：改名恢复与跳过项必须让用户看见（ADR-0003）。 */
@@ -514,6 +601,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           // 删除是票 #44 后唯一会走到进度面板的变更：终态重拉列表 + 提示
           // 跳过项 / 撤销降级。重复终态事件（订阅重放）由后端保证只推一次。
           if (settled && next.kind === "delete") {
+            // 删除终态：选区指向的条目已落盘删除，不等指纹比对直接清掉。
+            clearVisibleSelection();
             refreshVisible();
             showMutationNotice(next);
           }
@@ -535,7 +624,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       active = false;
       unlisten?.();
     };
-  }, [client, refreshUndoState, refreshVisible, showMutationNotice]);
+  }, [client, clearVisibleSelection, refreshUndoState, refreshVisible, showMutationNotice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -659,7 +748,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           if (renamingRef.current && tab.id === tabsStateRef.current.activeId) {
             continue;
           }
-          dispatchAt(tab.id, { type: "refresh" });
+          refreshTab(tab.id);
         }
       })
       .then((dispose) => {
@@ -688,10 +777,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
       active = false;
       unlisten?.();
     };
-  }, [client, dispatchAt]);
+  }, [client, refreshTab]);
 
   /**
-   * 页来自另一份快照时 reducer 会丢弃它（票 #70）。
+   * 页来自另一份快照时 reducer 会丢弃它（票 #70 / #74）。
    *
    * 正常路径由目录监听事件触发的刷新收口；监听已降级（网络盘断连等）时没有
    * 后续事件，这里补一次刷新，否则列表会永远停在旧页上。判断口径与 reducer
@@ -708,20 +797,23 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         return;
       }
       if (watchDegradedRef.current.has(targetKey(tabTarget))) {
-        dispatchAt(tabId, { type: "refresh" });
+        refreshTab(tabId);
       }
     },
-    [dispatchAt],
+    [refreshTab],
   );
 
   const requestPage = useCallback(
-    (tabId: string, pageIndex: number) => {
+    (tabId: string, pageIndex: number, generationOverride?: number) => {
       const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
       if (!tab) {
         return;
       }
       const tabTarget = currentTarget(tab.browser);
-      const { generation, sort } = tab.browser;
+      const { sort } = tab.browser;
+      // 子组件的 effect 先于父组件跑：同目录刷新时传进来的 generation
+      // 才是权威值，不能从尚未同步的 ref 里读旧代。
+      const generation = generationOverride ?? tab.browser.generation;
       if (!tabTarget) {
         return;
       }
@@ -763,24 +855,28 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           dispatchAt(tabId, { type: "pageFailed", generation, error: toIpcError(error) });
         })
         .finally(() => {
-          bucket?.inFlight.delete(pageIndex);
+          bucket.inFlight.delete(pageIndex);
+          // 本轮刷新的页请求都落地了：期间的新事件只需补一次（票 #74）。
+          settleRefresh(tabId, generation, bucket.inFlight.size);
         });
     },
-    [client, dispatchAt, refreshIfSnapshotDrifted],
+    [client, dispatchAt, refreshIfSnapshotDrifted, settleRefresh],
   );
 
   /** 保证某栏 `[first, last]` 行覆盖的页都在缓存里；重复调用无副作用。 */
   const ensurePagesFor = useCallback(
-    (tabId: string, first: number, last: number) => {
+    (tabId: string, first: number, last: number, generation?: number) => {
       const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
       if (!tab || !currentTarget(tab.browser)) {
         return;
       }
+      const expectedGeneration = generation ?? tab.browser.generation;
       const firstPage = Math.max(0, Math.floor(first / PAGE_SIZE));
       const lastPage = Math.max(firstPage, Math.floor(last / PAGE_SIZE));
       for (let page = firstPage; page <= lastPage; page += 1) {
-        if (!tab.browser.pages.has(page)) {
-          requestPage(tabId, page);
+        // 刷新后的旧页先留着显示，但可见窗口必须按新一代重取（票 #74）。
+        if (tab.browser.pages.get(page)?.generation !== expectedGeneration) {
+          requestPage(tabId, page, expectedGeneration);
         }
       }
     },
@@ -884,8 +980,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     // 分页失败重试只针对活动栏；失败页桶清掉后让可见窗口重走 ensurePages。
     const key = `${activeId}:${stateRef.current.generation}`;
     bucketsRef.current.get(key)?.failed.clear();
+    // 用户显式重试接管还在途的刷新：不让遗留的 dirty 再插一次换代。
+    pendingRefreshRef.current.delete(activeId);
     dispatch({ type: "retry" });
-    if (!stateRef.current.pages.has(0)) {
+    if (stateRef.current.pages.get(0)?.generation !== stateRef.current.generation) {
       requestPage(activeId, 0);
     }
     setRetryNonce((value) => value + 1);
@@ -1085,13 +1183,16 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   /** 变更成功后统一收尾：可见栏列表重拉、撤销栈刷新、跳过项提示。 */
   const afterMutation = useCallback(
     (outcome: MutationOutcome) => {
+      // 自己提交的变更落盘后，旧行号指向的条目可能已不存在：直接清选区，
+      // 不等新页指纹来判（外部临时文件的「先建后删」才走指纹比对）。
+      clearVisibleSelection();
       refreshVisible();
       refreshUndoState();
       if (outcome.skipped > 0) {
         showNotice("browser.notice.skipped", [], outcome.failures);
       }
     },
-    [refreshUndoState, refreshVisible, showNotice],
+    [clearVisibleSelection, refreshUndoState, refreshVisible, showNotice],
   );
 
   /**
@@ -1415,7 +1516,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         trackScroll: (offset: number) => {
           scrollTopMapRef.current.set(tabId, offset);
         },
-        ensurePages: (first: number, last: number) => ensurePagesFor(tabId, first, last),
+        ensurePages: (first: number, last: number, generation?: number) =>
+          ensurePagesFor(tabId, first, last, generation),
         selectIndex: (index: number, extend: boolean) => {
           dispatchAt(tabId, { type: "setCursor", index, extend });
         },
