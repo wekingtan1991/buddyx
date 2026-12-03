@@ -48,3 +48,16 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (see **Count open blockers**, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+## 优先级口径（P0–P3）
+
+P 级只回答「多快处理」，不衡量工作量或功能重要性；数字越小越急。定级按可验证的伤害排序：数据不可逆 > 核心卖点 > 用户信任/可恢复性 > 工程护栏 > 体验打磨。
+
+| 级别 | 判据                                                           | 处理                         |
+| ---- | -------------------------------------------------------------- | ---------------------------- |
+| P0   | 正在破坏数据 / 应用不可用 / 安全事件                           | 建票后插队，立即在独立会话修 |
+| P1   | 数据不可逆或操作错对象、核心卖点失效、核心交互误导、交付链失效 | 建票后优先开修，排里程碑前段 |
+| P2   | 有绕行、不立即伤人；工程护栏、健壮性、体验债                   | 建票，按执行序排             |
+| P3   | 单点低影响                                                     | 不单独立票，并入相邻票       |
+
+所有级别一律建跟踪票（标 Parent），修复另开会话按票走；P 级只影响优先级，不改变这一流程。P2 不等于不重要（#71/#72 是「尺子」，排在所有带 perf 验收的票之前）；P1 也不一定排最前，还要看 blocked-by 与前置依赖。
