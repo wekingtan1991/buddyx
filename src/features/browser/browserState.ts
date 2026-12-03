@@ -88,6 +88,8 @@ export interface BrowserState {
   cursor: number | null;
   /** 多选锚点：与 cursor 组成连续选区。 */
   anchor: number | null;
+  /** 键盘导航把光标滚进视口的一次性意图；选区变化不递增。 */
+  scrollToCursorNonce: number;
   /** 当前目录的实时过滤状态（票 #14）；随标签独立。 */
   filter: FilterState;
 }
@@ -107,8 +109,9 @@ export type BrowserAction =
   | { type: "retry" }
   /** 同一目录重新拉取（删除/重命名/新建/撤销后刷新）。 */
   | { type: "refresh" }
-  | { type: "moveCursor"; delta: number; extend: boolean }
-  | { type: "setCursor"; index: number; extend: boolean }
+  /** `reveal` 只由键盘导航置位：请求列表把移动后的光标滚进视口（票 #73）。 */
+  | { type: "moveCursor"; delta: number; extend: boolean; reveal?: boolean }
+  | { type: "setCursor"; index: number; extend: boolean; reveal?: boolean }
   | { type: "selectAll" }
   | { type: "clearSelection" }
   /** 过滤状态迁移（草稿 / 提交 / 清空 / 换目录重置）。 */
@@ -132,6 +135,7 @@ export const initialBrowserState: BrowserState = {
   error: null,
   cursor: null,
   anchor: null,
+  scrollToCursorNonce: 0,
   filter: initialFilterState,
 };
 
@@ -285,7 +289,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       const base = state.cursor ?? (action.delta > 0 ? -1 : state.total);
       const cursor = clamp(base + action.delta, 0, state.total - 1);
       const anchor = action.extend ? (state.anchor ?? state.cursor ?? cursor) : cursor;
-      return { ...state, cursor, anchor };
+      return { ...state, cursor, anchor, scrollToCursorNonce: revealNonce(state, action, cursor) };
     }
 
     case "setCursor": {
@@ -294,7 +298,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       }
       const cursor = clamp(action.index, 0, state.total - 1);
       const anchor = action.extend ? (state.anchor ?? state.cursor ?? cursor) : cursor;
-      return { ...state, cursor, anchor };
+      return { ...state, cursor, anchor, scrollToCursorNonce: revealNonce(state, action, cursor) };
     }
 
     case "selectAll":
@@ -545,4 +549,11 @@ function clampToTotal(index: number | null, total: number): number | null {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
+}
+
+/** 边界按键不改变光标时不发意图，免得按住方向键在首尾反复滚动。 */
+function revealNonce(state: BrowserState, action: { reveal?: boolean }, cursor: number): number {
+  return action.reveal && cursor !== state.cursor
+    ? state.scrollToCursorNonce + 1
+    : state.scrollToCursorNonce;
 }

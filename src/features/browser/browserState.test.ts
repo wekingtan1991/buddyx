@@ -284,6 +284,77 @@ describe("浏览状态机", () => {
   });
 });
 
+describe("滚动意图 nonce（票 #73）", () => {
+  it("全选把光标放到末行但不发滚动意图", () => {
+    let state = browserReducer(initialBrowserState, {
+      type: "homeLoaded",
+      home: HOME,
+    });
+    state = browserReducer(state, {
+      type: "pageLoaded",
+      generation: state.generation,
+      offset: 0,
+      page: {
+        entries: PAGE.entries,
+        total: 100_000,
+        nextOffset: PAGE_SIZE,
+        revision: PAGE.revision,
+      },
+    });
+
+    const all = browserReducer(state, { type: "selectAll" });
+
+    expect(all.cursor).toBe(99_999);
+    expect(selectedCount(all)).toBe(100_000);
+    expect(all.scrollToCursorNonce).toBe(state.scrollToCursorNonce);
+  });
+
+  it("键盘导航发意图，鼠标选中与边界空操作不发", () => {
+    const state = loaded();
+    expect(state.scrollToCursorNonce).toBe(0);
+
+    const down = browserReducer(state, {
+      type: "moveCursor",
+      delta: 1,
+      extend: false,
+      reveal: true,
+    });
+    expect(down.cursor).toBe(0);
+    expect(down.scrollToCursorNonce).toBe(1);
+
+    // 鼠标点击/右键选中只改选区：走不带 reveal 的 setCursor。
+    const clicked = browserReducer(down, { type: "setCursor", index: 1, extend: false });
+    expect(clicked.cursor).toBe(1);
+    expect(clicked.scrollToCursorNonce).toBe(1);
+
+    const noop = browserReducer(clicked, {
+      type: "setCursor",
+      index: 1,
+      extend: false,
+      reveal: true,
+    });
+    expect(noop.scrollToCursorNonce).toBe(1);
+
+    const home = browserReducer(clicked, {
+      type: "setCursor",
+      index: 0,
+      extend: false,
+      reveal: true,
+    });
+    expect(home.cursor).toBe(0);
+    expect(home.scrollToCursorNonce).toBe(2);
+
+    const boundary = browserReducer(home, {
+      type: "moveCursor",
+      delta: -1,
+      extend: false,
+      reveal: true,
+    });
+    expect(boundary.cursor).toBe(0);
+    expect(boundary.scrollToCursorNonce).toBe(2);
+  });
+});
+
 describe("requestEntryCount（票 #64 / #83）", () => {
   const range = {
     start: 0,
