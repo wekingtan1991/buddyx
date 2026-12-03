@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
@@ -33,12 +33,6 @@ function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
   const browser = useDirectoryBrowser(client);
   const { onKeyDown } = browser;
-  const [dismissedOperation, setDismissedOperation] = useState<string | null>(null);
-
-  const visibleOperation =
-    browser.operation && browser.operation.operationId !== dismissedOperation
-      ? browser.operation
-      : null;
 
   // 键盘命令挂在 window 上：焦点在工具栏/驱动器选择器时，Alt+←/→ 也要生效；
   // 同时先于 WebView2 的内置后退处理 preventDefault。
@@ -58,6 +52,7 @@ function App({ client = ipcClient }: AppProps) {
   }, [browser.conflictPrompt, browser.permanentDeletePrompt, onKeyDown]);
 
   const error = browser.state.bootError ?? browser.state.error;
+  const operation = browser.operation;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface text-text">
@@ -94,11 +89,13 @@ function App({ client = ipcClient }: AppProps) {
         <NoticeBanner notice={browser.notice} onDismiss={browser.dismissNotice} />
       ) : null}
 
-      {visibleOperation ? (
+      {operation ? (
         <OperationPanel
-          operation={visibleOperation}
+          operation={operation}
+          operations={browser.operations}
+          onSelect={browser.selectOperation}
           onCancel={browser.cancelOperation}
-          onDismiss={() => setDismissedOperation(visibleOperation.operationId)}
+          onDismiss={() => browser.dismissOperation(operation.operationId)}
         />
       ) : null}
 

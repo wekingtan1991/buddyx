@@ -359,6 +359,7 @@ describe("同目录刷新（票 #74）", () => {
     const failed = browserReducer(refreshed, {
       type: "pageFailed",
       generation: refreshed.generation,
+      pageIndex: 1,
       error: {
         code: "IO_ERROR",
         messageKey: "ipc.error.ioError",

@@ -9,6 +9,7 @@ import type {
   RootDescriptor,
   SortKey,
   SortSpec,
+  TransactionState,
   ViewRange,
 } from "../../ipc/contract";
 import { DEFAULT_PAGE_SIZE } from "../../ipc/contract";
@@ -99,6 +100,15 @@ export interface BrowserState {
   revisionGeneration: number | null;
   /** 页序号 → 该页条目与拉取时的 generation（LRU 上限见 `MAX_CACHED_PAGES`）。 */
   pages: ReadonlyMap<number, CachedPage>;
+  /**
+   * 本代拉取失败的页序号（票 #34）。
+   *
+   * 失败页过去只有 `bucket.failed` 里的一个标记：单页失败时 `phase` 仍是
+   * ready，可见窗口里就留下一个既没有解释也没有重试入口的永久骨架屏。
+   * 记进状态后，可见窗口一旦命中失败页，这一栏就在列表上方给出错误与重试。
+   */
+  failedPages: ReadonlySet<number>;
+
   phase: ListingPhase;
   error: IpcError | null;
   /** 键盘焦点所在行；null 表示未选中。 */
@@ -122,7 +132,7 @@ export type BrowserAction =
   | { type: "goUp" }
   | { type: "setSort"; key: SortKey }
   | { type: "pageLoaded"; generation: number; offset: number; page: DirListingPage }
-  | { type: "pageFailed"; generation: number; error: IpcError }
+  | { type: "pageFailed"; generation: number; pageIndex: number; error: IpcError }
   | { type: "retry" }
   /** 同一目录重新拉取（删除/重命名/新建/撤销后刷新）。 */
   | { type: "refresh" }
@@ -151,6 +161,7 @@ export const initialBrowserState: BrowserState = {
   revision: null,
   revisionGeneration: null,
   pages: new Map(),
+  failedPages: new Set(),
   phase: "loading",
   error: null,
   cursor: null,
@@ -278,6 +289,10 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       return {
         ...state,
         pages,
+        // 重试成功：这一页不再算失败，行内错误随之消失（票 #34）。
+        failedPages: state.failedPages.has(pageIndex)
+          ? withoutPage(state.failedPages, pageIndex)
+          : state.failedPages,
         revision: action.page.revision,
         revisionGeneration: state.generation,
         total: action.page.total,
@@ -293,6 +308,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       }
       return {
         ...state,
+        failedPages: new Set(state.failedPages).add(action.pageIndex),
         error: action.error,
         phase: state.pages.size === 0 ? "error" : "ready",
       };
@@ -301,6 +317,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
     case "retry":
       return {
         ...state,
+        failedPages: new Set(),
         error: null,
         phase: state.pages.size === 0 ? "loading" : "ready",
       };
@@ -310,11 +327,13 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       // 不动滚动位置——加载态一出现，虚拟列表就会卸载并把用户弹回顶部。
       // 旧页带着旧 generation 留在原位，滚到时由 ensurePages 取新页；
       // revision 暂时保留旧值，等本代第一页到达再决定选区是否还成立。
+      // 失败页标记随换代清掉：新一代会重取，行内错误不该跨代残留（票 #34）。
       return state.historyIndex < 0
         ? state
         : {
             ...state,
             generation: state.generation + 1,
+            failedPages: new Set(),
             error: null,
           };
 
@@ -545,6 +564,7 @@ function resetListing(state: BrowserState): BrowserState {
     revision: null,
     revisionGeneration: null,
     pages: new Map(),
+    failedPages: new Set(),
     phase: "loading",
     error: null,
     cursor: null,
@@ -564,6 +584,28 @@ function withFilterReset(state: BrowserState): BrowserState {
 /** 逻辑目标的稳定键：用于比较事件目标、栏位目标，不还原路径。 */
 export function targetKey(target: DirTarget): string {
   return [target.rootId, ...target.segments].join("\u0000");
+}
+
+/**
+ * Transaction 是否已终结（票 #34）。
+ *
+ * 与 Rust `TransactionState::is_terminal` 同义：进度事件乱序、轮询对账与
+ * 「终态只收口一次」都依赖它，前端不许在别处再列一遍状态清单。
+ */
+export function isTerminalTransactionState(state: TransactionState): boolean {
+  return (
+    state === "completed" ||
+    state === "partiallyCompleted" ||
+    state === "cancelled" ||
+    state === "failed"
+  );
+}
+
+/** 去掉一个失败页标记；本来就没有时返回原集合，避免无谓换引用。 */
+function withoutPage(pages: ReadonlySet<number>, page: number): ReadonlySet<number> {
+  const next = new Set(pages);
+  next.delete(page);
+  return next;
 }
 
 function navigateTo(state: BrowserState, target: DirTarget): BrowserState {

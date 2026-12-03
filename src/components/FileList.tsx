@@ -6,6 +6,7 @@ import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
 import {
   entryAt,
   isIndexSelected,
+  PAGE_SIZE,
   selectionIntent,
   selectionRange,
   targetKey,
@@ -56,6 +57,13 @@ export function FileList({ pane }: { pane: PaneController }) {
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index : 0;
   const lastVisible = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : 0;
   const { ensurePages, retryNonce } = pane;
+  // 可见窗口里有没有拉不回来的页（票 #34 第 9 项）。只按可见行号判断：
+  // 屏幕外的失败页等滚到那里再说，不该让每栏天天挂着一条错误。
+  const visiblePageFailed = hasFailedPage(
+    state.failedPages,
+    Math.floor(firstVisible / PAGE_SIZE),
+    Math.floor(lastVisible / PAGE_SIZE),
+  );
 
   useEffect(() => {
     ensurePages(firstVisible, lastVisible, state.generation);
@@ -200,68 +208,87 @@ export function FileList({ pane }: { pane: PaneController }) {
           {t(`browser.state.${status}`)}
         </div>
       ) : (
-        <div
-          ref={scrollRef}
-          role="listbox"
-          aria-label={t("browser.list.label")}
-          aria-multiselectable="true"
-          aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
-          tabIndex={0}
-          onScroll={(event) => trackScroll(event.currentTarget.scrollTop)}
-          className="min-h-0 flex-1 overflow-auto outline-none"
-        >
+        <>
+          {visiblePageFailed ? (
+            // 分屏里非活动栏过去没有任何反馈：失败页被桶挡死，只剩一片骨架屏。
+            // 这条错误就在该栏的行上方，重试只作用于本栏（票 #34 第 9 项）。
+            <div
+              role="alert"
+              className="flex shrink-0 items-center gap-3 border-b border-danger/40 bg-danger-soft px-3 py-1.5 text-xs text-danger"
+            >
+              <span className="min-w-0 truncate">{t("browser.state.pageFailed")}</span>
+              <button
+                type="button"
+                onClick={pane.retryPages}
+                className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
+              >
+                {t("browser.error.retry")}
+              </button>
+            </div>
+          ) : null}
           <div
-            style={{
-              height: virtualizer.getTotalSize(),
-              position: "relative",
-              width: "100%",
-            }}
+            ref={scrollRef}
+            role="listbox"
+            aria-label={t("browser.list.label")}
+            aria-multiselectable="true"
+            aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
+            tabIndex={0}
+            onScroll={(event) => trackScroll(event.currentTarget.scrollTop)}
+            className="min-h-0 flex-1 overflow-auto outline-none"
           >
-            {virtualItems.map((item) => {
-              const entry = entryAt(state.pages, item.index);
-              const selected = isIndexSelected(state, item.index);
-              return (
-                <div
-                  key={item.key}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: "100%",
-                    height: item.size,
-                    transform: `translateY(${item.start}px)`,
-                  }}
-                >
-                  {entry ? (
-                    <EntryRow
-                      entry={entry}
-                      index={item.index}
-                      total={state.total}
-                      selected={selected}
-                      locale={locale}
-                      renaming={pane.renaming}
-                      onRenameCommit={pane.commitRename}
-                      onRenameCancel={pane.cancelRename}
-                      onDragStartRow={(event) => handleDragStart(item.index, entry, event)}
-                      onSelect={(extend) => {
-                        pane.selectIndex(item.index, extend);
-                        scrollRef.current?.focus();
-                      }}
-                      onOpen={() => pane.openIndex(item.index)}
-                    />
-                  ) : (
-                    <div aria-hidden="true" className={`${GRID_COLUMNS} h-full px-3`}>
-                      <div className="skeleton h-3 w-2/5 rounded" />
-                      <div className="skeleton h-3 w-20 rounded" />
-                      <div className="skeleton h-3 w-14 rounded" />
-                      <div className="skeleton ml-auto h-3 w-12 rounded" />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            <div
+              style={{
+                height: virtualizer.getTotalSize(),
+                position: "relative",
+                width: "100%",
+              }}
+            >
+              {virtualItems.map((item) => {
+                const entry = entryAt(state.pages, item.index);
+                const selected = isIndexSelected(state, item.index);
+                return (
+                  <div
+                    key={item.key}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: item.size,
+                      transform: `translateY(${item.start}px)`,
+                    }}
+                  >
+                    {entry ? (
+                      <EntryRow
+                        entry={entry}
+                        index={item.index}
+                        total={state.total}
+                        selected={selected}
+                        locale={locale}
+                        renaming={pane.renaming}
+                        onRenameCommit={pane.commitRename}
+                        onRenameCancel={pane.cancelRename}
+                        onDragStartRow={(event) => handleDragStart(item.index, entry, event)}
+                        onSelect={(extend) => {
+                          pane.selectIndex(item.index, extend);
+                          scrollRef.current?.focus();
+                        }}
+                        onOpen={() => pane.openIndex(item.index)}
+                      />
+                    ) : (
+                      <div aria-hidden="true" className={`${GRID_COLUMNS} h-full px-3`}>
+                        <div className="skeleton h-3 w-2/5 rounded" />
+                        <div className="skeleton h-3 w-20 rounded" />
+                        <div className="skeleton h-3 w-14 rounded" />
+                        <div className="skeleton ml-auto h-3 w-12 rounded" />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </>
       )}
     </section>
   );
@@ -471,6 +498,23 @@ function resolveStatus(state: BrowserState): string | null {
     return state.filter.applied === "" ? "empty" : "noMatches";
   }
   return null;
+}
+
+/** 可见行号覆盖的页里有没有失败页（票 #34）。 */
+function hasFailedPage(
+  failedPages: ReadonlySet<number>,
+  firstPage: number,
+  lastPage: number,
+): boolean {
+  if (failedPages.size === 0) {
+    return false;
+  }
+  for (let page = firstPage; page <= lastPage; page += 1) {
+    if (failedPages.has(page)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 焦点是否在文本控件里（过滤框、地址栏、重命名输入）。 */

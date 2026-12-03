@@ -16,6 +16,7 @@ function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardC
     altKey: false,
     ctrlKey: false,
     shiftKey: false,
+    repeat: false,
     target: null,
     preventDefault: () => undefined,
     ...init,
@@ -142,5 +143,101 @@ describe("同目录刷新不打断浏览（票 #74）", () => {
     });
     expect(view.result.current.selected).toBe(0);
     expect(view.result.current.state.total).toBe(1);
+  });
+
+  it("Ctrl+R 手动刷新：拦默认行为、换代重拉、顺带重试降级的监听", async () => {
+    const { client, result } = await mountLarge();
+    const generation = result.current.state.generation;
+    const watchesBefore = client.watchRequests.length;
+    let prevented = false;
+
+    act(() => {
+      result.current.onKeyDown(
+        key("r", {
+          ctrlKey: true,
+          preventDefault: () => {
+            prevented = true;
+          },
+        }),
+      );
+    });
+
+    // WebView2 的默认重载必须先拦下，否则整页刷新会丢会话状态。
+    expect(prevented).toBe(true);
+    expect(result.current.state.generation).toBe(generation + 1);
+    // 同目录刷新口径（票 #74）：不清页、不进加载态、不动滚动位置。
+    expect(result.current.state.phase).toBe("ready");
+    expect(result.current.state.pages.size).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(client.watchRequests.length).toBeGreaterThan(watchesBefore);
+    });
+  });
+
+  it("F5/F6 仍是跨栏搬运，不会变成刷新（票 #34 第 2 项）", async () => {
+    const { result } = await mountLarge();
+    const generation = result.current.state.generation;
+
+    act(() => {
+      result.current.onKeyDown(key("F5"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("F6"));
+    });
+
+    expect(result.current.state.generation).toBe(generation);
+  });
+
+  it("切回后台标签时刷新列表，别显示已经删掉的文件（票 #34 第 3 项）", async () => {
+    const client = createBrowserStub();
+    const view = renderHook(() => useDirectoryBrowser(client));
+    await waitFor(() => {
+      expect(view.result.current.state.total).toBe(3);
+    });
+    act(() => {
+      view.result.current.panes[0]?.ensurePages(0, 0);
+    });
+    await waitFor(() => {
+      expect(view.result.current.state.pages.get(0)).toBeDefined();
+    });
+
+    const backgroundTab = view.result.current.activeTabId;
+    act(() => {
+      view.result.current.newTab();
+    });
+    await waitFor(() => {
+      expect(view.result.current.tabs).toHaveLength(2);
+    });
+    expect(view.result.current.activeTabId).not.toBe(backgroundTab);
+
+    // 后台标签停在前台时，磁盘上的文件被删掉了。
+    const changed: DirListingPage = {
+      entries: [
+        {
+          id: "file-only",
+          name: "only.txt",
+          kind: "file",
+          sizeBytes: 1,
+          modifiedAtMs: null,
+          isPlaceholder: false,
+        },
+      ],
+      total: 1,
+      nextOffset: null,
+      revision: "cccccccccccccccc",
+    };
+    client.setDirectoryPage(USERS, changed);
+
+    act(() => {
+      view.result.current.activateTab(backgroundTab);
+    });
+    // FileList 挂载时按当前 generation 补齐可见窗口。
+    act(() => {
+      view.result.current.panes[0]?.ensurePages(0, 0);
+    });
+
+    await waitFor(() => {
+      expect(view.result.current.state.total).toBe(1);
+    });
+    expect(view.result.current.state.pages.get(0)?.entries[0]?.name).toBe("only.txt");
   });
 });
