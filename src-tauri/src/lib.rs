@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tauri::{Emitter, Manager};
 
+pub mod cli;
 pub mod commands;
 pub mod contract;
 pub mod fs;
@@ -116,10 +117,41 @@ define_ipc_surface![
     ("get_undo_state", commands::mutations::get_undo_state, [])
 ];
 
+/// 解析启动参数 `--open <目录>` 为初始目标（票 #72）。
+///
+/// 与地址栏走同一条解析路径（`roots::resolve_input`）：盘符判定、目录存在性
+/// 检查都在后端完成，这里拿到的已经是可信的 `DirTarget`。失败只降级回默认
+/// 首页并留诊断——启动参数写错不该让应用直接打不开。
+///
+/// 只取第一个目标：多栏启动形态随票 #61 一起做，现在多给的目录明确忽略并
+/// 打日志，不做「收下但不生效」的哑巴行为。
+fn startup_target() -> Option<contract::DirTarget> {
+    let options = cli::parse(std::env::args_os().skip(1));
+    let mut open = options.open.iter();
+    let first = open.next()?;
+
+    let extra = open.count();
+    if extra > 0 {
+        eprintln!("[buddyx][cli] --open 只支持一个目录，已忽略其余 {extra} 个（多栏启动随票 #61）");
+    }
+
+    match fs::roots::resolve_input(first) {
+        Ok(view) => Some(view.target),
+        Err(error) => {
+            eprintln!(
+                "[buddyx][cli] --open 目标不可用（{}），改用默认首页",
+                error.message_key
+            );
+            None
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let initial_target = startup_target();
     tauri::Builder::default()
-        .manage(state::AppState::new())
+        .manage(state::AppState::new(initial_target))
         .setup(|app| {
             let handle = app.handle().clone();
             let sink: fs::watch::DirectoryChangeSink = Arc::new(move |change| {

@@ -5,7 +5,7 @@
 # build      : debug 构建（验证编译与打包配置，不跑性能判定）
 # perf-smoke : release 构建 + 宽松性能冒烟（共享 runner 噪声大，只防大幅回归）
 #
-# 硬门禁（≤110MB / ≤150MB / ≤1.5s）只在本地固定环境跑：pnpm perf:check（ADR-0005）。
+# 硬门禁（≤130MB / ≤150MB / ≤1.5s）只在本地固定环境跑：pnpm perf:check（ADR-0005 / ADR-0006）。
 name: CI
 
 on:

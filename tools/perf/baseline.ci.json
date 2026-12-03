@@ -8,5 +8,5 @@
     "idlePrivateWorkingSetMb": 66.6,
     "coldStartMs": 123
   },
-  "note": "由 perf-check.ps1 -Mode nightly -WriteBaseline 生成；跨 runner 不可比。"
+  "note": "旧口径：脚手架窗口（未打开任何目录，票 #72 之前）。口径已改为 idle-typical；scenario 不符时 nightly 只记录、不做相对判定，请用 Perf Nightly 的 update_baseline 重测后再人工提交。"
 }

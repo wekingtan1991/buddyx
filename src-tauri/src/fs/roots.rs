@@ -19,8 +19,16 @@ const DRIVE_ROOT_PREFIX: &str = "drive-";
 /// 默认目录取当前用户配置目录（`USERPROFILE`）——文件管理器打开后第一屏
 /// 就是用户自己的目录，而不是盘符根。
 pub fn browser_home() -> BrowserHome {
+    browser_home_with(None)
+}
+
+/// 同 `browser_home`，但允许启动参数指定初始目录（票 #72）。
+///
+/// `startup` 必须是通过 `resolve_input` 校验过的真实目录；给了它就不再回退到
+/// `USERPROFILE`——启动参数是用户的明确意图，不该被默认值悄悄覆盖。
+pub fn browser_home_with(startup: Option<DirTarget>) -> BrowserHome {
     let roots = list_roots();
-    let initial_target = initial_target(&roots);
+    let initial_target = startup.or_else(|| initial_target(&roots));
     let quick_access = quick_access_entries(&roots);
     BrowserHome {
         roots,
@@ -392,6 +400,23 @@ mod tests {
 
         assert_eq!(view.target, target);
         assert_eq!(view.display_path, "C:\\Users\\示例 用户");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_target_wins_over_the_default_home() {
+        let dir = std::env::temp_dir().join(format!("buddyx-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let target = target_from_path(&dir).expect("临时目录必须可解析为逻辑目标");
+
+        let home = browser_home_with(Some(target.clone()));
+
+        assert_eq!(
+            home.initial_target,
+            Some(target),
+            "启动参数给了目录就不该回退到 USERPROFILE"
+        );
+        std::fs::remove_dir(&dir).expect("清理临时目录");
     }
 
     #[cfg(windows)]
