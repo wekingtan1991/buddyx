@@ -18,8 +18,14 @@
       ci      —— 共享 runner 宽松冒烟：只防大幅回归，不替代本地硬门禁
       nightly —— 同 runner + 同口径相对基线比较：不设绝对阈值
 
-    退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到）/
-            3 场景或夹具不可用。
+    采样：静置后连采 5 次取中位；任一采样偏离中位 >30% 补采 3 次，补完仍离散则判测量
+    失败。树内必须恰好 1 个 browser、至少各 1 个 gpu-process / renderer、总数 ≤9，否则
+    判测量失败——以上两条只在 local 模式强制，CI/夜间只记录不判失败（runner 常见软栈
+    渲染，组成天然不同）。同时记录提交内存（PrivateBytes）：工作集会被系统裁剪，提交
+    内存不会，两者对不上就说明数字被裁过。
+
+    退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到、锁屏、
+            进程树组成异常、采样不稳定）/ 3 场景或夹具不可用。
 
 .PARAMETER Scenario
     idle（默认）= 典型目录；large = 10 万项目录。
@@ -210,11 +216,15 @@ function Measure-TreePrivateWorkingSetMb {
 
     $perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue
     $sum = 0.0
+    # 提交内存（PrivateBytes）和工作集一起采：工作集会被系统裁剪，提交内存不会，
+    # 两者对不上时能一眼看出「这次偏小是裁出来的，还是真省了」（#89）。
+    $sumCommit = 0.0
     $details = New-Object System.Collections.ArrayList
     foreach ($row in $perf) {
         if ($Ids -contains [int]$row.IDProcess) {
             $rawMb = [double]$row.WorkingSetPrivate / 1MB
             $sum += $rawMb
+            $sumCommit += [double]$row.PrivateBytes / 1MB
             [void]$details.Add([pscustomobject]@{ Name = "$($row.Name)"; Pid = [int]$row.IDProcess; Mb = [math]::Round($rawMb, 1) })
         }
     }
@@ -223,9 +233,49 @@ function Measure-TreePrivateWorkingSetMb {
 
     return [pscustomobject]@{
         SumMb        = [math]::Round($sum, 1)
+        CommitMb     = [math]::Round($sumCommit, 1)
         ProcessCount = $details.Count
         Processes    = @($details | Sort-Object -Property Mb -Descending)
     }
+}
+
+function Get-Median {
+    param([object]$Values)
+
+    $sorted = @($Values | Sort-Object)
+    if ($sorted.Count -eq 0) { return $null }
+    return [double]$sorted[[int][math]::Floor($sorted.Count / 2)]
+}
+
+# 进程树组成断言：这套口径的前提是「主进程 + 它自己的那套 WebView2」。
+# 少了 gpu-process 说明渲染走了软栈（内存完全不同量级），多了拿不到 command line 的
+# 进程说明树里混进了别人——两种情况下总和都不是「单窗口真实占用」，直接判测量失败。
+function Assert-TreeComposition {
+    param($All, [int[]]$TreeIds, [switch]$Enforce)
+
+    $engines = @($All | Where-Object { ($TreeIds -contains [int]$_.ProcessId) -and $_.Name -eq "msedgewebview2.exe" })
+    $browser = @($engines | Where-Object { $_.CommandLine -notmatch "--type=" }).Count
+    $gpu = @($engines | Where-Object { $_.CommandLine -match "--type=gpu-process" }).Count
+    $renderer = @($engines | Where-Object { $_.CommandLine -match "--type=renderer" }).Count
+    $total = $TreeIds.Count
+
+    $problems = New-Object System.Collections.ArrayList
+    if ($browser -ne 1) { [void]$problems.Add("browser=$browser（应 1）") }
+    if ($gpu -lt 1) { [void]$problems.Add("缺 gpu-process（渲染走软栈，口径不可比）") }
+    if ($renderer -lt 1) { [void]$problems.Add("缺 renderer") }
+    if ($total -gt 9) { [void]$problems.Add("进程树 $total 个（应 ≤9，疑似混入其他实例）") }
+
+    if ($problems.Count -gt 0) {
+        # CI runner 常见软栈渲染，组成天然不同；那边只记录不判失败，本地硬门禁才强制。
+        if ($Enforce) {
+            Write-Output ("ERROR: WebView2 进程树组成异常：" + ($problems -join "；"))
+            Write-Output "       此时的内存总和不等于单窗口真实占用，测量作废。"
+            exit 2
+        }
+        Write-Output ("NOTE: 进程树组成与本地口径不同（" + ($problems -join "；") + "），本次只记录、不判失败。")
+    }
+
+    return [pscustomobject]@{ Browser = $browser; Gpu = $gpu; Renderer = $renderer; Total = $total }
 }
 
 function Get-PercentChange {
@@ -286,27 +336,65 @@ if ($mainCount -ne 1) {
 Start-Sleep -Seconds $IdleSeconds
 
 $samples = New-Object System.Collections.ArrayList
+$commitSamples = New-Object System.Collections.ArrayList
 $procCount = 0
 $lastProcesses = @()
+$composition = $null
+$plan = 5
+$extraRounds = 0
 try {
-    for ($i = 0; $i -lt 3; $i++) {
-        $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
-        $rootIds = @($all | Where-Object { $_.Name -eq "$exeName.exe" } | ForEach-Object { [int]$_.ProcessId })
-        if ($rootIds.Count -eq 0) { throw "找不到主进程" }
-        $treeIds = Get-DescendantIds -RootIds $rootIds -AllProcesses $all
-        $m = Measure-TreePrivateWorkingSetMb -Ids $treeIds
-        [void]$samples.Add($m.SumMb)
-        $procCount = $m.ProcessCount
-        $lastProcesses = $m.Processes
-        if ($i -lt 2) { Start-Sleep -Seconds 1 }
+    while ($true) {
+        for ($i = 0; $i -lt $plan; $i++) {
+            $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+            $rootIds = @($all | Where-Object { $_.Name -eq "$exeName.exe" } | ForEach-Object { [int]$_.ProcessId })
+            if ($rootIds.Count -eq 0) { throw "找不到主进程" }
+            $treeIds = Get-DescendantIds -RootIds $rootIds -AllProcesses $all
+            if ($null -eq $composition) {
+                $composition = Assert-TreeComposition -All $all -TreeIds $treeIds -Enforce:($Mode -eq "local")
+            }
+            $m = Measure-TreePrivateWorkingSetMb -Ids $treeIds
+            [void]$samples.Add($m.SumMb)
+            [void]$commitSamples.Add($m.CommitMb)
+            $procCount = $m.ProcessCount
+            $lastProcesses = $m.Processes
+            if ($i -lt $plan - 1) { Start-Sleep -Seconds 1 }
+        }
+
+        # 3 次取中位太脆：实测遇到过一次 254.8 / 255.6 / 161.6，两次被同一波瞬时膨胀
+        # 污染，中位直接被拖到 255 并给出假红（#89）。改成 5 次 + 离群补采。
+        $medianSoFar = Get-Median $samples
+        $worstDeviation = 0.0
+        foreach ($s in $samples) {
+            if ($medianSoFar -gt 0) {
+                $deviation = [math]::Abs($s - $medianSoFar) / $medianSoFar
+                if ($deviation -gt $worstDeviation) { $worstDeviation = $deviation }
+            }
+        }
+
+        if ($worstDeviation -le 0.3) { break }
+
+        if ($extraRounds -ge 1) {
+            # 本地硬门禁不给可疑数字；CI/夜间本来就只防大幅回归，离散也照常出数（打 WARN）。
+            if ($Mode -eq "local") {
+                Write-Output ("ERROR: 采样离散度 {0:P0}（{1}），补采后仍不稳定，不给结论" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "))
+                Write-Output "       工作集在这种状态下不是可比较的量：先确认没有别的程序在抢内存/渲染，再重测。"
+                exit 2
+            }
+            Write-Output ("WARN: 采样离散度 {0:P0}（{1}），按中位出数（{2} 模式不判失败）" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "), $Mode)
+            break
+        }
+
+        $extraRounds++
+        $plan = 3
+        Write-Output ("NOTE: 采样离散度 {0:P0}（{1}），补采 3 次" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "))
     }
 }
 finally {
     Stop-BuddyX
 }
 
-$sorted = $samples | Sort-Object
-$idleMb = [double]$sorted[[int][math]::Floor($sorted.Count / 2)]
+$idleMb = Get-Median $samples
+$commitMb = Get-Median $commitSamples
 
 # ---- 判定 ----
 $failures = New-Object System.Collections.ArrayList
@@ -424,9 +512,12 @@ $result = [ordered]@{
     fixtureEntries          = $fixtureEntries
     coldStartMs             = $coldStartMs
     idlePrivateWorkingSetMb = $idleMb
+    commitPrivateBytesMb    = $commitMb
     samplesMb               = @($samples)
+    samplesCommitMb         = @($commitSamples)
     processCount            = $procCount
     processes               = @($lastProcesses)
+    treeComposition         = $composition
     thresholds              = [ordered]@{ idleMb = $thresholds.IdleMb; idleWarnMb = $thresholds.IdleWarnMb; coldStartMs = $thresholds.ColdStartMs }
     comparison              = $comparison
     warnings                = @($warnings)
@@ -439,7 +530,8 @@ Write-Output "===== BuddyX perf ($Mode / $scenarioName) ====="
 Write-Output ("夹具              : {0}（{1} 项）" -f $fixture, $fixtureEntries)
 Write-Output ("冷启动            : {0} ms" -f $coldStartMs)
 Write-Output ("空闲专用工作集    : {0} MB  (采样: {1})" -f $idleMb, ($samples -join " / "))
-Write-Output ("进程数            : {0}" -f $procCount)
+Write-Output ("提交内存          : {0} MB  (工作集被裁剪时它不会跟着掉，可用来判断真假)" -f $commitMb)
+Write-Output ("进程数            : {0}  (browser {1} / gpu {2} / renderer {3})" -f $procCount, $composition.Browser, $composition.Gpu, $composition.Renderer)
 if ($null -ne $thresholds.IdleMb) {
     $warnPart = if ($null -ne $thresholds.IdleWarnMb) { "（预警 $($thresholds.IdleWarnMb)MB）" } else { "" }
     Write-Output ("阈值              : 空闲 ≤{0}MB{1} / 冷启动 ≤{2}ms" -f $thresholds.IdleMb, $warnPart, $thresholds.ColdStartMs)
