@@ -20,20 +20,17 @@ import { createBrowserStub, targetKey } from "./test/browserStub";
  * 行级交互（拖拽、选区）也就无从断言。与 App.rename.test 同一策略——
  * 把虚拟器换成「全部渲染」的替身，只绕过测量，不改被测行为。
  */
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: count }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset: () => undefined,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () => Array.from({ length: count }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 afterEach(async () => {
   cleanup();

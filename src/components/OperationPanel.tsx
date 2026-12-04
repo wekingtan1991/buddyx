@@ -52,7 +52,7 @@ export function OperationPanel({
                 onClick={() => onSelect(item.operationId)}
                 className={`rounded border px-2 py-0.5 tabular-nums ${
                   selected
-                    ? "border-accent bg-accent/10 text-accent-strong"
+                    ? "border-border-strong bg-accent-soft text-accent-strong"
                     : "border-border text-text-muted hover:bg-surface-hover"
                 }`}
               >
@@ -119,7 +119,7 @@ export function OperationPanel({
       </div>
 
       {operation.failures.length > 0 ? (
-        <ul className="mt-1 flex min-w-0 flex-col gap-0.5 border-t border-border pt-1 text-[11px] text-text-muted">
+        <ul className="mt-1 flex min-w-0 flex-col gap-0.5 border-t border-border pt-1 text-meta text-text-muted">
           {operation.failures.map((failure) => (
             <li key={failure.entryId} className="flex min-w-0 gap-2">
               <span className="min-w-0 truncate" title={failure.name}>

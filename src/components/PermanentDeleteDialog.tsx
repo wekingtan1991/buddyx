@@ -30,7 +30,7 @@ export function PermanentDeleteDialog({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
       <div
         ref={dialogRef}
         role="alertdialog"
@@ -43,13 +43,13 @@ export function PermanentDeleteDialog({
             onCancel();
           }
         }}
-        className="w-[min(26rem,90vw)] rounded-lg border border-danger/60 bg-surface-raised p-4 text-sm text-text shadow-xl focus:outline-none"
+        className="w-[min(26rem,90vw)] rounded-lg border border-danger bg-surface-raised p-4 text-sm text-text shadow-lg focus:outline-none"
       >
         <h2 id={titleId} className="mb-2 font-semibold text-danger">
           {t("browser.permanentDelete.title")}
         </h2>
         <p className="mb-1">{t("browser.permanentDelete.warning", { count })}</p>
-        <p className="mb-4 text-xs text-danger">
+        <p className="mb-4 text-meta text-danger">
           {t(`browser.permanentDelete.medium.${medium}`)} —{" "}
           {t("browser.permanentDelete.irreversible")}
         </p>

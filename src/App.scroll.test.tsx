@@ -12,20 +12,18 @@ const { scrollToIndex } = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
  * jsdom 没有布局：用「只渲染前 20 行」的替身绕过测量，并把 scrollToIndex
  * 换成可计数 spy，断言滚动来自键盘意图而非选区变化（票 #73）。
  */
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: Math.min(count, 20) }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex,
-    scrollToOffset: () => undefined,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () =>
+        Array.from({ length: Math.min(count, 20) }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 beforeEach(() => {
   scrollToIndex.mockClear();

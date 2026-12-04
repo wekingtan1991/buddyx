@@ -12,6 +12,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
+import { Button } from "./components/primitives";
 import { Toolbar } from "./components/Toolbar";
 import { requestEntryCount } from "./features/browser/browserState";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
@@ -147,18 +148,14 @@ function ErrorBanner({
   return (
     <div
       role="alert"
-      className="flex shrink-0 items-center gap-3 border-b border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+      className="flex shrink-0 items-center gap-3 border-b border-danger bg-danger-soft px-3 py-2 text-meta text-danger"
     >
       <span className="min-w-0 truncate font-medium">
         {t(error.messageKey, { defaultValue: fallback })}
       </span>
-      <button
-        type="button"
-        onClick={onAction}
-        className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
-      >
+      <Button variant="secondary" onClick={onAction} className="ml-auto shrink-0">
         {actionLabel ?? t("browser.error.retry")}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -174,7 +171,7 @@ function NoticeBanner({ notice, onDismiss }: { notice: BrowserNotice; onDismiss:
   return (
     <div
       role="status"
-      className="flex shrink-0 items-start gap-3 border-b border-accent/40 bg-accent/10 px-3 py-2 text-xs text-text"
+      className="flex shrink-0 items-start gap-3 border-b border-border-strong bg-accent-soft px-3 py-2 text-meta text-text"
     >
       <div className="min-w-0 flex-1">
         <div className="font-medium">{t(notice.messageKey)}</div>
@@ -206,13 +203,9 @@ function NoticeBanner({ notice, onDismiss }: { notice: BrowserNotice; onDismiss:
           <div className="mt-1 text-text-muted">{t("browser.notice.more", { count: hidden })}</div>
         ) : null}
       </div>
-      <button
-        type="button"
-        onClick={onDismiss}
-        className="shrink-0 rounded border border-accent/40 px-2 py-0.5 hover:bg-accent/15"
-      >
+      <Button variant="secondary" onClick={onDismiss} className="shrink-0">
         {t("browser.notice.dismiss")}
-      </button>
+      </Button>
     </div>
   );
 }

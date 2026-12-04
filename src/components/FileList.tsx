@@ -15,9 +15,8 @@ import {
 import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
-
-/** 行高固定，虚拟列表无需逐行测量；M2 做紧凑/舒适密度时可换成动态值。 */
-const ROW_HEIGHT = 30;
+import { useRowHeight } from "../lib/useRowHeight";
+import { Badge } from "./primitives";
 
 /**
  * 窄栏档位（票 #93）：按单栏内容宽度收列，顺序固定 类型 → 大小 → 修改日期，
@@ -107,6 +106,7 @@ export function FileList({ pane }: { pane: PaneController }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const containerWidth = useContainerWidth(sectionRef);
+  const rowHeight = useRowHeight(sectionRef);
   // 测不到宽度（jsdom / 观测未回调）时回落全显，避免一上来就收列。
   const tier: ColumnTier = containerWidth === null ? "full" : tierForWidth(containerWidth);
   const visibility = TIER_VISIBILITY[tier];
@@ -127,7 +127,7 @@ export function FileList({ pane }: { pane: PaneController }) {
   const virtualizer = useVirtualizer({
     count: state.total,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 16,
     getItemKey: (index) => entryAt(state.pages, index)?.id ?? `placeholder-${index}`,
   });
@@ -255,9 +255,9 @@ export function FileList({ pane }: { pane: PaneController }) {
   };
 
   return (
-    <section ref={sectionRef} className="flex min-h-0 flex-1 flex-col">
+    <section ref={sectionRef} className="density-comfortable flex min-h-0 flex-1 flex-col">
       <div
-        className={`${gridTemplate} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-xs text-text-muted`}
+        className={`${gridTemplate} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-meta text-text-muted`}
       >
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
@@ -299,13 +299,13 @@ export function FileList({ pane }: { pane: PaneController }) {
             // 这条错误就在该栏的行上方，重试只作用于本栏（票 #34 第 9 项）。
             <div
               role="alert"
-              className="flex shrink-0 items-center gap-3 border-b border-danger/40 bg-danger-soft px-3 py-1.5 text-xs text-danger"
+              className="flex shrink-0 items-center gap-3 border-b border-danger bg-danger-soft px-3 py-1.5 text-meta text-danger"
             >
               <span className="min-w-0 truncate">{t("browser.state.pageFailed")}</span>
               <button
                 type="button"
                 onClick={pane.retryPages}
-                className="ml-auto shrink-0 rounded border border-danger/40 px-2 py-0.5 hover:bg-danger/10"
+                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 hover:bg-surface-3"
               >
                 {t("browser.error.retry")}
               </button>
@@ -363,7 +363,7 @@ export function FileList({ pane }: { pane: PaneController }) {
                         onOpen={() => pane.openIndex(item.index)}
                       />
                     ) : (
-                      <div aria-hidden="true" className={`${gridTemplate} h-full px-3`}>
+                      <div aria-hidden="true" className={`${gridTemplate} row-height-token px-3`}>
                         <div className="skeleton h-3 w-2/5 rounded" />
                         <div
                           className={`skeleton h-3 w-20 rounded ${
@@ -454,7 +454,7 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${gridTemplate} h-full cursor-default px-3 text-[13px] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
+      className={`${gridTemplate} row-height-token cursor-default px-3 text-body hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
     >
       <div data-column="name" className="flex min-w-0 items-center gap-2">
         <EntryGlyph kind={entry.kind} />
@@ -472,14 +472,14 @@ function EntryRow({
           </span>
         )}
         {entry.isPlaceholder ? (
-          <span className="shrink-0 rounded border border-accent/30 bg-accent/10 px-1 text-[10px] leading-4 text-accent">
+          <Badge tone="accent" className="shrink-0">
             {t("browser.placeholderBadge")}
-          </span>
+          </Badge>
         ) : null}
       </div>
       <div
         data-column="modified"
-        className={`truncate text-xs tabular-nums text-text-muted ${
+        className={`truncate text-meta tabular-nums text-text-muted ${
           visibility.modified ? undefined : "hidden"
         }`}
       >
@@ -487,13 +487,13 @@ function EntryRow({
       </div>
       <div
         data-column="kind"
-        className={`truncate text-xs text-text-muted ${visibility.kind ? undefined : "hidden"}`}
+        className={`truncate text-meta text-text-muted ${visibility.kind ? undefined : "hidden"}`}
       >
         {kind}
       </div>
       <div
         data-column="size"
-        className={`truncate text-right text-xs tabular-nums text-text-muted ${
+        className={`truncate text-right text-meta tabular-nums text-text-muted ${
           visibility.size ? undefined : "hidden"
         }`}
       >
@@ -557,7 +557,7 @@ function RenameInput({
         }
       }}
       onBlur={() => commit(value)}
-      className="min-w-0 flex-1 rounded border border-accent bg-surface px-1 py-0.5 text-[13px] text-text outline-none"
+      className="min-w-0 flex-1 rounded border border-accent-strong bg-surface px-1 py-0.5 text-body text-text outline-none focus:ring-2 focus:ring-accent-soft"
     />
   );
 }

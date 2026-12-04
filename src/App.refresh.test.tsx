@@ -8,20 +8,18 @@ import { createBrowserStub } from "./test/browserStub";
 const { scrollToOffset } = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
 
 /** jsdom 没有布局：只渲染前 20 行，让滚动容器始终挂载可断言。 */
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: Math.min(count, 20) }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () =>
+        Array.from({ length: Math.min(count, 20) }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset,
+    }),
+  };
+});
 
 afterEach(() => {
   cleanup();
