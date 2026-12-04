@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { addressBarReducer, initialAddressBarState } from "../features/browser/addressBarState";
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 import { fallbackMessageKey } from "../ipc/errors";
+import { IconButton } from "./primitives";
 
 /** 面包屑只读态 ↔ 地址栏编辑态；显示文本始终来自后端。 */
 export function AddressBar({ controller }: { controller: BrowserController }) {
@@ -65,7 +66,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
   if (address.mode === "editing") {
     return (
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1 rounded-md border border-accent bg-surface-raised px-1">
+        <div className="flex min-w-0 items-center gap-1 rounded-md border border-accent bg-surface px-1">
           <input
             ref={inputRef}
             aria-label={t("browser.address.edit")}
@@ -82,27 +83,22 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                 dispatch({ type: "cancel", text: controller.addressText });
               }
             }}
-            className="min-w-0 flex-1 bg-transparent px-2 py-1 text-body text-text outline-none"
+            className="min-w-0 flex-1 bg-transparent px-2 py-1 text-body text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
           />
-          <button
-            type="button"
-            aria-label={t("browser.address.submit")}
-            title={t("browser.address.submit")}
+          <IconButton
+            label={t("browser.address.submit")}
             disabled={submitting}
             onClick={() => void submit()}
-            className="rounded px-2 py-1 text-meta text-accent-strong hover:bg-accent-soft disabled:opacity-40"
+            className="text-accent-strong hover:bg-accent-soft"
           >
             ↵
-          </button>
-          <button
-            type="button"
-            aria-label={t("browser.address.cancel")}
-            title={t("browser.address.cancel")}
+          </IconButton>
+          <IconButton
+            label={t("browser.address.cancel")}
             onClick={() => dispatch({ type: "cancel", text: controller.addressText })}
-            className="rounded px-1.5 py-1 text-xs text-text-muted hover:bg-surface-hover"
           >
             ✕
-          </button>
+          </IconButton>
         </div>
         {address.error ? (
           <span role="alert" className="px-1 text-meta text-danger">
@@ -138,7 +134,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
   return (
     <div
       onClick={beginEdit}
-      className="flex min-w-0 flex-1 items-center gap-1 rounded-md border border-border bg-surface-raised px-1"
+      className="flex min-w-0 flex-1 items-center gap-1 rounded-md border border-border bg-surface px-1"
     >
       <nav
         aria-label={t("browser.address.label")}
@@ -172,18 +168,16 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
           ))
         )}
       </nav>
-      <button
-        type="button"
-        aria-label={t("browser.address.edit")}
-        title={t("browser.address.edit")}
+      <IconButton
+        label={t("browser.address.edit")}
         onClick={(event) => {
           event.stopPropagation();
           beginEdit();
         }}
-        className="shrink-0 rounded px-1.5 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text"
+        className="shrink-0"
       >
         ✎
-      </button>
+      </IconButton>
     </div>
   );
 }

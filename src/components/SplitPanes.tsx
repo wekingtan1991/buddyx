@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import { FileList } from "./FileList";
+import { Badge, IconButton } from "./primitives";
 
 /**
  * 分屏 = 标签的排列状态（票 #13）。
@@ -48,15 +49,13 @@ export function SplitPanes({ controller }: { controller: BrowserController }) {
           <FileList pane={pane} />
         </div>
       ))}
-      <button
-        type="button"
-        aria-label={t("browser.panes.add")}
-        title={t("browser.panes.add")}
+      <IconButton
+        label={t("browser.panes.add")}
         onClick={controller.addPane}
-        className="grid w-6 shrink-0 place-items-center self-start rounded-md text-[15px] leading-none text-text-muted hover:bg-surface-hover hover:text-text"
+        className="self-start"
       >
         +
-      </button>
+      </IconButton>
     </div>
   );
 }
@@ -75,7 +74,7 @@ function PaneHeader({
 
   return (
     <div
-      className={`flex shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 py-1 text-meta ${
+      className={`flex min-h-8 shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 py-1 text-meta ${
         pane.active ? "bg-accent-soft text-accent-strong" : "bg-surface-raised text-text-muted"
       }`}
     >
@@ -88,22 +87,20 @@ function PaneHeader({
       <span className="min-w-0 truncate" title={label}>
         {label}
       </span>
-      <span className="shrink-0 rounded bg-surface-hover px-1 text-meta leading-4">
+      <Badge tone={pane.active ? "accent" : "neutral"} className="shrink-0">
         {t("browser.panes.ordinal", { index })}
         {pane.active ? ` · ${t("browser.panes.active")}` : ""}
-      </span>
-      <button
-        type="button"
-        aria-label={t("browser.panes.hide")}
-        title={t("browser.panes.hide")}
+      </Badge>
+      <IconButton
+        label={t("browser.panes.hide")}
         onClick={(event) => {
           event.stopPropagation();
           controller.hidePane(pane.tabId);
         }}
-        className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta hover:bg-surface-hover hover:text-text"
+        className="ml-auto"
       >
         ✕
-      </button>
+      </IconButton>
     </div>
   );
 }

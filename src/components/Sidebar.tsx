@@ -16,13 +16,13 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
   return (
     <nav
       aria-label={t("browser.sidebar.label")}
-      className="w-52 shrink-0 overflow-auto border-r border-border bg-surface-raised px-2 py-2"
+      className="w-52 shrink-0 overflow-auto border-r border-border bg-sidebar px-2 py-2"
     >
-      <h2 className="px-2 pb-1 pt-2 text-meta font-semibold text-text-muted">
+      <h2 className="px-2 pt-2 pb-1 text-meta font-semibold tracking-wide text-text-muted">
         {t("browser.sidebar.quickAccess")}
       </h2>
       {state.quickAccess.length === 0 ? (
-        <p className="px-2 py-1 text-xs text-text-muted">{t("browser.sidebar.empty")}</p>
+        <p className="px-2 py-1 text-meta text-text-muted">{t("browser.sidebar.empty")}</p>
       ) : (
         state.quickAccess.map((entry) => (
           <SidebarItem
@@ -34,11 +34,11 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
         ))
       )}
 
-      <h2 className="px-2 pb-1 pt-4 text-meta font-semibold text-text-muted">
+      <h2 className="px-2 pt-4 pb-1 text-meta font-semibold tracking-wide text-text-muted">
         {t("browser.sidebar.thisComputer")}
       </h2>
       {state.roots.length === 0 ? (
-        <p className="px-2 py-1 text-xs text-text-muted">{t("browser.roots.empty")}</p>
+        <p className="px-2 py-1 text-meta text-text-muted">{t("browser.roots.empty")}</p>
       ) : (
         state.roots.map((root) => (
           <SidebarItem
@@ -72,9 +72,9 @@ function SidebarItem({
       type="button"
       aria-current={active ? "location" : undefined}
       onClick={onClick}
-      className={`block w-full truncate rounded py-1.5 text-left text-body hover:bg-surface-hover ${
+      className={`block min-h-7 w-full truncate rounded py-1.5 text-left text-body transition-colors duration-[var(--motion-fast)] hover:bg-surface-hover motion-reduce:transition-none ${
         indented ? "pl-6 pr-2" : "px-2"
-      } ${active ? "bg-selection font-medium text-accent-strong" : "text-text"}`}
+      } ${active ? "bg-surface font-medium text-accent-strong" : "text-text"}`}
     >
       {label}
     </button>

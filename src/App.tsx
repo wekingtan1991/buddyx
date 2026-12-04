@@ -56,15 +56,15 @@ function App({ client = ipcClient }: AppProps) {
   const operation = browser.operation;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface text-text">
+    <div className="flex h-full min-h-0 flex-col bg-surface text-body text-text">
       <TabStrip
         tabs={browser.tabs}
         onActivate={browser.activateTab}
         onClose={(id) => browser.closeTab(id)}
         onNew={browser.newTab}
       />
-      <header className="flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised px-3 py-2">
-        <span className="shrink-0 text-sm font-semibold tracking-tight">{t("app.name")}</span>
+      <header className="flex shrink-0 items-center gap-3 overflow-hidden border-b border-border bg-surface-raised px-3 py-2 text-body">
+        <span className="shrink-0 text-body font-semibold tracking-tight">{t("app.name")}</span>
         <Toolbar controller={browser} />
         <AddressBar controller={browser} />
         <FilterBox controller={browser} />
