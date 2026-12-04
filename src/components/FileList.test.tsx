@@ -10,16 +10,19 @@ import { FileList, tierForWidth } from "./FileList";
 
 // jsdom 没有布局：虚拟列表量不到视口高度就不渲染行。与 App.split.test 同一策略，
 // 只绕过测量替身，不改被测行为（票 #93 的行级可见性断言需要真实行节点）。
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    // jsdom 无布局：只挂首行，与真实虚拟器在无尺寸时的可见窗口一致；
-    // 既有失败页用例据此判定「第 5 页不可见」，不被替身放大成全量。
-    getVirtualItems: () => (count > 0 ? [{ index: 0, key: 0, start: 0, size: 30 }] : []),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset: () => undefined,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("../test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      // jsdom 无布局：只挂首行，与真实虚拟器在无尺寸时的可见窗口一致；
+      // 既有失败页用例据此判定「第 5 页不可见」，不被替身放大成全量。
+      getVirtualItems: () => (count > 0 ? [virtualItem(0)] : []),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 // 捕获 ResizeObserver 回调：用例里手动投递容器宽度，驱动档位切换。
 let roCallback: ((entries: { contentRect: { width: number } }[]) => void) | null = null;

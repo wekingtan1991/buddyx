@@ -11,20 +11,18 @@ import { createBrowserStub, UNC_SHARE } from "../test/browserStub";
 import { AddressBar } from "./AddressBar";
 import { ConflictDialog } from "./ConflictDialog";
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: Math.min(count, 20) }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset: () => undefined,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("../test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () =>
+        Array.from({ length: Math.min(count, 20) }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 function Harness({ client }: { client: IpcClient }) {
   const controller = useDirectoryBrowser(client);

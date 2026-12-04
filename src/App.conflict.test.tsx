@@ -6,25 +6,22 @@ import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import { createBrowserStub } from "./test/browserStub";
 
-vi.mock("@tanstack/react-virtual", () => ({
-  // 只渲染前 20 行：小目录等于全量，大目录则刻意留着未加载页——「跨页选区」
-  // 的用例必须让列表拿不到全部页，否则测的就不是 range 路径（票 #64）。
-  useVirtualizer: ({ count }: { count: number }) => {
-    const visible = Math.min(count, 20);
-    return {
-      getVirtualItems: () =>
-        Array.from({ length: visible }, (_, index) => ({
-          index,
-          key: index,
-          start: index * 30,
-          size: 30,
-        })),
-      getTotalSize: () => count * 30,
-      scrollToIndex: () => undefined,
-      scrollToOffset: () => undefined,
-    };
-  },
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    // 只渲染前 20 行：小目录等于全量，大目录则刻意留着未加载页——「跨页选区」
+    // 的用例必须让列表拿不到全部页，否则测的就不是 range 路径（票 #64）。
+    useVirtualizer: ({ count }: { count: number }) => {
+      const visible = Math.min(count, 20);
+      return {
+        getVirtualItems: () => Array.from({ length: visible }, (_, index) => virtualItem(index)),
+        getTotalSize: () => virtualTotal(count),
+        scrollToIndex: () => undefined,
+        scrollToOffset: () => undefined,
+      };
+    },
+  };
+});
 
 afterEach(async () => {
   cleanup();

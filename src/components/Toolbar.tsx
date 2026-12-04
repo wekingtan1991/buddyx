@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
+import { IconButton, ToolbarPrimitive } from "./primitives";
 
 /** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
 export function Toolbar({ controller }: { controller: BrowserController }) {
@@ -9,7 +10,7 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
   const hasTarget = controller.target !== null;
 
   return (
-    <div className="flex shrink-0 items-center gap-0.5">
+    <ToolbarPrimitive className="shrink-0">
       <div className="flex items-center gap-0.5" role="group" aria-label={t("browser.nav.group")}>
         <NavButton
           label={t("browser.nav.back")}
@@ -67,7 +68,7 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
           ↶
         </NavButton>
       </div>
-    </div>
+    </ToolbarPrimitive>
   );
 }
 
@@ -86,18 +87,8 @@ function NavButton({
   children: string;
 }) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      aria-pressed={pressed || undefined}
-      onClick={onClick}
-      className={`grid h-7 w-7 place-items-center rounded-md text-[15px] leading-none text-text hover:bg-surface-hover disabled:opacity-35 disabled:hover:bg-transparent ${
-        pressed ? "bg-selection text-accent-strong" : ""
-      }`}
-    >
-      <span aria-hidden="true">{children}</span>
-    </button>
+    <IconButton label={label} disabled={disabled} pressed={pressed} onClick={onClick}>
+      {children}
+    </IconButton>
   );
 }

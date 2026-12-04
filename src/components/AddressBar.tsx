@@ -82,7 +82,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                 dispatch({ type: "cancel", text: controller.addressText });
               }
             }}
-            className="min-w-0 flex-1 bg-transparent px-2 py-1 text-[13px] text-text outline-none"
+            className="min-w-0 flex-1 bg-transparent px-2 py-1 text-body text-text outline-none"
           />
           <button
             type="button"
@@ -90,7 +90,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
             title={t("browser.address.submit")}
             disabled={submitting}
             onClick={() => void submit()}
-            className="rounded px-2 py-1 text-xs text-accent hover:bg-accent/10 disabled:opacity-40"
+            className="rounded px-2 py-1 text-meta text-accent-strong hover:bg-accent-soft disabled:opacity-40"
           >
             ↵
           </button>
@@ -105,7 +105,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
           </button>
         </div>
         {address.error ? (
-          <span role="alert" className="px-1 text-[11px] text-danger">
+          <span role="alert" className="px-1 text-meta text-danger">
             {t(address.error.messageKey, {
               defaultValue: t(fallbackMessageKey(address.error.code)),
             })}
@@ -145,7 +145,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
         className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden"
       >
         {crumbs.length === 0 ? (
-          <span className="px-2 text-[13px] text-text-muted">{t("browser.roots.empty")}</span>
+          <span className="px-2 text-body text-text-muted">{t("browser.roots.empty")}</span>
         ) : (
           crumbs.map((crumb, index) => (
             <span key={crumb.key} className="flex min-w-0 shrink-0 items-center gap-0.5">
@@ -162,7 +162,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                   event.stopPropagation();
                   controller.navigateTo(crumb.target);
                 }}
-                className={`max-w-40 truncate rounded px-2 py-1 text-[13px] hover:bg-accent/10 ${
+                className={`max-w-40 truncate rounded px-2 py-1 text-body hover:bg-accent-soft ${
                   index === crumbs.length - 1 ? "font-medium text-accent-strong" : "text-text"
                 }`}
               >

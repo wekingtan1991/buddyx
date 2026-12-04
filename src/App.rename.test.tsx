@@ -11,20 +11,17 @@ import { createBrowserStub } from "./test/browserStub";
  * 内联重命名的输入框也就无从断言。这里把虚拟器换成「全部渲染」的替身，
  * 只绕过测量，不改被测行为（选中、编辑、提交仍走真实控制器与 IPC stub）。
  */
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getVirtualItems: () =>
-      Array.from({ length: count }, (_, index) => ({
-        index,
-        key: index,
-        start: index * 30,
-        size: 30,
-      })),
-    getTotalSize: () => count * 30,
-    scrollToIndex: () => undefined,
-    scrollToOffset: () => undefined,
-  }),
-}));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () => Array.from({ length: count }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 afterEach(async () => {
   cleanup();

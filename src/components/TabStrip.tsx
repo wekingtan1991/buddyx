@@ -35,7 +35,7 @@ export function TabStrip({
               aria-selected={tab.active}
               title={t("browser.tabs.switch", { label })}
               onClick={() => onActivate(tab.id)}
-              className={`min-w-0 flex-1 truncate px-3 py-1 text-[12px] ${
+              className={`min-w-0 flex-1 truncate px-3 py-1 text-meta ${
                 tab.active
                   ? "border-border bg-surface font-medium text-accent-strong"
                   : "text-text-muted hover:bg-surface-hover hover:text-text"
@@ -48,7 +48,7 @@ export function TabStrip({
               aria-label={t("browser.tabs.close", { label })}
               title={t("browser.tabs.close", { label })}
               onClick={() => onClose(tab.id)}
-              className="shrink-0 rounded px-1.5 py-1 text-[11px] text-text-muted hover:bg-surface-hover hover:text-text"
+              className="shrink-0 rounded px-1.5 py-1 text-meta text-text-muted hover:bg-surface-hover hover:text-text"
             >
               ✕
             </button>

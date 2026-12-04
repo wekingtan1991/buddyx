@@ -75,8 +75,8 @@ function PaneHeader({
 
   return (
     <div
-      className={`flex shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 py-1 text-xs ${
-        pane.active ? "bg-accent/10 text-accent-strong" : "bg-surface-raised text-text-muted"
+      className={`flex shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 py-1 text-meta ${
+        pane.active ? "bg-accent-soft text-accent-strong" : "bg-surface-raised text-text-muted"
       }`}
     >
       <svg aria-hidden="true" viewBox="0 0 20 16" className="h-3 w-3.5 shrink-0">
@@ -88,7 +88,7 @@ function PaneHeader({
       <span className="min-w-0 truncate" title={label}>
         {label}
       </span>
-      <span className="shrink-0 rounded bg-surface-hover px-1 text-[10px] leading-4">
+      <span className="shrink-0 rounded bg-surface-hover px-1 text-meta leading-4">
         {t("browser.panes.ordinal", { index })}
         {pane.active ? ` · ${t("browser.panes.active")}` : ""}
       </span>
@@ -100,7 +100,7 @@ function PaneHeader({
           event.stopPropagation();
           controller.hidePane(pane.tabId);
         }}
-        className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] hover:bg-surface-hover hover:text-text"
+        className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta hover:bg-surface-hover hover:text-text"
       >
         ✕
       </button>

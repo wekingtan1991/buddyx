@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ConflictEntry, ConflictResolution } from "../ipc/contract";
+import { Button } from "./primitives";
 
 /**
  * 同名冲突对话框（票 #12）。
@@ -81,7 +82,7 @@ export function ConflictDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
       <div
         ref={dialogRef}
         role="dialog"
@@ -94,13 +95,13 @@ export function ConflictDialog({
         <h2 id={titleId} className="mb-1 font-semibold">
           {t("browser.conflict.title")}
         </h2>
-        <p className="mb-3 text-xs text-text-muted">{t("browser.conflict.hint")}</p>
+        <p className="mb-3 text-meta text-text-muted">{t("browser.conflict.hint")}</p>
 
         {permanentOverwrite ? (
-          <div className="mb-3 rounded border border-danger/50 px-3 py-2">
-            <p className="text-xs text-danger">{t("browser.conflict.permanentOverwrite")}</p>
+          <div className="mb-3 rounded border border-danger bg-danger-soft px-3 py-2">
+            <p className="text-meta text-danger">{t("browser.conflict.permanentOverwrite")}</p>
             {anyOverwrite ? (
-              <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs">
+              <label className="mt-2 flex cursor-pointer items-center gap-2 text-meta">
                 <input
                   type="checkbox"
                   checked={acknowledged}
@@ -161,21 +162,12 @@ export function ConflictDialog({
         </div>
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded border border-border px-3 py-1 text-xs hover:bg-surface-hover"
-          >
+          <Button variant="secondary" onClick={onCancel}>
             {t("browser.conflict.cancel")}
-          </button>
-          <button
-            type="button"
-            disabled={requiresAck && !acknowledged}
-            onClick={submit}
-            className="rounded border border-accent bg-accent/10 px-3 py-1 text-xs hover:bg-accent/20 disabled:opacity-40"
-          >
+          </Button>
+          <Button variant="primary" disabled={requiresAck && !acknowledged} onClick={submit}>
             {t("browser.conflict.confirm")}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
