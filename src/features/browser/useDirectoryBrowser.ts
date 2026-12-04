@@ -288,6 +288,8 @@ export interface BrowserController {
   isSplit: boolean;
   /** 分屏栏控制器，顺序即显示顺序；未分屏时只有活动栏一项。 */
   panes: PaneController[];
+  /** Ctrl+R：刷新可见栏并重试降级监听（右键菜单的「刷新」也走这里）。 */
+  refresh: () => void;
   /** Ctrl+\ / 工具栏按钮：未分屏时钉活动栏，已分屏时退出分屏。 */
   toggleSplit: () => void;
   /** 追加一栏（新标签），并把它设为活动栏。 */
@@ -304,6 +306,11 @@ export interface BrowserController {
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
   onKeyDown: (event: KeyboardCommandEvent) => void;
+  /**
+   * Shift+F10 / Menu 键：焦点在列表里时返回 true，由 App 在光标行唤起右键菜单。
+   * 新分支排在 isTextEntry 之后，输入框里的按键保持原生行为（票 #63）。
+   */
+  onContextMenuKeyDown: (event: KeyboardCommandEvent) => boolean;
   /** 面包屑/侧栏跳转：只传逻辑目标。 */
   navigateTo: (target: DirTarget) => void;
   openRoot: (rootId: string) => void;
@@ -2232,6 +2239,17 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     ],
   );
 
+  const onContextMenuKeyDown = useCallback((event: KeyboardCommandEvent) => {
+    if (isTextEntry(event.target) || !ownsFileCommands(event.target)) {
+      return false;
+    }
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }, []);
+
   return {
     state,
     target,
@@ -2274,6 +2292,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     cutSelection,
     pasteIntoCurrent,
     cancelOperation,
+    refresh: refreshCurrent,
     isSplit: isSplit(tabsState),
     panes,
     toggleSplit,
@@ -2286,6 +2305,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     closeTab,
     activateTab,
     onKeyDown,
+    onContextMenuKeyDown,
     navigateTo,
     openRoot,
     navigateFromAddress,

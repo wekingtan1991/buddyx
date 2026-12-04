@@ -1,8 +1,13 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
 import { ConflictDialog } from "./components/ConflictDialog";
+import {
+  ContextMenu,
+  type ContextMenuAction,
+  type ContextMenuRequest,
+} from "./components/ContextMenu";
 import { FileList } from "./components/FileList";
 import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
@@ -15,7 +20,7 @@ import { TabStrip } from "./components/TabStrip";
 import { Toast, type ToastTone } from "./components/Toast";
 import { Button } from "./components/primitives";
 import { Toolbar } from "./components/Toolbar";
-import { requestEntryCount } from "./features/browser/browserState";
+import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { ipcClient, type IpcClient } from "./ipc/client";
@@ -31,18 +36,80 @@ interface AppProps {
 /** 提示条最多列出的条目数，避免一次撤销几十项把界面撑爆。 */
 const MAX_NOTICE_ITEMS = 5;
 
+/** 菜单贴边留白，同时用作键盘唤起时相对光标行的偏移。 */
+const EDGE_MARGIN = 8;
+
+/** 按标签 id 找该栏列表容器；分屏下同名的行 id 不会串到别的栏。 */
+function findPaneList(tabId: string): HTMLElement | null {
+  const lists = Array.from(document.querySelectorAll<HTMLElement>("[data-pane-tab-id]"));
+  return lists.find((node) => node.dataset.paneTabId === tabId) ?? null;
+}
+
+function findPaneRow(tabId: string, index: number): HTMLElement | null {
+  return findPaneList(tabId)?.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? null;
+}
+
 function App({ client = ipcClient }: AppProps) {
   const { t } = useTranslation();
   const browser = useDirectoryBrowser(client);
   const { onKeyDown } = browser;
+  const [contextMenu, setContextMenu] = useState<ContextMenuRequest | null>(null);
+  const menuActivationPendingRef = useRef(false);
+
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const openContextMenu = useCallback(
+    (request: ContextMenuRequest) => {
+      const pane = browser.panes.find((candidate) => candidate.tabId === request.tabId);
+      if (!pane) {
+        return;
+      }
+      // 右键未选中的行只选中它；setCursor 不带 reveal，边缘半可见行不会滚走（#73）。
+      if (
+        request.kind === "row" &&
+        request.index !== undefined &&
+        !isIndexSelected(pane.state, request.index)
+      ) {
+        pane.selectIndex(request.index, false);
+      }
+      if (!pane.active) {
+        menuActivationPendingRef.current = true;
+        pane.activate();
+      }
+      setContextMenu(request);
+    },
+    [browser],
+  );
+
+  /** 键盘唤起：在光标行附近弹出，Esc 后焦点也回到该行。 */
+  const openContextMenuAtCursor = useCallback(() => {
+    const index = browser.state.cursor;
+    if (index === null) {
+      return;
+    }
+    const row = findPaneRow(browser.activeTabId, index);
+    const rect = row?.getBoundingClientRect();
+    openContextMenu({
+      kind: "row",
+      tabId: browser.activeTabId,
+      index,
+      x: rect ? rect.left + EDGE_MARGIN : 0,
+      y: rect ? rect.bottom : 0,
+      restoreFocus: row ?? findPaneList(browser.activeTabId),
+    });
+  }, [browser.activeTabId, browser.state.cursor, openContextMenu]);
 
   // 键盘命令挂在 window 上：焦点在工具栏/驱动器选择器时，Alt+←/→ 也要生效；
   // 同时先于 WebView2 的内置后退处理 preventDefault。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      // 对话框有自己的键盘处理：暂停文件列表的全局快捷键，避免弹窗时 Delete
-      // 又触发一次删除、Ctrl+V 又提交一次粘贴。
-      if (browser.conflictPrompt || browser.permanentDeletePrompt) {
+      // 对话框与右键菜单各有键盘处理：暂停文件列表的全局快捷键，避免弹窗时
+      // Delete 又触发一次删除、菜单打开时方向键又驱动列表（票 #68 评审提示）。
+      if (browser.conflictPrompt || browser.permanentDeletePrompt || contextMenu) {
+        return;
+      }
+      if (browser.onContextMenuKeyDown(event)) {
+        openContextMenuAtCursor();
         return;
       }
       onKeyDown(event);
@@ -51,7 +118,121 @@ function App({ client = ipcClient }: AppProps) {
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [browser.conflictPrompt, browser.permanentDeletePrompt, onKeyDown]);
+  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor]);
+
+  // 切标签 / 切栏时收起菜单。右键非活动栏会先 activate，那一次不算「切走」。
+  useEffect(() => {
+    if (!contextMenu) {
+      return;
+    }
+    if (browser.activeTabId === contextMenu.tabId) {
+      menuActivationPendingRef.current = false;
+      return;
+    }
+    if (!menuActivationPendingRef.current) {
+      closeContextMenu();
+    }
+  }, [browser, closeContextMenu, contextMenu]);
+
+  const contextMenuActions = useMemo<ContextMenuAction[]>(() => {
+    if (!contextMenu) {
+      return [];
+    }
+    const view = browser;
+    const pane = view.panes.find((candidate) => candidate.tabId === contextMenu.tabId);
+    if (!pane) {
+      return [];
+    }
+    if (contextMenu.kind === "row") {
+      const single = selectedCount(pane.state) === 1;
+      const hasOtherPane = view.isSplit && view.panes.length > 1;
+      return [
+        { id: "open", labelKey: "browser.contextMenu.open", shortcut: "Enter", disabled: !single },
+        { id: "rename", labelKey: "browser.contextMenu.rename", shortcut: "F2", disabled: !single },
+        { id: "copy", labelKey: "browser.contextMenu.copy", shortcut: "Ctrl+C" },
+        { id: "cut", labelKey: "browser.contextMenu.cut", shortcut: "Ctrl+X" },
+        {
+          id: "copyToPane",
+          labelKey: "browser.contextMenu.copyToPane",
+          shortcut: "F5",
+          disabled: !hasOtherPane,
+        },
+        {
+          id: "moveToPane",
+          labelKey: "browser.contextMenu.moveToPane",
+          shortcut: "F6",
+          disabled: !hasOtherPane,
+        },
+        {
+          id: "delete",
+          labelKey: "browser.contextMenu.delete",
+          shortcut: "Del",
+          danger: true,
+        },
+      ];
+    }
+    return [
+      {
+        id: "paste",
+        labelKey: "browser.contextMenu.paste",
+        shortcut: "Ctrl+V",
+        disabled: !view.hasClipboard,
+      },
+      { id: "newFolder", labelKey: "browser.contextMenu.newFolder", shortcut: "Ctrl+Shift+N" },
+      { id: "refresh", labelKey: "browser.contextMenu.refresh", shortcut: "Ctrl+R" },
+    ];
+  }, [browser, contextMenu]);
+
+  /** 菜单项只调用既有命令函数，不另写提交路径、不新增 IPC。 */
+  const runContextMenuAction = useCallback(
+    (id: string) => {
+      const request = contextMenu;
+      const view = browser;
+      if (!request) {
+        return;
+      }
+      const pane = view.panes.find((candidate) => candidate.tabId === request.tabId);
+      closeContextMenu();
+      if (!pane) {
+        return;
+      }
+      switch (id) {
+        case "open":
+          pane.openIndex(request.index ?? 0);
+          break;
+        case "rename":
+          view.beginRename();
+          break;
+        case "copy":
+          view.copySelection();
+          break;
+        case "cut":
+          view.cutSelection();
+          break;
+        case "copyToPane":
+          void view.copySelectionToOtherPane();
+          break;
+        case "moveToPane":
+          void view.moveSelectionToOtherPane();
+          break;
+        case "delete":
+          void view.deleteSelection();
+          break;
+        case "paste":
+          void view.pasteIntoCurrent();
+          break;
+        case "newFolder":
+          void view.createFolder();
+          break;
+        case "refresh":
+          view.refresh();
+          break;
+        default:
+          break;
+      }
+    },
+    [browser, closeContextMenu, contextMenu],
+  );
 
   const error = browser.state.bootError ?? browser.state.error;
   const operation = browser.operation;
@@ -105,9 +286,9 @@ function App({ client = ipcClient }: AppProps) {
         <Sidebar controller={browser} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {browser.isSplit ? (
-            <SplitPanes controller={browser} />
+            <SplitPanes controller={browser} onContextMenuRequest={openContextMenu} />
           ) : (
-            <FileList pane={browser.panes[0]} />
+            <FileList pane={browser.panes[0]} onContextMenuRequest={openContextMenu} />
           )}
           <StatusBar controller={browser} />
         </div>
@@ -128,6 +309,15 @@ function App({ client = ipcClient }: AppProps) {
           medium={browser.permanentDeletePrompt.medium}
           onConfirm={() => void browser.confirmPermanentDelete()}
           onCancel={browser.cancelPermanentDelete}
+        />
+      ) : null}
+
+      {contextMenu ? (
+        <ContextMenu
+          request={contextMenu}
+          actions={contextMenuActions}
+          onAction={runContextMenuAction}
+          onClose={closeContextMenu}
         />
       ) : null}
     </div>
