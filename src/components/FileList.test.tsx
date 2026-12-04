@@ -35,7 +35,7 @@ vi.mock("@tanstack/react-virtual", async () => {
 // jsdom 不解析自定义属性：代理真实 getComputedStyle，只覆盖 --row-height。
 let stubbedRowHeight: number | null = null;
 const nativeGetComputedStyle = window.getComputedStyle.bind(window);
-vi.stubGlobal("getComputedStyle", ((element: Element, pseudo?: string | null) => {
+vi.stubGlobal("getComputedStyle", (element: Element, pseudo?: string | null) => {
   const base = nativeGetComputedStyle(element, pseudo ?? undefined);
   return new Proxy(base, {
     get(target, property) {
@@ -45,11 +45,13 @@ vi.stubGlobal("getComputedStyle", ((element: Element, pseudo?: string | null) =>
             ? `${stubbedRowHeight}px`
             : target.getPropertyValue(name);
       }
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function"
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
     },
   });
-}) as typeof window.getComputedStyle);
+});
 
 // 捕获 ResizeObserver 回调：用例里手动投递容器宽度，驱动档位切换。
 let roCallback: ((entries: { contentRect: { width: number } }[]) => void) | null = null;

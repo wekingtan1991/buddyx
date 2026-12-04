@@ -217,7 +217,9 @@ export function FileList({ pane }: { pane: PaneController }) {
       sortDirection: state.sort.direction,
       filter: state.filter.applied,
     };
-    const offset = switchedTab || !layoutChanged ? paneRef.current.readScroll() * rowHeight : 0;
+    // 读端换算后取整：DOM 的 scrollTop 本就是整数，避免行单位往返的浮点漂移。
+    const offset =
+      switchedTab || !layoutChanged ? Math.round(paneRef.current.readScroll() * rowHeight) : 0;
     node.scrollTop = offset;
     virtualizer.scrollToOffset(offset);
     paneRef.current.trackScroll(offset / rowHeight);
