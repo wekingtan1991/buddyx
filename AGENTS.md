@@ -76,3 +76,7 @@ Issues tracked in GitHub Issues (`wekingtan1991/buddyx`) via the `gh` CLI. See `
 ### Domain docs
 
 Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/domain.md`.
+
+### 总调度（dispatcher）
+
+多票串行推进的 PM 会话流程：`docs/agents/dispatcher.md`（机制层，项目无关）+ `docs/agents/dispatcher-buddyx.md`（BuddyX 参数与本机注意事项）。开 PM 会话只需：「按 docs/agents/dispatcher 文档开始总调度」。
