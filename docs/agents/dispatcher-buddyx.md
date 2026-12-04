@@ -12,6 +12,14 @@
 - 人工项（agent 不代替用户做，列入汇报待复核）：`pnpm perf:check` 需解锁、窗口可见的前台会话（ADR-0006，锁屏退出码 2 属待人工、不算失败）；60fps WPA/ETW 跟踪。
 - 序外不动：`#48`（ESLint 10）+ dependabot PR `#21`；运行期间新冒出的外部 issue / PR 只记录汇报、不插队。
 
+## 模型策略（派会话时的 model 字段）
+
+- **worker 会话（所有票统一）**：`account:bigmodel-individual-coding-plan/GLM-5.3-Flash`——性价比优先，2026-12-04 用户拍板，不按票类型分级。
+- PM 会话：同档（宿主默认即 GLM-5.3-Flash）。
+- 逐票显式传 `model`，不依赖宿主默认（确定性）；需要更强推理的票由用户当次指定覆盖。
+- 2026-12-04 前已派出的在途会话不追溯。
+- 模型 id 以当次 ListModels 输出为准，PM 不硬编码猜测。
+
 ## 派单模板取值（对应 `dispatcher.md` 模板占位符）
 
 | 占位符         | 取值                                                                                       |
