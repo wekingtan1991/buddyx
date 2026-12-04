@@ -73,6 +73,9 @@
 
   /* 行高唯一真相源：JS 只经 getComputedStyle 读取，不在 src/ 写死像素 */
   --row-height: 38px;
+
+  /* 列表滚动条占位（票 #103）：listbox 常驻 gutter 与表头右补偿共用此宽度。 */
+  --list-gutter: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -133,6 +136,30 @@
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  /*
+   * 票 #103：列表滚动容器常驻一条 gutter，表头用同一令牌补右 padding。
+   * 显式定制 ::-webkit-scrollbar 强制经典滚动条；Chromium 下只要
+   * scrollbar-width / scrollbar-color 非 auto 就会忽略这些伪元素，故此处复位。
+   */
+  .list-scroll {
+    scrollbar-gutter: stable;
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  .list-scroll::-webkit-scrollbar {
+    width: var(--list-gutter);
+  }
+
+  .list-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--color-border-strong);
+    border-radius: 999px;
+  }
+
+  .list-scroll::-webkit-scrollbar-track {
+    background-color: transparent;
   }
 
   /* 三档密度：36–40px，取值理由见 docs/design/deviations.md。 */
