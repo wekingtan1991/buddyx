@@ -59,7 +59,7 @@ pnpm perf:check:large  # 10 万项夹具硬上限（≤150MB；夹具见 docs/ci
 
 ## 工作纪律
 
-- **一票一会话**：一张票一个会话；中断或会话变长先 `/handoff` 写交接文档再走。所有票串行推进（执行序见「导航」第 1 条），不并行实现多张。
+- **一票一会话**：一张票一个会话；中断或会话变长先 `/handoff` 写交接文档再走。所有票串行推进（执行序见「导航」第 1 条），不并行实现多张。产品功能票严格串行；不动 `src/` / `src-tauri/` 的支线票（docs / 工具 / 流程 / 评审收口）可并行，同时最多 2 条支线 + 1 条主线（规则见 `docs/agents/dispatcher.md`）。
 - **main 禁直推**：全部改动走 PR，四道 required checks（`lint` / `test` / `build` / `perf-smoke`）全绿才合。紧急豁免流程见 `docs/ci-gates.md` §6，别用 `--force` 掩盖问题。
 - **一票一 PR**，squash merge；Conventional Commits `type(scope): 描述`，scope 用 `ipc` / `ui` / `fs` / `undo` / `ci` / `docs`。CHANGELOG 由 git-cliff 生成（`cliff.toml` 按 scope 分节 + tag 触发 release workflow），不手写；CHANGELOG.md 只挂 Release 资产，不进仓库。
 - **三盏红灯**：① M(-1) 超预算——已按 ADR-0005 重校准关闭；② **私测 2 周无留存 → 改 wedge、不堆功能**（闸门 B：2026-11-30 判定进 M1；2026-12-01 用户复核决定不恢复分发、继续开发，接受 n=1 样本偏差。**已收口，无需停下待命**；红灯条款保留，仅当出现「功能堆得多、外部留存仍为零」的留存反面证据时重新拍板）；③ alpha 依赖——未触碰。撞灯即停，不改路线硬推。判定留痕见 `docs/reports/闸门B-留存判定.md`。

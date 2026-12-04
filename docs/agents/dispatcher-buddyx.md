@@ -11,6 +11,8 @@
 - scope 枚举：`ipc / ui / fs / undo / ci / docs`；PR 标题写成 Conventional Commit 行（squash 后即提交信息）。
 - 人工项（agent 不代替用户做，列入汇报待复核）：`pnpm perf:check` 需解锁、窗口可见的前台会话（ADR-0006，锁屏退出码 2 属待人工、不算失败）；60fps WPA/ETW 跟踪。
 - 序外不动：`#48`（ESLint 10）+ dependabot PR `#21`；运行期间新冒出的外部 issue / PR 只记录汇报、不插队。
+- 支线并行上限：`2`（主线恒为 1）。
+- 支线定义：不动 `src/` / `src-tauri/` 的 docs / 工具 / 流程 / 评审收口票。
 
 ## 派单模板取值（对应 `dispatcher.md` 模板占位符）
 
@@ -34,6 +36,7 @@
 - gh 用完整路径 `"C:\Program Files\GitHub CLI\gh.exe"`。
 - shell 是 cmd：命令行里不放中文和含 `|` 的 jq；中文正文 / 标题走文件 + Node 生成 payload + `gh api --input`（详细做法见项目记忆）。
 - 根目录散落的 `buddyx-p*.png` / `design-lab-*.png` 是其他会话的私测截图，勿提交勿删。
+- 项目状态记忆按 ⑨⑩⑪ 递增小节由各会话追加自己的记录，不改他人小节；**队列行只有 PM 会话改写**，worker 收口只在自己小节留一行指针。
 
 ## ZCode 桌面会话工具机制（换环境替换本节）
 
