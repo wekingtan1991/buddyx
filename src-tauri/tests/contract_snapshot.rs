@@ -7,17 +7,19 @@
 use buddyx_lib::contract::{
     BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution, CreateFolderRequest,
     DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DirListingPage, DirListingRequest, DirTarget,
-    DirectoryChange, EntryKind, EntrySummary, FailureKind, FileOperationRequest, IpcError,
-    MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome,
-    NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure, OperationKind,
-    OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor,
-    RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey,
-    SortSpec, StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
-    UndoOutcome, UndoState, ViewRange,
+    DirectoryChange, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, FailureKind,
+    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
+    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
+    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
+    SortDirection, SortKey, SortSpec, StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES,
+    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
 const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
+const ICON_REQUEST_FIXTURE: &str = include_str!("fixtures/entry_icon_request.json");
+const ICON_FIXTURE: &str = include_str!("fixtures/entry_icon.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
@@ -83,6 +85,24 @@ fn sample_page() -> DirListingPage {
         total: 137,
         next_offset: Some(2),
         revision: "9f2c1a7b4e6d8035".to_owned(),
+    }
+}
+
+fn sample_icon_request() -> EntryIconRequest {
+    EntryIconRequest {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+    }
+}
+
+fn sample_icon() -> EntryIcon {
+    EntryIcon {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+        width: 2,
+        height: 2,
+        rgba: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+        is_fallback: false,
     }
 }
 
@@ -191,6 +211,50 @@ fn request_serialization_matches_snapshot() {
 fn page_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_page()).expect("结果页必须可序列化");
     assert_snapshot(&format!("{json}\n"), PAGE_FIXTURE, "dir_listing_page.json");
+}
+
+#[test]
+fn icon_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_icon_request()).expect("取图请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        ICON_REQUEST_FIXTURE,
+        "entry_icon_request.json",
+    );
+}
+
+#[test]
+fn icon_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_icon()).expect("取图结果必须可序列化");
+    assert_snapshot(&format!("{json}\n"), ICON_FIXTURE, "entry_icon.json");
+}
+
+#[test]
+fn icon_request_exposes_no_path_field() {
+    // 票 #14 红线：请求只有不透明条目 id，没有任何路径 / 目录目标 / 名称片段。
+    let json = serde_json::to_value(sample_icon_request()).expect("可序列化");
+    let object = json.as_object().expect("取图请求必须是对象");
+    assert_eq!(object.len(), 1, "取图请求只允许一个 entryId 字段");
+    for key in object.keys() {
+        assert!(
+            !key.to_lowercase().contains("path"),
+            "红线：取图请求不得出现路径字段 `{key}`"
+        );
+    }
+    assert_eq!(
+        sample_icon_request().validate(),
+        Ok(()),
+        "16 位十六进制 id 合法"
+    );
+    for smuggled in ["C:\\Users\\a.png", "../secret.png", "folder\\a.png"] {
+        let request = EntryIconRequest {
+            entry_id: smuggled.to_owned(),
+        };
+        assert!(
+            request.validate().is_err(),
+            "路径样式字符串不得伪装成条目 id：{smuggled}"
+        );
+    }
 }
 
 #[test]

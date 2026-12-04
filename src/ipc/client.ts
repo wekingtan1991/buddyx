@@ -13,6 +13,8 @@ import type {
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  EntryIcon,
+  EntryIconRequest,
   FileOperationRequest,
   MutationOutcome,
   NavigationTargetView,
@@ -38,6 +40,8 @@ export const DIRECTORY_CHANGED_EVENT = IPC_EVENTS.directoryChanged;
 export interface IpcClient {
   getBrowserHome(): Promise<BrowserHome>;
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage>;
+  /** 按不透明条目 id 取一张 Shell 图标；失败由后端标 `isFallback`。 */
+  getEntryIcon(request: EntryIconRequest): Promise<EntryIcon>;
   /** 解析用户原样输入的地址栏文本；路径解析由 Rust 完成。 */
   resolveNavigationTarget(input: string): Promise<NavigationTargetView>;
   /** 把逻辑目标格式化为地址栏显示文本；不访问磁盘。 */
@@ -91,6 +95,13 @@ export const ipcClient: IpcClient = {
    */
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {
     return invoke<DirListingPage>(IPC_COMMANDS.listDirectoryPage.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  getEntryIcon(request: EntryIconRequest): Promise<EntryIcon> {
+    // 只传后端铸造的 id；路径反解与 Shell 调用全在 Rust 专用线程。
+    return invoke<EntryIcon>(IPC_COMMANDS.getEntryIcon.name, {
       [IPC_ARGS.request]: request,
     });
   },

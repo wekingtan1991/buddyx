@@ -10,6 +10,8 @@ import type {
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  EntryIcon,
+  EntryIconRequest,
   EntrySummary,
   FileOperationRequest,
   IpcError,
@@ -52,6 +54,10 @@ export function rootDescriptorOf(rootId: string): RootDescriptor {
  */
 export class StubIpcClient implements IpcClient {
   readonly calls: DirListingRequest[] = [];
+  /** 取图请求过的条目 id，供断言「只为可见窗口取图」。 */
+  readonly iconRequests: string[] = [];
+  /** 测试注入的取图结果；缺省一律降级（类型映射字形继续显示）。 */
+  iconResult: EntryIcon | null = null;
   /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
   progressListener: ((progress: OperationProgress) => void) | null = null;
   /** 设为 true 时进度订阅失败，用于验证轮询兜底（票 #34 第 4 项）。 */
@@ -115,6 +121,19 @@ export class StubIpcClient implements IpcClient {
       // 过滤不改快照本身：同一目录的任何一页共享同一个指纹（票 #70）。
       revision: page.revision,
     });
+  }
+
+  getEntryIcon(request: EntryIconRequest): Promise<EntryIcon> {
+    this.iconRequests.push(request.entryId);
+    return Promise.resolve(
+      this.iconResult ?? {
+        entryId: request.entryId,
+        width: 0,
+        height: 0,
+        rgba: [],
+        isFallback: true,
+      },
+    );
   }
 
   /**

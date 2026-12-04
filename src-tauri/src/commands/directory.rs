@@ -55,7 +55,14 @@ pub async fn list_directory_page(
     request: DirListingRequest,
 ) -> Result<DirListingPage, IpcError> {
     let listings = Arc::clone(&state.listings);
+    let icons = Arc::clone(&state.icons);
+    let target = request.target.clone();
     tauri::async_runtime::spawn_blocking(move || listings.page(&request))
         .await
         .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
+        .inspect(|page| {
+            // 只为真正下发的可见页登记 id → 路径；离屏条目不在登记表里，
+            // 前端也就不会为它发起取图（ADR-0005：不为整目录持有句柄）。
+            icons.register_visible(&target, &page.entries);
+        })
 }

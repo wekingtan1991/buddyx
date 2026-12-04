@@ -21,6 +21,7 @@ export const IPC_COMMANDS = {
   resolveNavigationTarget: { name: "resolve_navigation_target", args: [IPC_ARGS.input] },
   describeNavigationTarget: { name: "describe_navigation_target", args: [IPC_ARGS.target] },
   listDirectoryPage: { name: "list_directory_page", args: [IPC_ARGS.request] },
+  getEntryIcon: { name: "get_entry_icon", args: [IPC_ARGS.request] },
   setWatchedDirectories: { name: "set_watched_directories", args: [IPC_ARGS.targets] },
   probeConflicts: { name: "probe_conflicts", args: [IPC_ARGS.request] },
   startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },

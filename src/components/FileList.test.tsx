@@ -3,10 +3,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../i18n";
-import type { EntrySummary, SortKey } from "../ipc/contract";
+import type { EntryIcon, EntrySummary, SortKey } from "../ipc/contract";
 import { initialBrowserState, type BrowserState } from "../features/browser/browserState";
 import type { PaneController } from "../features/browser/useDirectoryBrowser";
 import { FileList, gridTracks, tierForWidth } from "./FileList";
@@ -522,5 +522,64 @@ describe("滚动条占位补偿（票 #103）", () => {
     expect(appCss).toMatch(
       /\.list-scroll::-webkit-scrollbar\s*\{[^}]*width:\s*var\(--list-gutter\)/,
     );
+  });
+});
+
+describe("真实 Shell 图标（票 #14）", () => {
+  const shellIcon = (entryId: string): EntryIcon => ({
+    entryId,
+    width: 1,
+    height: 1,
+    rgba: [1, 2, 3, 255],
+    isFallback: false,
+  });
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: () => ({
+        createImageData: (width: number, height: number) => ({
+          data: new Uint8ClampedArray(width * height * 4),
+        }),
+        putImageData: vi.fn(),
+      }),
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, "toDataURL", {
+      configurable: true,
+      value: () => "data:image/png;base64,AAAA",
+    });
+  });
+
+  it("可见行的图标以 data URL 渲染，请求只带条目 id", async () => {
+    const getEntryIcon = vi.fn((entryId: string) => Promise.resolve(shellIcon(entryId)));
+    render(
+      <FileList pane={paneWith(stateWithEntry(), () => undefined)} getEntryIcon={getEntryIcon} />,
+    );
+
+    await waitFor(() => expect(document.querySelector("[data-shell-icon]")).not.toBeNull());
+    expect(getEntryIcon).toHaveBeenCalledWith("file-a");
+    expect(getEntryIcon.mock.calls[0]).toHaveLength(1);
+    expect(document.querySelector("[data-shell-icon]")?.getAttribute("src")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+  });
+
+  it("取图失败降级为类型映射字形，不出现空块", async () => {
+    const getEntryIcon = vi.fn((entryId: string): Promise<EntryIcon> =>
+      Promise.resolve({
+        entryId,
+        width: 0,
+        height: 0,
+        rgba: [],
+        isFallback: true,
+      }),
+    );
+    render(
+      <FileList pane={paneWith(stateWithEntry(), () => undefined)} getEntryIcon={getEntryIcon} />,
+    );
+
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledOnce());
+    expect(document.querySelector("[data-shell-icon]")).toBeNull();
+    expect(screen.getByText("a.txt")).not.toBeNull();
   });
 });

@@ -69,6 +69,11 @@ define_ipc_surface![
         ["request"]
     ),
     (
+        "get_entry_icon",
+        commands::icons::get_entry_icon,
+        ["request"]
+    ),
+    (
         "set_watched_directories",
         commands::watch::set_watched_directories,
         ["targets"]

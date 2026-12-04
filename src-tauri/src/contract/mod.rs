@@ -209,6 +209,59 @@ pub struct EntrySummary {
     pub is_placeholder: bool,
 }
 
+/// 取图请求：按后端铸造的条目 id 取一张 Shell 图标（票 #14）。
+///
+/// 红线（coding-standards §7）：只有不透明 id——没有路径、没有目录目标、
+/// 没有名称片段，前端连分隔符都不需要知道。后端从「可见页登记表」反解路径，
+/// 登记表容量有限（见 `ICON_REGISTRY_CAPACITY`），不会把 10 万条全量装进去
+/// （ADR-0005 / #101 的内存红线不回潮）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryIconRequest {
+    /// 后端铸造的不透明条目 id（`mint_entry_id` 产出的 16 位十六进制）。
+    pub entry_id: String,
+}
+
+impl EntryIconRequest {
+    /// 校验 id 形状：16 位十六进制，任何路径样式字符串一律契约违规。
+    ///
+    /// 这是「请求不带路径」的第二道闸：第一道是结构里根本没有路径字段，
+    /// 第二道是 id 本身也不允许伪装成路径。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.entry_id.len() != 16 || !self.entry_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(IpcError::contract_violation("ipc.error.entryIdInvalid"));
+        }
+        Ok(())
+    }
+}
+
+/// 取图结果：解码后的 RGBA8888 位图 + 降级标记（票 #14）。
+///
+/// 前端只缓存这份额位图的展示形态；Shell 原始字节与路径都不跨 IPC 持久驻留。
+/// `is_fallback` 为 true 时 `rgba` 为空，前端继续渲染类型映射字形——绝不空块。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryIcon {
+    pub entry_id: String,
+    /// 位图边长（像素）；降级时为 0。
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8888 像素（每行 `width * 4` 字节，自上而下）；降级时为空。
+    pub rgba: Vec<u8>,
+    /// 提取失败 / 无图标：前端回退到类型映射占位。
+    pub is_fallback: bool,
+}
+
+/// Shell 小图标边长（像素），与 Explorer 列表视图同档。
+pub const ICON_SIZE_PX: u32 = 16;
+
+/// 解码位图 LRU 的像素预算（1,048,576 像素 = 4 MiB RGBA）。
+pub const ICON_CACHE_MAX_PIXELS: usize = 1_048_576;
+
+/// 可见页登记表的容量：只登记真正下发过的条目，不是整目录的全量句柄表。
+pub const ICON_REGISTRY_CAPACITY: usize = 2048;
+
 /// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1287,5 +1340,34 @@ mod tests {
             name: "C:".to_owned(),
         };
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn icon_request_accepts_only_an_opaque_entry_id() {
+        let valid = EntryIconRequest {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        for smuggled in [
+            "C:\\Users\\示例.txt",
+            "..\\secret.png",
+            "Users/report.png",
+            "folder\\a",
+        ] {
+            let request = EntryIconRequest {
+                entry_id: smuggled.to_owned(),
+            };
+            assert_eq!(
+                request.validate().map_err(|err| err.message_key),
+                Err("ipc.error.entryIdInvalid".to_owned()),
+                "请求只带条目 id，路径样式字符串必须被拒"
+            );
+        }
+
+        let wrong_length = EntryIconRequest {
+            entry_id: "abc".to_owned(),
+        };
+        assert!(wrong_length.validate().is_err());
     }
 }
