@@ -169,14 +169,34 @@ describe("窄栏列降级（票 #93）", () => {
     expect(tierForWidth(width)).toBe(tier);
   });
 
-  const CASES: { width: number; expected: Record<SortKey, boolean> }[] = [
-    { width: 600, expected: { name: true, modified: true, kind: true, size: true } },
-    { width: 500, expected: { name: true, modified: true, kind: false, size: true } },
-    { width: 390, expected: { name: true, modified: true, kind: false, size: false } },
-    { width: 300, expected: { name: true, modified: false, kind: false, size: false } },
+  const CASES: { width: number; expected: Record<SortKey, boolean>; floor: boolean }[] = [
+    { width: 600, expected: { name: true, modified: true, kind: true, size: true }, floor: true },
+    { width: 500, expected: { name: true, modified: true, kind: false, size: true }, floor: true },
+    { width: 390, expected: { name: true, modified: true, kind: false, size: false }, floor: true },
+    {
+      width: 300,
+      expected: { name: true, modified: false, kind: false, size: false },
+      floor: true,
+    },
+    // 拍板③极窄档：<168px 放开名称 9rem 下限，名称仍可见、以 truncate 缩略，不隐藏。
+    {
+      width: 168,
+      expected: { name: true, modified: false, kind: false, size: false },
+      floor: true,
+    },
+    {
+      width: 167,
+      expected: { name: true, modified: false, kind: false, size: false },
+      floor: false,
+    },
+    {
+      width: 120,
+      expected: { name: true, modified: false, kind: false, size: false },
+      floor: false,
+    },
   ];
 
-  it.each(CASES)("容器 $width px：表头与行同源收列，名称始终可见", ({ width, expected }) => {
+  it.each(CASES)("容器 $width px：表头与行同源收列，名称始终可见", ({ width, expected, floor }) => {
     render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
     setContainerWidth(width);
 
@@ -194,7 +214,22 @@ describe("窄栏列降级（票 #93）", () => {
     // 表头与首行共用同一栅格模板，轨道左边界一致。
     const headerRoot = document.querySelector("section > div");
     expect(headerRoot).not.toBeNull();
-    expect(gridTemplateClass(row())).toBe(gridTemplateClass(headerRoot!));
+    const template = gridTemplateClass(headerRoot!);
+    expect(gridTemplateClass(row())).toBe(template);
+    // ≥168px 名称保 9rem 下限；极窄档放开到 minmax(0,1fr) 供 truncate 缩略。
+    expect(template).toContain(floor ? "minmax(9rem,1fr)" : "minmax(0,1fr)");
+  });
+
+  it("极窄档：名称文字仍渲染、不隐藏，轨道可被压缩到 0 下限", () => {
+    render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+    setContainerWidth(120);
+
+    const nameRow = rowCell("name");
+    expect(isVisible(nameRow)).toBe(true);
+    // 名称文字 span 与图标都在（省略号由 truncate 在真实布局下产出，jsdom 量不到宽度）。
+    expect(nameRow?.querySelector("span.truncate")?.textContent).toBe(SINGLE_ENTRY.name);
+    const headerRoot = document.querySelector("section > div");
+    expect(gridTemplateClass(headerRoot!)).toContain("minmax(0,1fr)");
   });
 
   it("收列顺序固定：先类型、再大小、最后修改日期", () => {

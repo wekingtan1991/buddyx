@@ -51,13 +51,26 @@ const TIER_VISIBILITY: Record<ColumnTier, Record<SortKey, boolean>> = {
   "name-only": { name: true, modified: false, kind: false, size: false },
 };
 
-const GRID_TEMPLATES: Record<ColumnTier, string> = {
-  // 名称列下限 9rem：任何栏宽下都不允许再被压没（票 #93 修法 1）。
-  full: "grid grid-cols-[minmax(9rem,1fr)_9.5rem_6.5rem_5.5rem] items-center gap-3",
-  "hide-kind": "grid grid-cols-[minmax(9rem,1fr)_9.5rem_5.5rem] items-center gap-3",
-  "hide-kind-size": "grid grid-cols-[minmax(9rem,1fr)_9.5rem] items-center gap-3",
-  "name-only": "grid grid-cols-[minmax(9rem,1fr)] items-center gap-3",
+/**
+ * 名称列保 9rem 下限的最窄栏宽（CSS px）：9rem=144px + 左右 px-3 共 24px = 168px。
+ * ≥168px 各档名称列不低于 144px；<168px 为拍板③极窄档：放开下限到 0，名称以 truncate
+ * 省略号缩略（图标 + 部分文字 + 省略号仍可见），不做横向滚动、不隐藏名称。
+ */
+const NAME_FLOOR_MIN_PX = 168;
+
+/** 各档固定列轨道（名称轨道由 floorName 决定下限，排在首位）。 */
+const TIER_TRACKS: Record<ColumnTier, string[]> = {
+  full: ["9.5rem", "6.5rem", "5.5rem"],
+  "hide-kind": ["9.5rem", "5.5rem"],
+  "hide-kind-size": ["9.5rem"],
+  "name-only": [],
 };
+
+function gridTemplateFor(tier: ColumnTier, floorName: boolean): string {
+  const nameTrack = floorName ? "minmax(9rem,1fr)" : "minmax(0,1fr)";
+  const tracks = [nameTrack, ...TIER_TRACKS[tier]];
+  return `grid grid-cols-[${tracks.join("_")}] items-center gap-3`;
+}
 
 const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
   { key: "name", labelKey: "browser.columns.name" },
@@ -97,7 +110,9 @@ export function FileList({ pane }: { pane: PaneController }) {
   // 测不到宽度（jsdom / 观测未回调）时回落全显，避免一上来就收列。
   const tier: ColumnTier = containerWidth === null ? "full" : tierForWidth(containerWidth);
   const visibility = TIER_VISIBILITY[tier];
-  const gridTemplate = GRID_TEMPLATES[tier];
+  // 极窄档（<168px）放开名称下限；其余档保 9rem。
+  const floorName = containerWidth === null || containerWidth >= NAME_FLOOR_MIN_PX;
+  const gridTemplate = gridTemplateFor(tier, floorName);
   const { state, tabId, trackScroll } = pane;
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
@@ -336,6 +351,7 @@ export function FileList({ pane }: { pane: PaneController }) {
                         selected={selected}
                         locale={locale}
                         tier={tier}
+                        gridTemplate={gridTemplate}
                         renaming={pane.renaming}
                         onRenameCommit={pane.commitRename}
                         onRenameCancel={pane.cancelRename}
@@ -384,6 +400,7 @@ function EntryRow({
   selected,
   locale,
   tier,
+  gridTemplate,
   renaming,
   onRenameCommit,
   onRenameCancel,
@@ -397,6 +414,7 @@ function EntryRow({
   selected: boolean;
   locale: string;
   tier: ColumnTier;
+  gridTemplate: string;
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
@@ -406,7 +424,6 @@ function EntryRow({
 }) {
   const { t } = useTranslation();
   const visibility = TIER_VISIBILITY[tier];
-  const gridTemplate = GRID_TEMPLATES[tier];
   const extension = entry.kind === "file" ? extensionOf(entry.name) : "";
   const kind =
     entry.kind === "directory"
