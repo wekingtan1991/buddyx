@@ -27,6 +27,7 @@ describe("列表层暖纸令牌（票 #66）", () => {
     expect(fileListSource).toContain("readScroll() * rowHeight");
     expect(fileListSource).toContain("scrollTop / rowHeight");
     expect(fileListSource).toContain("data-status={status}");
+    expect(fileListSource).toContain("focus-visible:ring-accent-strong");
     for (const code of STATUS_CODES) {
       expect(fileListSource, code).toContain(`"${code}"`);
     }

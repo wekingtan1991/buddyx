@@ -346,7 +346,7 @@ export function FileList({ pane }: { pane: PaneController }) {
             aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
             tabIndex={0}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
-            className="min-h-0 flex-1 overflow-auto outline-none"
+            className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
           >
             <div
               style={{

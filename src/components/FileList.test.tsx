@@ -396,6 +396,13 @@ describe("列表状态的逐码视觉（票 #66）", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("列表容器有键盘焦点环，焦点态不靠 outline-none 隐身", () => {
+    render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+    const list = screen.getByRole("listbox");
+    expect(list.classList.contains("focus-visible:ring-accent-strong")).toBe(true);
+    expect(list.classList.contains("focus-visible:ring-2")).toBe(true);
+  });
+
   it("未加载页骨架行占满令牌行高", () => {
     render(<FileList pane={paneWith(stateWithFailedPages([]), () => undefined)} />);
     const skeleton = document.querySelector('[data-skeleton="true"]');
