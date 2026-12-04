@@ -12,6 +12,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
+import { Toast, type ToastTone } from "./components/Toast";
 import { Button } from "./components/primitives";
 import { Toolbar } from "./components/Toolbar";
 import { requestEntryCount } from "./features/browser/browserState";
@@ -87,7 +88,7 @@ function App({ client = ipcClient }: AppProps) {
       ) : null}
 
       {browser.notice ? (
-        <NoticeBanner notice={browser.notice} onDismiss={browser.dismissNotice} />
+        <NoticeToast notice={browser.notice} onDismiss={browser.dismissNotice} />
       ) : null}
 
       {operation ? (
@@ -160,8 +161,26 @@ function ErrorBanner({
   );
 }
 
-/** 变更/撤销后的提示条：改名恢复与跳过项必须「明显」，不能静默。 */
-function NoticeBanner({ notice, onDismiss }: { notice: BrowserNotice; onDismiss: () => void }) {
+/** 提示语义按类型选：不可撤销 / 有跳过项 = alert，其余成功与告知 = status。 */
+function noticeTone(notice: BrowserNotice): ToastTone {
+  if (notice.messageKey === "browser.notice.undoDegraded") {
+    return "warning";
+  }
+  if (notice.failures.length > 0) {
+    return "danger";
+  }
+  if (
+    notice.messageKey === "browser.notice.undone" ||
+    notice.messageKey === "browser.notice.undoRenamed" ||
+    notice.messageKey === "browser.notice.trashed"
+  ) {
+    return "success";
+  }
+  return "status";
+}
+
+/** 变更/撤销后的右下角提示：改名恢复与跳过项必须「明显」，但不抢列表焦点。 */
+function NoticeToast({ notice, onDismiss }: { notice: BrowserNotice; onDismiss: () => void }) {
   const { t } = useTranslation();
   const renames = notice.renames.slice(0, MAX_NOTICE_ITEMS);
   const failures = notice.failures.slice(0, MAX_NOTICE_ITEMS);
@@ -169,44 +188,38 @@ function NoticeBanner({ notice, onDismiss }: { notice: BrowserNotice; onDismiss:
     notice.renames.length + notice.failures.length - (renames.length + failures.length);
 
   return (
-    <div
-      role="status"
-      className="flex shrink-0 items-start gap-3 border-b border-border-strong bg-accent-soft px-3 py-2 text-meta text-text"
+    <Toast
+      tone={noticeTone(notice)}
+      title={t(notice.messageKey)}
+      dismissLabel={t("browser.notice.dismiss")}
+      onDismiss={onDismiss}
     >
-      <div className="min-w-0 flex-1">
-        <div className="font-medium">{t(notice.messageKey)}</div>
-        {renames.length > 0 ? (
-          <ul className="mt-1 space-y-0.5 text-text-muted">
-            {renames.map((rename) => (
-              <li key={rename.to} className="truncate">
-                {t("browser.notice.renamedItem", { from: rename.from, to: rename.to })}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {failures.length > 0 ? (
-          <ul className="mt-1 space-y-0.5 text-text-muted">
-            {failures.map((failure) => (
-              <li key={`${failure.entryId}-${failure.name}`} className="truncate">
-                {t("browser.notice.failedItem", {
-                  name: failure.name,
-                  reason: t(failure.messageKey, {
-                    defaultValue: t("browser.notice.failedFallback"),
-                    holder: failure.holder ?? "",
-                  }),
-                })}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {hidden > 0 ? (
-          <div className="mt-1 text-text-muted">{t("browser.notice.more", { count: hidden })}</div>
-        ) : null}
-      </div>
-      <Button variant="secondary" onClick={onDismiss} className="shrink-0">
-        {t("browser.notice.dismiss")}
-      </Button>
-    </div>
+      {renames.length > 0 ? (
+        <ul>
+          {renames.map((rename) => (
+            <li key={rename.to} className="truncate">
+              {t("browser.notice.renamedItem", { from: rename.from, to: rename.to })}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {failures.length > 0 ? (
+        <ul>
+          {failures.map((failure) => (
+            <li key={`${failure.entryId}-${failure.name}`} className="truncate">
+              {t("browser.notice.failedItem", {
+                name: failure.name,
+                reason: t(failure.messageKey, {
+                  defaultValue: t("browser.notice.failedFallback"),
+                  holder: failure.holder ?? "",
+                }),
+              })}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {hidden > 0 ? <div>{t("browser.notice.more", { count: hidden })}</div> : null}
+    </Toast>
   );
 }
 

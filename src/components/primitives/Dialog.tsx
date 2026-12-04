@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEventHandler, type ReactNode } from "react";
 
 export interface DialogProps {
   open: boolean;
@@ -8,6 +8,10 @@ export interface DialogProps {
   children?: ReactNode;
   footer?: ReactNode;
   className?: string;
+  /** 强确认用 alertdialog，其余默认 dialog。 */
+  role?: "dialog" | "alertdialog";
+  /** 面板自身的键盘处理；提交是否成立由调用方按焦点位置判定。 */
+  onPanelKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 }
 
 const FOCUSABLE =
@@ -22,16 +26,31 @@ export function Dialog({
   children,
   footer,
   className = "",
+  role = "dialog",
+  onPanelKeyDown,
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+
+  // 打开即聚焦首个控件，关闭后把焦点还给触发前的元素（票 #67）。
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const previous = document.activeElement;
+    panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus();
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
       return;
     }
     const panel = panelRef.current;
-    panel?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -72,9 +91,10 @@ export function Dialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
       <div
         ref={panelRef}
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-labelledby={titleId}
+        onKeyDown={onPanelKeyDown}
         className={`w-[min(30rem,100%)] rounded-lg border border-border bg-surface-2 p-4 text-text shadow-lg ${className}`}
       >
         <h2 id={titleId} className="mb-2 text-sm font-semibold">

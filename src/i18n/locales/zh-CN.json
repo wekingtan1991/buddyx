@@ -95,6 +95,7 @@
       "hint": "Enter 确认，Esc 取消"
     },
     "notice": {
+      "trashed": "已移到回收站，可撤销",
       "undone": "已撤销上一步操作",
       "undoRenamed": "原位置已被占用，以下项目已改名恢复：",
       "undoSkipped": "撤销时有项目被跳过：",

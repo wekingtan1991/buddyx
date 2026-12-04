@@ -53,6 +53,6 @@ node tools/design/ingest.mjs
 ## 未在本票决定的事项
 
 - 「主题是否允许手动覆盖浅 / 深色」留给票16 #60 拍板；本票只做跟随系统。
-- 浮动选择操作栏留给票13c #67；网格视图与命令面板移出 M2（#54 Out of Scope）。
+- 浮动选择操作栏（原型 C `.selection-bar`）经票13c #67 拍板留作 M2+ 候选，不在 M2 实现；网格视图与命令面板移出 M2（#54 Out of Scope）。
 - 10 万项滚动 60fps 的 WPA/ETW 人工跟踪与解锁前台会话下的 `pnpm perf:check`
   属于人工项，结论留痕 `docs/reports/`，本目录不代填。
