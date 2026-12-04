@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
-import { IconButton, ToolbarPrimitive } from "./primitives";
+import { IconButton, ToolbarPrimitive, ToolbarSeparator } from "./primitives";
 
 /** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
 export function Toolbar({ controller }: { controller: BrowserController }) {
@@ -10,8 +10,12 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
   const hasTarget = controller.target !== null;
 
   return (
-    <ToolbarPrimitive className="shrink-0">
-      <div className="flex items-center gap-0.5" role="group" aria-label={t("browser.nav.group")}>
+    <ToolbarPrimitive className="min-w-0 shrink-0">
+      <div
+        className="flex items-center gap-0.5 rounded-md border border-border bg-surface px-0.5"
+        role="group"
+        aria-label={t("browser.nav.group")}
+      >
         <NavButton
           label={t("browser.nav.back")}
           disabled={!controller.canGoBack}
@@ -34,8 +38,9 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
           ↑
         </NavButton>
       </div>
+      <ToolbarSeparator />
       <div
-        className="ml-1 flex items-center gap-0.5"
+        className="flex items-center gap-0.5 rounded-md border border-border bg-surface px-0.5"
         role="group"
         aria-label={t("browser.actions.group")}
       >

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
+import { IconButton, Input } from "./primitives";
 
 /**
  * 输入停顿多久才真正筛选。
@@ -54,12 +55,12 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
       <span aria-hidden="true" className="pointer-events-none absolute left-2 text-text-muted">
         ⌕
       </span>
-      <input
+      <Input
         ref={inputRef}
         type="text"
         role="searchbox"
         aria-label={t("browser.filter.label")}
-        className="w-full rounded-md border border-border bg-surface py-1 pr-7 pl-6 text-sm placeholder:text-text-muted focus:border-accent focus:outline-none"
+        className="w-full py-1 pr-7 pl-6"
         placeholder={t("browser.filter.placeholder")}
         value={draft}
         onChange={(event) => {
@@ -94,11 +95,9 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
         }}
       />
       {applied !== "" ? (
-        <button
-          type="button"
-          className="absolute right-1 rounded px-1 text-text-muted hover:bg-surface-hover hover:text-text"
-          aria-label={t("browser.filter.clear")}
-          title={t("browser.filter.clear")}
+        <IconButton
+          className="absolute top-1/2 right-0.5 -translate-y-1/2"
+          label={t("browser.filter.clear")}
           onClick={() => {
             clearFilter();
             inputRef.current?.blur();
@@ -106,7 +105,7 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
           }}
         >
           ×
-        </button>
+        </IconButton>
       ) : null}
     </div>
   );

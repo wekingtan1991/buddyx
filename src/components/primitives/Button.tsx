@@ -28,7 +28,7 @@ export function Button({
     <button
       {...rest}
       type={type}
-      className={`inline-flex min-h-7 items-center justify-center gap-1 rounded-md border px-2 text-meta font-medium transition-colors duration-[var(--motion-fast)] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASSES[variant]} ${className}`}
+      className={`inline-flex min-h-7 items-center justify-center gap-1 rounded-md border px-2 text-meta font-medium transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASSES[variant]} ${className}`}
     >
       {children}
     </button>

@@ -13,14 +13,14 @@ export function LanguageSwitcher() {
   const current = (i18n.resolvedLanguage ?? DEFAULT_LANGUAGE) as SupportedLanguage;
 
   return (
-    <label className="flex shrink-0 items-center gap-1.5 text-xs text-text-muted">
+    <label className="flex shrink-0 items-center gap-1.5 text-meta text-text-muted">
       <span className="sr-only">{t("language.label")}</span>
       <select
         value={current}
         onChange={(event) => {
           void i18n.changeLanguage(event.currentTarget.value);
         }}
-        className="rounded-md border border-border bg-surface px-2 py-1 text-xs text-text"
+        className="min-h-7 rounded-md border border-border bg-surface-2 px-2 text-meta text-text focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
       >
         {SUPPORTED_LANGUAGES.map((language) => (
           <option key={language} value={language}>
