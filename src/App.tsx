@@ -101,7 +101,7 @@ function App({ client = ipcClient }: AppProps) {
 
       <div className="flex min-h-0 flex-1">
         <Sidebar controller={browser} />
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {browser.isSplit ? (
             <SplitPanes controller={browser} />
           ) : (
