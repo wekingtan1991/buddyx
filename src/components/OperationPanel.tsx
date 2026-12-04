@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { OperationView } from "../features/browser/useDirectoryBrowser";
+import { Button } from "./primitives";
 
 /**
  * 文件操作进度面板：显示当前 Transaction 的完成/跳过计数与当前条目名。
@@ -33,7 +34,7 @@ export function OperationPanel({
     <div
       role="status"
       aria-live="polite"
-      className="flex shrink-0 flex-col border-b border-border bg-surface-raised px-3 py-1.5 text-xs"
+      className="flex shrink-0 flex-col border-b border-border bg-surface-raised px-3 py-1.5 text-meta"
     >
       {operations.length > 1 ? (
         <div
@@ -65,7 +66,7 @@ export function OperationPanel({
       ) : null}
 
       <div className="flex items-center gap-3">
-        <span className="shrink-0 font-medium text-accent">
+        <span className="shrink-0 font-medium text-accent-strong">
           {t(`browser.operation.state.${operation.state}`)}
         </span>
 
@@ -78,7 +79,7 @@ export function OperationPanel({
             aria-valuemax={100}
           >
             <div
-              className="h-full rounded-full bg-accent transition-[width] duration-150"
+              className="h-full rounded-full bg-accent transition-[width] duration-[var(--motion-fast)] motion-reduce:transition-none"
               style={{ width: `${percent}%` }}
             />
           </div>
@@ -98,22 +99,18 @@ export function OperationPanel({
         </div>
 
         {operation.canCancel ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             onClick={onCancel}
             aria-label={t("browser.operation.cancelHint")}
-            className="shrink-0 rounded border border-border px-2 py-0.5 hover:bg-surface-hover"
+            className="shrink-0 px-2 py-0.5"
           >
             {t("browser.operation.cancel")}
-          </button>
+          </Button>
         ) : (
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="shrink-0 rounded px-2 py-0.5 text-text-muted hover:bg-surface-hover"
-          >
+          <Button variant="ghost" onClick={onDismiss} className="shrink-0 px-2 py-0.5">
             {t("browser.operation.dismiss")}
-          </button>
+          </Button>
         )}
         <span className="sr-only">{finished ? t("browser.operation.finished") : ""}</span>
       </div>

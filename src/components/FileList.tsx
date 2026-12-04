@@ -236,8 +236,14 @@ export function FileList({ pane }: { pane: PaneController }) {
 
   // 列表首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
   // 过滤框里正在打字时不能抢：每次击键都会重拉列表，抢焦点会打断输入。
+  // 弹窗开着时后台监听触发的重挂也不能抢：焦点会掉进 aria-modal 背后（2026-12-02 评审）。
   useEffect(() => {
-    if (status !== null || !pane.active || isTextEntry(document.activeElement)) {
+    if (
+      status !== null ||
+      !pane.active ||
+      isTextEntry(document.activeElement) ||
+      isInDialog(document.activeElement)
+    ) {
       return;
     }
     scrollRef.current?.focus();
@@ -247,7 +253,7 @@ export function FileList({ pane }: { pane: PaneController }) {
   // 卸载期间发出，所以在这里等列表真正挂载出来再接走焦点。
   const exitNonce = state.filter.exitNonce;
   useEffect(() => {
-    if (exitNonce === 0 || status !== null || !pane.active) {
+    if (exitNonce === 0 || status !== null || !pane.active || isInDialog(document.activeElement)) {
       return;
     }
     scrollRef.current?.focus();
@@ -665,6 +671,13 @@ function hasFailedPage(
     }
   }
   return false;
+}
+
+/** 焦点是否已在模态对话框里；弹窗开着时列表刷新不得把焦点拉到遮罩背后。 */
+function isInDialog(target: Element | null): boolean {
+  return (
+    target instanceof Element && target.closest('[role="dialog"], [role="alertdialog"]') !== null
+  );
 }
 
 /** 焦点是否在文本控件里（过滤框、地址栏、重命名输入）。 */

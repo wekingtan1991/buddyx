@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ConflictEntry, ConflictResolution } from "../ipc/contract";
-import { Button } from "./primitives";
+import { Button, Dialog } from "./primitives";
 
 /**
  * 同名冲突对话框（票 #12）。
@@ -43,14 +43,6 @@ export function ConflictDialog({
   const anyOverwrite = Object.values(selected).includes("overwrite");
   const requiresAck = permanentOverwrite && anyOverwrite;
   const [focused, setFocused] = useState(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const titleId = "conflict-dialog-title";
-  const listId = "conflict-dialog-list";
-
-  // 打开时聚焦对话框，让 Tab/Enter/Esc 立即生效。
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
 
   const applyToAll = (resolution: ConflictResolution) => {
     setSelected(Object.fromEntries(conflicts.map((entry) => [entry.entryId, resolution])));
@@ -63,18 +55,19 @@ export function ConflictDialog({
     onResolve({ default: DEFAULT_RESOLUTION, overrides: selected }, requiresAck);
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel();
+  /**
+   * Enter 只在焦点位于容器本体时提交；落在按钮 / 单选上时交还原生激活。
+   * 焦点陷阱把焦点必然带进某个控件，无条件 preventDefault 会让「取消」键提交覆盖
+   * （2026-12-02 评审收口）。方向键同理，避免抢走单选组的原生行为。
+   */
+  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) {
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
       submit();
-      return;
-    }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
       setFocused((current) => (current + delta + conflicts.length) % conflicts.length);
@@ -82,94 +75,87 @@ export function ConflictDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className="max-h-[80vh] w-[min(36rem,90vw)] overflow-auto rounded-lg border border-border bg-surface-raised p-4 text-sm text-text shadow-xl focus:outline-none"
-      >
-        <h2 id={titleId} className="mb-1 font-semibold">
-          {t("browser.conflict.title")}
-        </h2>
-        <p className="mb-3 text-meta text-text-muted">{t("browser.conflict.hint")}</p>
-
-        {permanentOverwrite ? (
-          <div className="mb-3 rounded border border-danger bg-danger-soft px-3 py-2">
-            <p className="text-meta text-danger">{t("browser.conflict.permanentOverwrite")}</p>
-            {anyOverwrite ? (
-              <label className="mt-2 flex cursor-pointer items-center gap-2 text-meta">
-                <input
-                  type="checkbox"
-                  checked={acknowledged}
-                  onChange={(event) => setAcknowledged(event.currentTarget.checked)}
-                />
-                {t("browser.conflict.permanentOverwriteAck")}
-              </label>
-            ) : null}
-          </div>
-        ) : null}
-
-        <ul id={listId} className="mb-3 flex flex-col gap-2">
-          {conflicts.map((entry, index) => (
-            <li
-              key={entry.entryId}
-              className={`rounded border px-3 py-2 ${index === focused ? "border-accent" : "border-border"}`}
-              onFocus={() => setFocused(index)}
-            >
-              <div className="mb-1 truncate font-medium" title={entry.name}>
-                {entry.name}
-              </div>
-              <div
-                role="radiogroup"
-                aria-label={t("browser.conflict.choiceLabel", { name: entry.name })}
-                className="flex flex-wrap gap-3"
-              >
-                {choices.map((choice) => (
-                  <label key={choice} className="flex cursor-pointer items-center gap-1 text-xs">
-                    <input
-                      type="radio"
-                      name={`conflict-${entry.entryId}`}
-                      checked={(selected[entry.entryId] ?? DEFAULT_RESOLUTION) === choice}
-                      onChange={() => {
-                        setSelected((current) => ({ ...current, [entry.entryId]: choice }));
-                        setFocused(index);
-                      }}
-                    />
-                    {t(`browser.conflict.options.${choice}`)}
-                  </label>
-                ))}
-              </div>
-            </li>
-          ))}
-        </ul>
-
-        <div className="mb-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-          <span className="text-xs text-text-muted">{t("browser.conflict.applyAll")}</span>
-          {choices.map((choice) => (
-            <button
-              key={choice}
-              type="button"
-              onClick={() => applyToAll(choice)}
-              className="rounded border border-border px-2 py-0.5 text-xs hover:bg-surface-hover"
-            >
-              {t(`browser.conflict.options.${choice}`)}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex justify-end gap-2">
+    <Dialog
+      open
+      onClose={onCancel}
+      title={t("browser.conflict.title")}
+      description={t("browser.conflict.hint")}
+      onPanelKeyDown={handlePanelKeyDown}
+      className="max-h-[80vh] overflow-auto"
+      footer={
+        <>
           <Button variant="secondary" onClick={onCancel}>
             {t("browser.conflict.cancel")}
           </Button>
           <Button variant="primary" disabled={requiresAck && !acknowledged} onClick={submit}>
             {t("browser.conflict.confirm")}
           </Button>
+        </>
+      }
+    >
+      {permanentOverwrite ? (
+        <div className="mb-3 rounded border border-danger bg-danger-soft px-3 py-2">
+          <p className="text-meta text-danger">{t("browser.conflict.permanentOverwrite")}</p>
+          {anyOverwrite ? (
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-meta">
+              <input
+                type="checkbox"
+                checked={acknowledged}
+                onChange={(event) => setAcknowledged(event.currentTarget.checked)}
+              />
+              {t("browser.conflict.permanentOverwriteAck")}
+            </label>
+          ) : null}
         </div>
+      ) : null}
+
+      <ul className="mb-3 flex flex-col gap-2">
+        {conflicts.map((entry, index) => (
+          <li
+            key={entry.entryId}
+            className={`rounded border px-3 py-2 ${index === focused ? "border-accent" : "border-border"}`}
+            onFocus={() => setFocused(index)}
+          >
+            <div className="mb-1 truncate font-medium" title={entry.name}>
+              {entry.name}
+            </div>
+            <div
+              role="radiogroup"
+              aria-label={t("browser.conflict.choiceLabel", { name: entry.name })}
+              className="flex flex-wrap gap-3"
+            >
+              {choices.map((choice) => (
+                <label key={choice} className="flex cursor-pointer items-center gap-1 text-meta">
+                  <input
+                    type="radio"
+                    name={`conflict-${entry.entryId}`}
+                    checked={(selected[entry.entryId] ?? DEFAULT_RESOLUTION) === choice}
+                    onChange={() => {
+                      setSelected((current) => ({ ...current, [entry.entryId]: choice }));
+                      setFocused(index);
+                    }}
+                  />
+                  {t(`browser.conflict.options.${choice}`)}
+                </label>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+        <span className="text-meta text-text-muted">{t("browser.conflict.applyAll")}</span>
+        {choices.map((choice) => (
+          <Button
+            key={choice}
+            variant="secondary"
+            onClick={() => applyToAll(choice)}
+            className="px-2 py-0.5"
+          >
+            {t(`browser.conflict.options.${choice}`)}
+          </Button>
+        ))}
       </div>
-    </div>
+    </Dialog>
   );
 }

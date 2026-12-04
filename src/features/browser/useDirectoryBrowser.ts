@@ -503,6 +503,8 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const busyRef = useRef(false);
   const [notice, setNotice] = useState<BrowserNotice | null>(null);
   const noticeSeq = useRef(0);
+  /** 已提交到回收站的 Operation id：进度只带 kind，不带是否永久删除，故在此记一笔。 */
+  const trashOperationIds = useRef<Set<string>>(new Set());
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const renamingRef = useRef<RenameTarget | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
@@ -664,13 +666,20 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     [],
   );
 
-  /** 变更/撤销后的提示条：改名恢复与跳过项必须让用户看见（ADR-0003）。 */
+  /** 变更/撤销后的提示：改名恢复与跳过项必须让用户看见（ADR-0003）。 */
   const showMutationNotice = useCallback(
     (progress: OperationProgress) => {
+      const wasTrash = trashOperationIds.current.delete(progress.operationId);
       if (progress.undoDegraded) {
         showNotice("browser.notice.undoDegraded", [], progress.failures);
       } else if (progress.failed > 0) {
         showNotice("browser.notice.skipped", [], progress.failures);
+      } else if (
+        wasTrash &&
+        (progress.state === "completed" || progress.state === "partiallyCompleted")
+      ) {
+        // 回收站删除的成功提示：永久删除走强确认，不进这条分支。
+        showNotice("browser.notice.trashed", [], []);
       }
     },
     [showNotice],
@@ -1587,6 +1596,9 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
    */
   const submitDelete = useCallback(
     async (request: DeleteRequest) => {
+      if (!request.allowPermanent) {
+        trashOperationIds.current.add(request.operationId);
+      }
       setOperationError(null);
       try {
         await client.deleteEntries(request);
@@ -1609,6 +1621,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
         });
         chooseOperation(null);
       } catch (error: unknown) {
+        trashOperationIds.current.delete(request.operationId);
         releaseInFlight(request.operationId);
         reportError(error);
       }

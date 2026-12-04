@@ -95,6 +95,7 @@
       "hint": "Enter to confirm, Esc to cancel"
     },
     "notice": {
+      "trashed": "Moved to the Recycle Bin — you can undo",
       "undone": "Undid the last action",
       "undoRenamed": "The original location was taken, so these items were restored under new names:",
       "undoSkipped": "Some items were skipped while undoing:",
