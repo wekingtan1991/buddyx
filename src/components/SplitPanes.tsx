@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
+import type { ContextMenuRequest } from "./ContextMenu";
 import { FileList } from "./FileList";
 import { Badge, IconButton } from "./primitives";
 
@@ -12,7 +13,13 @@ import { Badge, IconButton } from "./primitives";
  * 点击任意处激活该栏，活动栏驱动顶部的地址栏/工具栏/侧栏。跨栏拖拽
  * 默认移动、按住 Ctrl 复制，与 F5/F6 一致。
  */
-export function SplitPanes({ controller }: { controller: BrowserController }) {
+export function SplitPanes({
+  controller,
+  onContextMenuRequest,
+}: {
+  controller: BrowserController;
+  onContextMenuRequest?: (request: ContextMenuRequest) => void;
+}) {
   const { t } = useTranslation();
 
   return (
@@ -46,7 +53,7 @@ export function SplitPanes({ controller }: { controller: BrowserController }) {
           }`}
         >
           <PaneHeader pane={pane} index={index + 1} controller={controller} />
-          <FileList pane={pane} />
+          <FileList pane={pane} onContextMenuRequest={onContextMenuRequest} />
         </div>
       ))}
       <IconButton

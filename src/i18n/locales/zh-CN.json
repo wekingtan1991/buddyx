@@ -26,6 +26,20 @@
     "list": {
       "label": "目录内容"
     },
+    "contextMenu": {
+      "rowLabel": "文件操作菜单",
+      "blankLabel": "目录操作菜单",
+      "open": "打开",
+      "rename": "重命名",
+      "copy": "复制",
+      "cut": "剪切",
+      "copyToPane": "复制到对栏",
+      "moveToPane": "移动到对栏",
+      "delete": "删除",
+      "paste": "粘贴",
+      "newFolder": "新建文件夹",
+      "refresh": "刷新"
+    },
     "nav": {
       "group": "浏览导航",
       "back": "后退（Alt+←）",

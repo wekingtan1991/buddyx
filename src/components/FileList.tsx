@@ -1,5 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useRef, useState, type DragEvent, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
@@ -16,6 +23,7 @@ import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneT
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 import { useRowHeight } from "../lib/useRowHeight";
+import type { ContextMenuRequest } from "./ContextMenu";
 import { Badge, Input } from "./primitives";
 
 /**
@@ -115,8 +123,17 @@ function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
   return width;
 }
 
-/** FileList 渲染一个分屏栏：状态与动作都来自该栏的 PaneController。 */
-export function FileList({ pane }: { pane: PaneController }) {
+/**
+ * FileList 渲染一个分屏栏：状态与动作都来自该栏的 PaneController。
+ * 右键请求上抛给 App 统一绑定命令，FileList 只负责从已渲染行取逻辑标识。
+ */
+export function FileList({
+  pane,
+  onContextMenuRequest,
+}: {
+  pane: PaneController;
+  onContextMenuRequest?: (request: ContextMenuRequest) => void;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -281,6 +298,27 @@ export function FileList({ pane }: { pane: PaneController }) {
     event.dataTransfer.effectAllowed = "copyMove";
   };
 
+  /** 右键只挂在列表容器上：未渲染的行没有监听，也不触发分页加载。 */
+  const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onContextMenuRequest) {
+      return;
+    }
+    event.preventDefault();
+    const row =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-entry-index]")
+        : null;
+    const entryIndex = row?.dataset.entryIndex;
+    onContextMenuRequest({
+      kind: row !== null && entryIndex !== undefined ? "row" : "blank",
+      tabId: pane.tabId,
+      index: row !== null && entryIndex !== undefined ? Number(entryIndex) : undefined,
+      x: event.clientX,
+      y: event.clientY,
+      restoreFocus: row ?? scrollRef.current,
+    });
+  };
+
   return (
     <section ref={sectionRef} className="density-comfortable flex min-h-0 flex-1 flex-col">
       <div
@@ -350,7 +388,9 @@ export function FileList({ pane }: { pane: PaneController }) {
             aria-label={t("browser.list.label")}
             aria-multiselectable="true"
             aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
+            data-pane-tab-id={pane.tabId}
             tabIndex={0}
+            onContextMenu={handleContextMenu}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
             className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
           >
@@ -477,6 +517,8 @@ function EntryRow({
       aria-selected={selected}
       aria-posinset={index + 1}
       aria-setsize={total}
+      data-entry-index={index}
+      tabIndex={-1}
       draggable={!editing}
       onDragStart={onDragStartRow}
       onClick={(event) => {

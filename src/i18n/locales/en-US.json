@@ -26,6 +26,20 @@
     "list": {
       "label": "Folder contents"
     },
+    "contextMenu": {
+      "rowLabel": "File actions",
+      "blankLabel": "Folder actions",
+      "open": "Open",
+      "rename": "Rename",
+      "copy": "Copy",
+      "cut": "Cut",
+      "copyToPane": "Copy to other pane",
+      "moveToPane": "Move to other pane",
+      "delete": "Delete",
+      "paste": "Paste",
+      "newFolder": "New folder",
+      "refresh": "Refresh"
+    },
     "nav": {
       "group": "Navigation",
       "back": "Back (Alt+←)",
