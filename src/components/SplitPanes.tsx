@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 
+import type { EntryIcon } from "../ipc/contract";
 import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -16,9 +17,12 @@ import { Badge, IconButton } from "./primitives";
 export function SplitPanes({
   controller,
   onContextMenuRequest,
+  getEntryIcon,
 }: {
   controller: BrowserController;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
+  /** 票 #14：转交给每栏的 FileList，只传不透明 id。 */
+  getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
 }) {
   const { t } = useTranslation();
 
@@ -53,7 +57,11 @@ export function SplitPanes({
           }`}
         >
           <PaneHeader pane={pane} index={index + 1} controller={controller} />
-          <FileList pane={pane} onContextMenuRequest={onContextMenuRequest} />
+          <FileList
+            pane={pane}
+            onContextMenuRequest={onContextMenuRequest}
+            getEntryIcon={getEntryIcon}
+          />
         </div>
       ))}
       <IconButton

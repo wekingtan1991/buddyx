@@ -14,6 +14,8 @@ import deleteRequestRangeFixture from "../../src-tauri/tests/fixtures/delete_req
 import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_change.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
+import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
+import iconRequestFixture from "../../src-tauri/tests/fixtures/entry_icon_request.json";
 import ipcErrorFixture from "../../src-tauri/tests/fixtures/ipc_error.json";
 import renameRequestFixture from "../../src-tauri/tests/fixtures/rename_request.json";
 import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
@@ -43,6 +45,8 @@ import {
   type DirectoryChange,
   type DirListingPage,
   type DirListingRequest,
+  type EntryIcon,
+  type EntryIconRequest,
   type FileOperationRequest,
   type IpcError,
   type MutationOutcome,
@@ -97,6 +101,18 @@ const samplePage: DirListingPage = {
   total: 137,
   nextOffset: 2,
   revision: "9f2c1a7b4e6d8035",
+};
+
+const sampleIconRequest: EntryIconRequest = {
+  entryId: "a1b2c3d4e5f60718",
+};
+
+const sampleIcon: EntryIcon = {
+  entryId: "a1b2c3d4e5f60718",
+  width: 2,
+  height: 2,
+  rgba: [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+  isFallback: false,
 };
 
 const sampleHome: BrowserHome = {
@@ -289,6 +305,14 @@ describe("IPC 契约镜像", () => {
 
   it("结果页形状与 Rust 快照一致", () => {
     expect(samplePage).toEqual(pageFixture);
+  });
+
+  it("取图请求形状与 Rust 快照一致", () => {
+    expect(sampleIconRequest).toEqual(iconRequestFixture);
+  });
+
+  it("取图结果形状与 Rust 快照一致", () => {
+    expect(sampleIcon).toEqual(iconFixture);
   });
 
   it("启动信息形状与 Rust 快照一致", () => {

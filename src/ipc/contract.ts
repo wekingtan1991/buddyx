@@ -133,6 +133,30 @@ export interface EntrySummary {
   isPlaceholder: boolean;
 }
 
+/**
+ * 取图请求：只有后端铸造的不透明 id（票 #14）。
+ *
+ * 红线（coding-standards §7）：没有路径、没有目录目标、没有名称片段。
+ */
+export interface EntryIconRequest {
+  entryId: string;
+}
+
+/**
+ * 取图结果：解码后的 RGBA8888 位图（票 #14）。
+ *
+ * `isFallback` 为 true 时 `rgba` 为空，前端继续渲染类型映射字形——绝不空块。
+ */
+export interface EntryIcon {
+  entryId: string;
+  /** 位图边长（像素）；降级时为 0。 */
+  width: number;
+  height: number;
+  /** RGBA8888 像素，自上而下；降级时为空。 */
+  rgba: number[];
+  isFallback: boolean;
+}
+
 export interface DirListingPage {
   entries: EntrySummary[];
   /** 当前目录条目总数；有过滤词时是命中数。 */

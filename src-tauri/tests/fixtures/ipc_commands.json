@@ -4,6 +4,7 @@
     "resolve_navigation_target": ["input"],
     "describe_navigation_target": ["target"],
     "list_directory_page": ["request"],
+    "get_entry_icon": ["request"],
     "set_watched_directories": ["targets"],
     "probe_conflicts": ["request"],
     "start_file_operation": ["request"],

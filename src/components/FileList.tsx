@@ -10,7 +10,8 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
+import type { EntryIcon, EntryKind, EntrySummary, SortKey } from "../ipc/contract";
+import { useEntryIcons } from "../features/browser/useEntryIcons";
 import {
   entryAt,
   isIndexSelected,
@@ -149,9 +150,12 @@ function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
 export function FileList({
   pane,
   onContextMenuRequest,
+  getEntryIcon,
 }: {
   pane: PaneController;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
+  /** 票 #14：按条目 id 取 Shell 图标；不传时保持类型映射字形（测试/无图标环境）。 */
+  getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
@@ -187,6 +191,11 @@ export function FileList({
   });
 
   const virtualItems = virtualizer.getVirtualItems();
+  // 票 #14：只为可见窗口取图；离屏行不请求、不占前端位图展示表。
+  const visibleIds = virtualItems
+    .map((item) => entryAt(state.pages, item.index)?.id)
+    .filter((id): id is string => id !== undefined);
+  const iconUrls = useEntryIcons(getEntryIcon, visibleIds);
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index : 0;
   const lastVisible = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : 0;
   const { ensurePages, retryNonce } = pane;
@@ -445,6 +454,7 @@ export function FileList({
                     {entry ? (
                       <EntryRow
                         entry={entry}
+                        iconUrl={iconUrls.get(entry.id)}
                         index={item.index}
                         total={state.total}
                         selected={selected}
@@ -499,6 +509,7 @@ export function FileList({
 
 function EntryRow({
   entry,
+  iconUrl,
   index,
   total,
   selected,
@@ -513,6 +524,8 @@ function EntryRow({
   onOpen,
 }: {
   entry: EntrySummary;
+  /** Shell 图标 data URL；缺省 / 降级时渲染类型映射字形。 */
+  iconUrl: string | undefined;
   index: number;
   total: number;
   selected: boolean;
@@ -564,7 +577,18 @@ function EntryRow({
       style={grid.style}
     >
       <div data-column="name" className="flex min-w-0 items-center gap-2">
-        <EntryGlyph kind={entry.kind} />
+        {iconUrl ? (
+          <img
+            data-shell-icon="true"
+            src={iconUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="size-4 shrink-0 object-contain"
+          />
+        ) : (
+          <EntryGlyph kind={entry.kind} />
+        )}
         {editing ? (
           <RenameInput
             initial={entry.name}

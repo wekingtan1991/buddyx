@@ -4,6 +4,7 @@
 //! 「根标识 + 相对片段」。
 
 pub mod failures;
+pub mod icons;
 pub mod listing;
 pub mod media;
 pub mod mutations;

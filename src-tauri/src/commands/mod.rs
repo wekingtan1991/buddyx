@@ -3,6 +3,7 @@
 use crate::contract::IpcError;
 
 pub mod directory;
+pub mod icons;
 pub mod mutations;
 pub mod operations;
 pub mod watch;

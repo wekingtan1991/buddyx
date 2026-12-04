@@ -55,6 +55,8 @@ function App({ client = ipcClient }: AppProps) {
   const { onKeyDown } = browser;
   const [contextMenu, setContextMenu] = useState<ContextMenuRequest | null>(null);
   const menuActivationPendingRef = useRef(false);
+  // 票 #14：前端只把不透明 id 交给后端，路径与 Shell 调用都不在渲染层。
+  const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -286,9 +288,17 @@ function App({ client = ipcClient }: AppProps) {
         <Sidebar controller={browser} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {browser.isSplit ? (
-            <SplitPanes controller={browser} onContextMenuRequest={openContextMenu} />
+            <SplitPanes
+              controller={browser}
+              onContextMenuRequest={openContextMenu}
+              getEntryIcon={getEntryIcon}
+            />
           ) : (
-            <FileList pane={browser.panes[0]} onContextMenuRequest={openContextMenu} />
+            <FileList
+              pane={browser.panes[0]}
+              onContextMenuRequest={openContextMenu}
+              getEntryIcon={getEntryIcon}
+            />
           )}
           <StatusBar controller={browser} />
         </div>
