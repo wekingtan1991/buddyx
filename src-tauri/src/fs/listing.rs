@@ -1,7 +1,8 @@
 //! 目录枚举服务：真实文件系统扫描 + 后端排序 + 分页 + 最近目录缓存。
 //!
-//! 架构红线（ADR-0005）：10 万条目不进前端。本服务在内存里持有完整排序结果
-//! （后端侧），每次只把请求的那一页跨 IPC 下发；前端永远只持可见窗口。
+//! 架构红线（ADR-0005）：10 万条目不进前端。本服务在内存里只持有排序后的
+//! 精简索引（名称 + 种类），展示元数据按可见页即时读取；每次只把请求的那一页
+//! 跨 IPC 下发，前端永远只持可见窗口（#101）。
 //!
 //! 缓存以「根 + 片段 + 排序」为键、以目录修改时间为有效期：翻页与返回上级
 //! 不必重复扫描 10 万条，外部改动（目录 mtime 变化）又会自动失效。
@@ -48,11 +49,14 @@ impl ListingService {
         // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
         // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
         let query = FilterQuery::parse(request.filter_query());
+        let path = snapshot.path.clone();
+        let target = request.target.clone();
         Ok(page_from(
             &snapshot.entries,
             &snapshot.revision,
             request.page,
             &query,
+            |entry| summarize_visible(entry, &path, &target),
         ))
     }
 
@@ -98,7 +102,7 @@ impl ListingService {
             }
             if total >= start && total <= end {
                 selected.push(OperationEntry {
-                    id: entry.id.clone(),
+                    id: mint_entry_id(target, &entry.name, entry.kind),
                     name: entry.name.clone(),
                 });
             }
@@ -151,9 +155,21 @@ impl ListingService {
     ) -> Result<Arc<ListingSnapshot>, IpcError> {
         let mut entries = scan_directory(target, path)?;
         order::sort_entries(&mut entries, key.sort);
+        // 指纹在完整摘要上算，保持与旧缓存一致的语义；随后只保留索引需要的
+        // 名称与种类。size / mtime / 占位标记只参与排序，不该为 10 万条目
+        // 常驻内存（#101）。
+        let revision = revision_of(&entries);
+        let indexed = entries
+            .into_iter()
+            .map(|entry| IndexedEntry {
+                name: entry.name,
+                kind: entry.kind,
+            })
+            .collect();
         let snapshot = Arc::new(ListingSnapshot {
-            revision: revision_of(&entries),
-            entries,
+            revision,
+            entries: indexed,
+            path: path.to_path_buf(),
         });
 
         if let Some(modified) = modified {
@@ -215,8 +231,20 @@ struct CachedListing {
 /// 指纹随快照一起缓存，每次扫描只算一次：同一次扫描产出的所有页、以及基于
 /// 它的区间解析，拿到的都是同一个 `revision`。
 struct ListingSnapshot {
-    entries: Vec<EntrySummary>,
+    /// 只留名称与种类：排序用完整摘要在扫描期完成，分页展示字段按需读盘。
+    entries: Vec<IndexedEntry>,
     revision: String,
+    /// 条目的真实目录，仅后端持有；可见页用它读取即时展示元数据。
+    path: PathBuf,
+}
+
+/// 缓存中的最小索引行：名称供排序 / 过滤 / 展示，种类供分组与 id 铸造。
+///
+/// 不缓存 id 字符串与展示元数据——10 万条时它们是大头，而每页只下发 200 条。
+#[derive(Debug, Clone)]
+struct IndexedEntry {
+    name: String,
+    kind: EntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,26 +363,30 @@ fn is_placeholder(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-fn page_from(
-    entries: &[EntrySummary],
+fn page_from<F>(
+    entries: &[IndexedEntry],
     revision: &str,
     page: PageRequest,
     query: &FilterQuery,
-) -> DirListingPage {
+    materialize: F,
+) -> DirListingPage
+where
+    F: Fn(&IndexedEntry) -> EntrySummary,
+{
     let start = usize::try_from(page.offset).unwrap_or(usize::MAX);
     let limit = usize::from(page.limit);
     let mut total: u64 = 0;
     let mut selected: Vec<EntrySummary> = Vec::with_capacity(limit.min(entries.len()));
 
-    // 单趟扫描：`total` 是命中总数（不受分页影响），但只克隆落进本页窗口的
-    // 条目——10 万条目不进前端（ADR-0005）。
+    // 单趟扫描：`total` 是命中总数（不受分页影响），但只为落进本页窗口的条目
+    // 构造完整摘要——10 万条目不进前端，也不在后端缓存里长期驻留（ADR-0005）。
     for entry in entries {
         if !query.matches(&entry.name) {
             continue;
         }
         let index = usize::try_from(total).unwrap_or(usize::MAX);
         if index >= start && index < start.saturating_add(limit) {
-            selected.push(entry.clone());
+            selected.push(materialize(entry));
         }
         total += 1;
     }
@@ -371,6 +403,27 @@ fn page_from(
         total,
         next_offset,
         revision: revision.to_owned(),
+    }
+}
+
+/// 为可见行补上扫描期被收窄掉的展示字段。
+///
+/// 元数据读失败（条目刚被外部删改）不抛错也不挪行：快照已经定过这份视图，
+/// 这里只把该行降级成「无大小 / 无时间」，让前端仍能按同一行号渲染。
+fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> EntrySummary {
+    let metadata = std::fs::metadata(paths::verbose_path(&path.join(&entry.name))).ok();
+    let is_directory = entry.kind == EntryKind::Directory;
+    EntrySummary {
+        id: mint_entry_id(target, &entry.name, entry.kind),
+        name: entry.name.clone(),
+        kind: entry.kind,
+        size_bytes: if is_directory {
+            None
+        } else {
+            metadata.as_ref().map(|value| value.len())
+        },
+        modified_at_ms: metadata.as_ref().and_then(modified_ms),
+        is_placeholder: metadata.as_ref().is_some_and(is_placeholder),
     }
 }
 
@@ -419,11 +472,19 @@ mod tests {
     use crate::contract::{IpcErrorCode, SortDirection, SortKey};
     use std::path::PathBuf;
 
-    fn entry(name: &str) -> EntrySummary {
-        EntrySummary {
-            id: name.to_owned(),
+    fn indexed(name: &str) -> IndexedEntry {
+        IndexedEntry {
             name: name.to_owned(),
             kind: EntryKind::File,
+        }
+    }
+
+    /// 单测不读盘：用固定元数据把索引行还原成 IPC 摘要。
+    fn materialize(entry: &IndexedEntry) -> EntrySummary {
+        EntrySummary {
+            id: entry.name.clone(),
+            name: entry.name.clone(),
+            kind: entry.kind,
             size_bytes: Some(1),
             modified_at_ms: Some(0),
             is_placeholder: false,
@@ -480,8 +541,15 @@ mod tests {
     }
 
     #[test]
+    fn indexed_entry_stays_smaller_than_a_full_summary() {
+        // #101 的内存收窄依赖这条结构性质：缓存里 10 万行若退回完整摘要，
+        // 工作集会重新贴着 150MB 硬上限。
+        assert!(std::mem::size_of::<IndexedEntry>() < std::mem::size_of::<EntrySummary>());
+    }
+
+    #[test]
     fn page_reports_next_offset_until_the_end() {
-        let entries: Vec<_> = (0..5).map(|index| entry(&format!("e{index}"))).collect();
+        let entries: Vec<_> = (0..5).map(|index| indexed(&format!("e{index}"))).collect();
         let no_filter = FilterQuery::default();
 
         let first = page_from(
@@ -492,6 +560,7 @@ mod tests {
                 limit: 2,
             },
             &no_filter,
+            materialize,
         );
         assert_eq!(first.total, 5);
         assert_eq!(first.next_offset, Some(2));
@@ -505,6 +574,7 @@ mod tests {
                 limit: 2,
             },
             &no_filter,
+            materialize,
         );
         assert_eq!(last.next_offset, None);
         assert_eq!(last.entries.len(), 1);
@@ -512,7 +582,7 @@ mod tests {
 
     #[test]
     fn offset_past_the_end_returns_empty_page_without_error() {
-        let entries = vec![entry("only")];
+        let entries = vec![indexed("only")];
         let page = page_from(
             &entries,
             TEST_REVISION,
@@ -521,6 +591,7 @@ mod tests {
                 limit: 2,
             },
             &FilterQuery::default(),
+            materialize,
         );
 
         assert_eq!(page.total, 1);
@@ -531,7 +602,7 @@ mod tests {
     #[test]
     fn filter_counts_all_matches_but_only_slices_the_requested_page() {
         let entries: Vec<_> = (0..9)
-            .map(|index| entry(&format!("报告-{index}.txt")))
+            .map(|index| indexed(&format!("报告-{index}.txt")))
             .collect();
         let query = FilterQuery::parse(Some("报告"));
 
@@ -543,6 +614,7 @@ mod tests {
                 limit: 2,
             },
             &query,
+            materialize,
         );
 
         assert_eq!(page.total, 9, "total 是命中总数，不是本页条数");
@@ -559,9 +631,9 @@ mod tests {
     #[test]
     fn filter_is_case_insensitive_and_requires_every_token() {
         let entries = vec![
-            entry("Report 2026-Q4.PDF"),
-            entry("report draft.txt"),
-            entry("notes.txt"),
+            indexed("Report 2026-Q4.PDF"),
+            indexed("report draft.txt"),
+            indexed("notes.txt"),
         ];
         let query = FilterQuery::parse(Some("REPORT q4"));
 
@@ -573,6 +645,7 @@ mod tests {
                 limit: 10,
             },
             &query,
+            materialize,
         );
 
         assert_eq!(page.total, 1);
@@ -581,7 +654,7 @@ mod tests {
 
     #[test]
     fn no_match_yields_zero_total_and_no_next_offset() {
-        let entries = vec![entry("a.txt")];
+        let entries = vec![indexed("a.txt")];
         let page = page_from(
             &entries,
             TEST_REVISION,
@@ -590,6 +663,7 @@ mod tests {
                 limit: 10,
             },
             &FilterQuery::parse(Some("找不到")),
+            materialize,
         );
 
         assert_eq!(page.total, 0);
