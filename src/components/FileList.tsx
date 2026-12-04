@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { EntryKind, EntrySummary, SortKey } from "../ipc/contract";
@@ -19,8 +19,45 @@ import { extensionOf, formatModified, formatSize } from "../lib/format";
 /** 行高固定，虚拟列表无需逐行测量；M2 做紧凑/舒适密度时可换成动态值。 */
 const ROW_HEIGHT = 30;
 
-/** 列宽与行共用同一套栅格，保证表头和数据行对齐。 */
-const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_9.5rem_6.5rem_5.5rem] items-center gap-3";
+/**
+ * 窄栏档位（票 #93）：按单栏内容宽度收列，顺序固定 类型 → 大小 → 修改日期，
+ * 名称列永不隐藏。栅格模板表头与数据行共用，保证两者对齐。
+ */
+type ColumnTier = "full" | "hide-kind" | "hide-kind-size" | "name-only";
+
+/** 档位阈值（单栏内容宽度，CSS px）：≥560 全显；420–560 收类型；360–420 再收大小；<360 只留名称。 */
+const TIER_FULL_MIN = 560;
+const TIER_NO_KIND_MIN = 420;
+const TIER_NO_SIZE_MIN = 360;
+
+export function tierForWidth(width: number): ColumnTier {
+  if (width >= TIER_FULL_MIN) {
+    return "full";
+  }
+  if (width >= TIER_NO_KIND_MIN) {
+    return "hide-kind";
+  }
+  if (width >= TIER_NO_SIZE_MIN) {
+    return "hide-kind-size";
+  }
+  return "name-only";
+}
+
+/** 每个档位下各列是否可见；表头与行都读这同一份记录，禁止两套条件渲染。 */
+const TIER_VISIBILITY: Record<ColumnTier, Record<SortKey, boolean>> = {
+  full: { name: true, modified: true, kind: true, size: true },
+  "hide-kind": { name: true, modified: true, kind: false, size: true },
+  "hide-kind-size": { name: true, modified: true, kind: false, size: false },
+  "name-only": { name: true, modified: false, kind: false, size: false },
+};
+
+const GRID_TEMPLATES: Record<ColumnTier, string> = {
+  // 名称列下限 9rem：任何栏宽下都不允许再被压没（票 #93 修法 1）。
+  full: "grid grid-cols-[minmax(9rem,1fr)_9.5rem_6.5rem_5.5rem] items-center gap-3",
+  "hide-kind": "grid grid-cols-[minmax(9rem,1fr)_9.5rem_5.5rem] items-center gap-3",
+  "hide-kind-size": "grid grid-cols-[minmax(9rem,1fr)_9.5rem] items-center gap-3",
+  "name-only": "grid grid-cols-[minmax(9rem,1fr)] items-center gap-3",
+};
 
 const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
   { key: "name", labelKey: "browser.columns.name" },
@@ -29,11 +66,38 @@ const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
   { key: "size", labelKey: "browser.columns.size", alignRight: true },
 ];
 
+/** 观察容器内宽；jsdom 无 ResizeObserver 时返回 null，档位回落全显（既有测试形态）。 */
+function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        setWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(node);
+    setWidth(node.clientWidth);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
+}
+
 /** FileList 渲染一个分屏栏：状态与动作都来自该栏的 PaneController。 */
 export function FileList({ pane }: { pane: PaneController }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const containerWidth = useContainerWidth(sectionRef);
+  // 测不到宽度（jsdom / 观测未回调）时回落全显，避免一上来就收列。
+  const tier: ColumnTier = containerWidth === null ? "full" : tierForWidth(containerWidth);
+  const visibility = TIER_VISIBILITY[tier];
+  const gridTemplate = GRID_TEMPLATES[tier];
   const { state, tabId, trackScroll } = pane;
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
@@ -176,25 +240,31 @@ export function FileList({ pane }: { pane: PaneController }) {
   };
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col">
+    <section ref={sectionRef} className="flex min-h-0 flex-1 flex-col">
       <div
-        className={`${GRID_COLUMNS} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-xs text-text-muted`}
+        className={`${gridTemplate} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-xs text-text-muted`}
       >
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
           const indicator = active ? (state.sort.direction === "asc" ? "↑" : "↓") : "";
           return (
-            <div key={column.key} className={column.alignRight ? "text-right" : undefined}>
+            <div
+              key={column.key}
+              data-column={column.key}
+              className={`${visibility[column.key] ? undefined : "hidden"} ${
+                column.alignRight ? "text-right" : undefined
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => pane.sortBy(column.key)}
-                className={`inline-flex items-center gap-1 rounded px-1 py-0.5 hover:text-text ${
+                className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 hover:text-text ${
                   active ? "font-medium text-text" : ""
                 }`}
                 title={t("browser.sort.by", { column: t(column.labelKey) })}
               >
-                {t(column.labelKey)}
-                <span aria-hidden="true" className="w-3 text-accent">
+                <span className="truncate">{t(column.labelKey)}</span>
+                <span aria-hidden="true" className="w-3 shrink-0 text-accent">
                   {indicator}
                 </span>
               </button>
@@ -265,6 +335,7 @@ export function FileList({ pane }: { pane: PaneController }) {
                         total={state.total}
                         selected={selected}
                         locale={locale}
+                        tier={tier}
                         renaming={pane.renaming}
                         onRenameCommit={pane.commitRename}
                         onRenameCancel={pane.cancelRename}
@@ -276,11 +347,23 @@ export function FileList({ pane }: { pane: PaneController }) {
                         onOpen={() => pane.openIndex(item.index)}
                       />
                     ) : (
-                      <div aria-hidden="true" className={`${GRID_COLUMNS} h-full px-3`}>
+                      <div aria-hidden="true" className={`${gridTemplate} h-full px-3`}>
                         <div className="skeleton h-3 w-2/5 rounded" />
-                        <div className="skeleton h-3 w-20 rounded" />
-                        <div className="skeleton h-3 w-14 rounded" />
-                        <div className="skeleton ml-auto h-3 w-12 rounded" />
+                        <div
+                          className={`skeleton h-3 w-20 rounded ${
+                            visibility.modified ? undefined : "hidden"
+                          }`}
+                        />
+                        <div
+                          className={`skeleton h-3 w-14 rounded ${
+                            visibility.kind ? undefined : "hidden"
+                          }`}
+                        />
+                        <div
+                          className={`skeleton ml-auto h-3 w-12 rounded ${
+                            visibility.size ? undefined : "hidden"
+                          }`}
+                        />
                       </div>
                     )}
                   </div>
@@ -300,6 +383,7 @@ function EntryRow({
   total,
   selected,
   locale,
+  tier,
   renaming,
   onRenameCommit,
   onRenameCancel,
@@ -312,6 +396,7 @@ function EntryRow({
   total: number;
   selected: boolean;
   locale: string;
+  tier: ColumnTier;
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
@@ -320,6 +405,8 @@ function EntryRow({
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
+  const visibility = TIER_VISIBILITY[tier];
+  const gridTemplate = GRID_TEMPLATES[tier];
   const extension = entry.kind === "file" ? extensionOf(entry.name) : "";
   const kind =
     entry.kind === "directory"
@@ -350,9 +437,9 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${GRID_COLUMNS} h-full cursor-default px-3 text-[13px] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
+      className={`${gridTemplate} h-full cursor-default px-3 text-[13px] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div data-column="name" className="flex min-w-0 items-center gap-2">
         <EntryGlyph kind={entry.kind} />
         {editing ? (
           <RenameInput
@@ -373,11 +460,26 @@ function EntryRow({
           </span>
         ) : null}
       </div>
-      <div className="truncate text-xs tabular-nums text-text-muted">
+      <div
+        data-column="modified"
+        className={`truncate text-xs tabular-nums text-text-muted ${
+          visibility.modified ? undefined : "hidden"
+        }`}
+      >
         {formatModified(entry.modifiedAtMs, locale)}
       </div>
-      <div className="truncate text-xs text-text-muted">{kind}</div>
-      <div className="truncate text-right text-xs tabular-nums text-text-muted">
+      <div
+        data-column="kind"
+        className={`truncate text-xs text-text-muted ${visibility.kind ? undefined : "hidden"}`}
+      >
+        {kind}
+      </div>
+      <div
+        data-column="size"
+        className={`truncate text-right text-xs tabular-nums text-text-muted ${
+          visibility.size ? undefined : "hidden"
+        }`}
+      >
         {formatSize(entry.sizeBytes, locale)}
       </div>
     </div>
