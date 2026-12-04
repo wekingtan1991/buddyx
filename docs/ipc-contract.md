@@ -52,7 +52,7 @@
 - **地址栏**（票 #7 / #55）：`resolve_navigation_target` 是唯一接收用户输入文本的入口——输入原样转发，解析、盘符/UNC 判定与目录存在性检查都在 Rust；返回的仍是 `DirTarget`，显示文本 `displayPath` 也由后端生成（`describe_navigation_target` 同理）。这不是「前端拼路径」：前端不构造、不假设分隔符，只展示后端给的字符串。相对路径不支持。
 - **UNC 是一等根**（票 #55）：`\\server\share\...`（含 `\\?\UNC\server\share\...`）解析成 `unc-<十六进制>` 根标识 + 相对片段；标识由 `server\share` 小写归一后逐字节编码而来，纯 ASCII、可逆，同一共享只有一份标识（大小写不敏感）。`\` 与 `:` 不会出现在标识里——标识仍然不是路径。
 - **根描述符**：`RootDescriptor` 带 `kind`（`drive` / `unc`），前端按 kind 选文案模板，不解析 `id`。UNC 根是用户临时敲进来的，启动根清单里没有它，所以 `NavigationTargetView.root` 会随每次导航结果下发根描述符，前端据此登记（会话内有效；跨重启的「最近 UNC 根」属持久化票 #73）。
-- **启动参数**（票 #72）：`--open <path>` 与地址栏同一性质——Rust 用同一条 `roots::resolve_input` 解析出 `DirTarget`，经 `get_browser_home.initialTarget` 交给前端；参数写错只降级回默认首页并留诊断，不让应用打不开。多目录启动随 N 栏形态（#61）再做，当前只取第一个。
+- **启动参数**（票 #72 / #129）：`--open <path>` 与地址栏同一性质——Rust 用同一条 `roots::resolve_input` 解析出 `DirTarget`，经 `get_browser_home.initialTarget` 交给前端；参数写错只降级回默认首页并留诊断，不让应用打不开。多目录启动随 N 栏形态（#61）再做，当前只取第一个。`--no-entry-icons` 是性能度量开关（核心分页口径）：经 `AppState` 变成 WebView 初始化脚本，让前端不请求图标；它**不新增 IPC 命令、不改命令名 / 参数键 / DTO**，类型映射字形照常显示（ADR-0007）。
 
 ## 撤销与变更（票 #11）
 

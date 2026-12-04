@@ -24,6 +24,8 @@ pub struct AppState {
     ///
     /// 由 `lib::startup_target` 通过地址栏同一条解析路径得到，已是可信目标。
     pub startup_target: Option<DirTarget>,
+    /// `--no-entry-icons`：核心分页度量口径下前端不请求 Shell 图标（票 #129）。
+    pub no_entry_icons: bool,
 }
 
 impl AppState {
@@ -76,6 +78,25 @@ impl AppState {
             undo,
             staging,
             startup_target,
+            no_entry_icons: false,
+        }
+    }
+
+    /// 设置前端图标开关；只影响渲染层是否请求图标，不改 IPC 命令与 DTO（票 #129）。
+    pub fn with_no_entry_icons(mut self, disabled: bool) -> Self {
+        self.no_entry_icons = disabled;
+        self
+    }
+
+    /// 返回注入 WebView 的启动脚本，供前端在首次渲染前读取图标开关。
+    ///
+    /// 走 Tauri 初始化脚本而非新 IPC 命令：脚本内容是固定字面量，不含路径或
+    /// 其他启动参数，避免把用户输入拼进 JavaScript。
+    pub fn entry_icon_bootstrap_script(&self) -> &'static str {
+        if self.no_entry_icons {
+            "window.__BUDDYX_NO_ENTRY_ICONS__ = true;"
+        } else {
+            "window.__BUDDYX_NO_ENTRY_ICONS__ = false;"
         }
     }
 }

@@ -130,8 +130,7 @@ define_ipc_surface![
 ///
 /// 只取第一个目标：多栏启动形态随票 #61 一起做，现在多给的目录明确忽略并
 /// 打日志，不做「收下但不生效」的哑巴行为。
-fn startup_target() -> Option<contract::DirTarget> {
-    let options = cli::parse(std::env::args_os().skip(1));
+fn startup_target(options: &cli::StartupOptions) -> Option<contract::DirTarget> {
     let mut open = options.open.iter();
     let first = open.next()?;
 
@@ -154,9 +153,14 @@ fn startup_target() -> Option<contract::DirTarget> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let initial_target = startup_target();
+    let options = cli::parse(std::env::args_os().skip(1));
+    let app_state =
+        state::AppState::new(startup_target(&options)).with_no_entry_icons(options.no_entry_icons);
+    // 启动脚本把开关交给前端，不新增 IPC 命令、不改 DTO（票 #129）。
+    let icon_bootstrap = app_state.entry_icon_bootstrap_script();
     tauri::Builder::default()
-        .manage(state::AppState::new(initial_target))
+        .manage(app_state)
+        .append_invoke_initialization_script(icon_bootstrap)
         .setup(|app| {
             let handle = app.handle().clone();
             let sink: fs::watch::DirectoryChangeSink = Arc::new(move |change| {

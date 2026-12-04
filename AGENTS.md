@@ -11,7 +11,7 @@ M0/M1 已收口（规格母票 `#1`），M2 进行中（规格母票 `#54`，本
 1. **本轮票**——先确认做什么。GitHub Issues：`#1` 是 M0/M1 规格母票（`#2~#14` 为其子票，已全部收口）；**当前 M2 规格母票是 `#54`**，子票与串行执行序写在票内。定位本轮票按 #54 的「建议执行序」走，别按 issue 更新时间猜（评审补票会刷高时间戳）。离线快照见 `docs/specs/0002-M2-规格快照.md`。用法见下方「Issue tracker」。
 2. **`GLOSSARY.md`**——动撤销、文件操作、云占位文件前必读。`Operation` / `Transaction` / `Undo Scope` / `占位文件` 是术语唯一真相源，输出里用这些词，不用它列出的 _Avoid_ 同义词。
 3. **`docs/adr/`**——碰到已拍板的决策先读对应 ADR，不重开讨论：
-   - `0001` 技术栈与版本 —— `0002` 裸文件系统路线（右键菜单全自绘、永不接第三方 Shell 扩展）—— `0003` 撤销与事务语义 —— `0004` 打包更新（NSIS + updater，代码签名暂缓）—— `0005` 性能预算 v2（**度量口径即验收线**）—— `0006` 典型目录内存预算重设（110→130MB + 120MB 预警线；锁屏会话测量无效）
+   - `0001` 技术栈与版本 —— `0002` 裸文件系统路线（右键菜单全自绘、永不接第三方 Shell 扩展）—— `0003` 撤销与事务语义 —— `0004` 打包更新（NSIS + updater，代码签名暂缓）—— `0005` 性能预算 v2（**度量口径即验收线**）—— `0006` 典型目录内存预算重设（110→130MB + 120MB 预警线；锁屏会话测量无效）—— `0007` 性能度量口径拆分（核心分页 / 全功能；150MB 只守核心口径）
 4. **`docs/specs/0001-阶段2访谈结论.md` + `0002-M2-规格快照.md`**——前者是产品决策一览 + 非目标清单 + 原型定案（做功能票前读它，免得实现一个「v1 明确不做」的东西）；后者是 M2 规格母票 `#54` 的正文+评论快照（**活规格在 GitHub，快照仅供离线查阅，冲突时以 issue 为准**）。
 5. **`docs/reports/M(-1)技术栈验证实验报告.md`**——只在碰性能度量、预算校准、CI perf 脚本时读（§6 记着度量脚本与 WMI/CI 噪声的坑）。
 6. **`docs/ci-gates.md`**——门禁与 CI 的唯一说明：钩子跑什么、四道 required checks 是什么、性能硬门禁怎么跑、夜间基线怎么刷新。
@@ -36,10 +36,11 @@ pnpm lint           # ESLint（含 react-hooks / React Compiler 规则）
 pnpm format:check   # Prettier 排版检查（写回用 pnpm format）
 pnpm lint:rust      # cargo fmt --check + clippy --all-targets -D warnings
 pnpm perf:check        # 本地性能硬门禁（release 构建后跑；典型目录夹具，≤130MB / ≤1.5s）
-pnpm perf:check:large  # 10 万项夹具硬上限（≤150MB；夹具见 docs/ci-gates.md §3）
+pnpm perf:check:large  # 10 万项夹具核心分页口径硬上限（≤150MB，脚本加 --no-entry-icons；夹具见 docs/ci-gates.md §3）
 ```
 
 - **perf 度量只认解锁、窗口可见的前台会话**：锁屏下 WebView2 不加载页面、工作集被裁剪，数字偏小且无效；`perf-check.ps1` 检测到锁屏直接判测量失败（退出码 2）。详见 ADR-0006。
+- **150MB 只守核心分页口径**（ADR-0007）：`--no-entry-icons` 关图标取图，仍拦全量过 IPC 的 172MB 形态；图标开启的 157.6MB 实测仅作观测 / 预警、不判门禁。禁止宣称「图标开启下也只有 150MB」。
 - **改 IPC 契约要同时改两处**：Rust 权威定义 `src-tauri/src/contract/`，TS 镜像 `src/ipc/contract.ts`，快照在 `src-tauri/tests/fixtures/`。只改一边两侧测试都会红，流程见 `docs/ipc-contract.md`。
 - **提交钩子**由 `pnpm install` 自动安装（lefthook）：pre-commit 只做 staged 文件的 prettier + rustfmt（秒级），pre-push 跑 eslint + typecheck + clippy（类型感知 ESLint 启动成本 10s+，放提交前等于逼人绕过钩子）。全量测试留给 CI。钩子规则见 `docs/ci-gates.md`。
 - **`gh` 可能不在本机 shell 的 PATH**：用完整路径 `C:\Program Files\GitHub CLI\gh.exe`。
