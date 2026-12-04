@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +9,7 @@ import "../i18n";
 import type { EntrySummary, SortKey } from "../ipc/contract";
 import { initialBrowserState, type BrowserState } from "../features/browser/browserState";
 import type { PaneController } from "../features/browser/useDirectoryBrowser";
-import { FileList, tierForWidth } from "./FileList";
+import { FileList, gridTracks, tierForWidth } from "./FileList";
 
 // 替身探测：验证虚拟器确实拿到 CSS 令牌行高，并记录视窗换算后的落点（票 #66）。
 const probe = vi.hoisted(() => ({ estimateSize: null as null | (() => number), scrollOffset: 0 }));
@@ -427,5 +430,97 @@ describe("列表状态的逐码视觉（票 #66）", () => {
     const badge = screen.getByText("联机可用");
     expect(badge.className).toContain("text-accent-strong");
     expect(badge.className).toContain("text-meta");
+  });
+});
+
+/** 票 #103：表头 / 行 / 骨架的真实轨道来自内联 style，不再依赖 JIT 抓不到的拼接类名。 */
+function listHeader(): HTMLElement {
+  const el = document.querySelector('[data-list-header="true"]');
+  if (!el) {
+    throw new Error("找不到表头");
+  }
+  return el as HTMLElement;
+}
+
+// jsdom 会把 minmax(0,1fr) 序列化成 minmax(0px, 1fr)；归一后再比对轨道值。
+function normalizedTracks(el: HTMLElement): string {
+  return el.style.gridTemplateColumns.replace(/\s*,\s*/g, ",").replace(/0px/g, "0");
+}
+
+function trackCount(value: string): number {
+  let depth = 0;
+  let count = value.trim() ? 1 : 0;
+  for (const ch of value) {
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+    } else if (ch === " " && depth === 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+const appCss = readFileSync(resolve(process.cwd(), "src/App.css"), "utf8");
+
+describe("栅格轨道内联化（票 #103）", () => {
+  it("工厂产出多轨道值，不把 Tailwind 类名当布局来源", () => {
+    const grid = gridTracks("full", true);
+    expect(grid.style.gridTemplateColumns).toBe("minmax(9rem,1fr) 9.5rem 6.5rem 5.5rem");
+    expect(grid.style.gridTemplateColumns).not.toContain("grid-cols-");
+    expect(grid.className).toContain("grid-cols-[minmax(9rem,1fr)_9.5rem_6.5rem_5.5rem]");
+  });
+
+  it.each([
+    [600, "minmax(9rem,1fr) 9.5rem 6.5rem 5.5rem", 4],
+    [500, "minmax(9rem,1fr) 9.5rem 5.5rem", 3],
+    [390, "minmax(9rem,1fr) 9.5rem", 2],
+    [300, "minmax(9rem,1fr)", 1],
+    [120, "minmax(0,1fr)", 1],
+  ])(
+    "容器 %ipx：表头与首行内联轨道同为 %s（四档 + 极窄档不塌陷）",
+    (width, expected, expectedCount) => {
+      render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+      setContainerWidth(width);
+
+      expect(normalizedTracks(listHeader())).toBe(expected);
+      expect(normalizedTracks(row())).toBe(expected);
+      expect(trackCount(listHeader().style.gridTemplateColumns)).toBe(expectedCount);
+    },
+  );
+
+  it("骨架行与表头共用同一份内联轨道", () => {
+    const { container } = render(
+      <FileList pane={paneWith(stateWithFailedPages([]), () => undefined)} />,
+    );
+    setContainerWidth(600);
+    const skeleton = container.querySelector<HTMLElement>('[data-skeleton="true"]');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.style.gridTemplateColumns).toBe(listHeader().style.gridTemplateColumns);
+    expect(trackCount(skeleton?.style.gridTemplateColumns ?? "")).toBe(4);
+  });
+});
+
+describe("滚动条占位补偿（票 #103）", () => {
+  it("表头与 listbox 同父且只有列表滚动，表头补同宽 gutter", () => {
+    render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+    const list = screen.getByRole("listbox");
+    const header = listHeader();
+
+    expect(header.parentElement).toBe(list.parentElement);
+    expect(list.classList.contains("list-scroll")).toBe(true);
+    expect(list.className).not.toContain("overflow-x");
+    expect(header.style.paddingRight).toBe("calc(0.75rem + var(--list-gutter))");
+  });
+
+  it("CSS 用同一令牌定义常驻 gutter 与经典滚动条宽度", () => {
+    expect(appCss).toMatch(/--list-gutter:\s*12px/);
+    expect(appCss).toMatch(/\.list-scroll\s*\{[^}]*scrollbar-gutter:\s*stable/);
+    expect(appCss).toMatch(/\.list-scroll\s*\{[^}]*scrollbar-width:\s*auto/);
+    expect(appCss).toMatch(/\.list-scroll\s*\{[^}]*scrollbar-color:\s*auto/);
+    expect(appCss).toMatch(
+      /\.list-scroll::-webkit-scrollbar\s*\{[^}]*width:\s*var\(--list-gutter\)/,
+    );
   });
 });

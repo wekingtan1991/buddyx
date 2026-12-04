@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
@@ -73,10 +74,28 @@ const TIER_TRACKS: Record<ColumnTier, string[]> = {
   "name-only": [],
 };
 
-function gridTemplateFor(tier: ColumnTier, floorName: boolean): string {
+/** 表头 / 骨架 / 行共用的同一份栅格解析结果（票 103）。 */
+export interface GridTracks {
+  /**
+   * 保留 #93 既有结构断言读取的任意值类形态；Tailwind v4 JIT 抓不到运行时拼接，
+   * 它不生成 CSS、也不参与布局，真实轨道只认下面的 style。
+   */
+  className: string;
+  style: CSSProperties;
+}
+
+/**
+ * 由档位和名称下限解析轨道（票 103）。
+ * 运行时拼接的 `grid-cols-[...]` 不会被 Tailwind 生成，必须以内联
+ * gridTemplateColumns 落地，否则 computed 值为单列、列标签竖排。
+ */
+export function gridTracks(tier: ColumnTier, floorName: boolean): GridTracks {
   const nameTrack = floorName ? "minmax(9rem,1fr)" : "minmax(0,1fr)";
   const tracks = [nameTrack, ...TIER_TRACKS[tier]];
-  return `grid grid-cols-[${tracks.join("_")}] items-center gap-3`;
+  return {
+    className: `grid grid-cols-[${tracks.join("_")}] items-center gap-3`,
+    style: { gridTemplateColumns: tracks.join(" ") },
+  };
 }
 
 const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
@@ -147,7 +166,7 @@ export function FileList({
   const visibility = TIER_VISIBILITY[tier];
   // 极窄档（<168px）放开名称下限；其余档保 9rem。
   const floorName = containerWidth === null || containerWidth >= NAME_FLOOR_MIN_PX;
-  const gridTemplate = gridTemplateFor(tier, floorName);
+  const grid = gridTracks(tier, floorName);
   const { state, tabId, trackScroll } = pane;
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
@@ -322,7 +341,14 @@ export function FileList({
   return (
     <section ref={sectionRef} className="density-comfortable flex min-h-0 flex-1 flex-col">
       <div
-        className={`${gridTemplate} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-meta text-text-muted`}
+        data-list-header="true"
+        className={`${grid.className} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-meta text-text-muted`}
+        style={{
+          ...grid.style,
+          // 票 103：listbox 的常驻 gutter 宽度只由 --list-gutter 定义，
+          // 表头补同宽 padding，抵消滚动条占位造成的 1fr 名称列收缩。
+          paddingRight: "calc(0.75rem + var(--list-gutter))",
+        }}
       >
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
@@ -392,7 +418,7 @@ export function FileList({
             tabIndex={0}
             onContextMenu={handleContextMenu}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
-            className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
+            className="list-scroll min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
           >
             <div
               style={{
@@ -424,7 +450,7 @@ export function FileList({
                         selected={selected}
                         locale={locale}
                         tier={tier}
-                        gridTemplate={gridTemplate}
+                        grid={grid}
                         renaming={pane.renaming}
                         onRenameCommit={pane.commitRename}
                         onRenameCancel={pane.cancelRename}
@@ -439,7 +465,8 @@ export function FileList({
                       <div
                         aria-hidden="true"
                         data-skeleton="true"
-                        className={`${gridTemplate} row-height-token px-3`}
+                        className={`${grid.className} row-height-token px-3`}
+                        style={grid.style}
                       >
                         <div className="skeleton h-3 w-2/5 rounded" />
                         <div
@@ -477,7 +504,7 @@ function EntryRow({
   selected,
   locale,
   tier,
-  gridTemplate,
+  grid,
   renaming,
   onRenameCommit,
   onRenameCancel,
@@ -491,7 +518,7 @@ function EntryRow({
   selected: boolean;
   locale: string;
   tier: ColumnTier;
-  gridTemplate: string;
+  grid: GridTracks;
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
@@ -533,7 +560,8 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${gridTemplate} row-height-token cursor-default px-3 text-body hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
+      className={`${grid.className} row-height-token cursor-default px-3 text-body hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
+      style={grid.style}
     >
       <div data-column="name" className="flex min-w-0 items-center gap-2">
         <EntryGlyph kind={entry.kind} />
