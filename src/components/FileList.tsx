@@ -16,7 +16,7 @@ import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneT
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 import { useRowHeight } from "../lib/useRowHeight";
-import { Badge } from "./primitives";
+import { Badge, Input } from "./primitives";
 
 /**
  * 窄栏档位（票 #93）：按单栏内容宽度收列，顺序固定 类型 → 大小 → 修改日期，
@@ -78,6 +78,22 @@ const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
   { key: "size", labelKey: "browser.columns.size", alignRight: true },
 ];
 
+/** 列表状态；六个状态码逐一给视觉，不再用同一张居中灰字糊过去。 */
+type ListStatus = "loading" | "bootFailed" | "noRoots" | "loadFailed" | "empty" | "noMatches";
+
+/**
+ * 状态面板的前景色 / 背景色成对取自令牌；深浅两色由 App.css 的媒体查询统一覆盖。
+ * 对比度逐对实测见 docs/reports/对比度实测-票13b.md。
+ */
+const STATUS_PANEL: Record<ListStatus, string> = {
+  loading: "border-border bg-surface-2 text-text-muted",
+  bootFailed: "border-danger bg-danger-soft text-danger",
+  noRoots: "border-border-strong bg-surface-2 text-text-muted",
+  loadFailed: "border-danger bg-danger-soft text-danger",
+  empty: "border-border bg-surface-2 text-text-muted",
+  noMatches: "border-warning bg-warning-soft text-warning",
+};
+
 /** 观察容器内宽；jsdom 无 ResizeObserver 时返回 null，档位回落全显（既有测试形态）。 */
 function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
   const [width, setWidth] = useState<number | null>(null);
@@ -107,6 +123,8 @@ export function FileList({ pane }: { pane: PaneController }) {
   const sectionRef = useRef<HTMLElement>(null);
   const containerWidth = useContainerWidth(sectionRef);
   const rowHeight = useRowHeight(sectionRef);
+  // 滚动位置在 scrollTopMapRef 里存「行单位」而非像素：密度切换前后同一个数
+  // 落到同一行，换标签还原时才不会漂到无关行（票 #66）。下面读写两端换算。
   // 测不到宽度（jsdom / 观测未回调）时回落全显，避免一上来就收列。
   const tier: ColumnTier = containerWidth === null ? "full" : tierForWidth(containerWidth);
   const visibility = TIER_VISIBILITY[tier];
@@ -199,10 +217,12 @@ export function FileList({ pane }: { pane: PaneController }) {
       sortDirection: state.sort.direction,
       filter: state.filter.applied,
     };
-    const offset = switchedTab || !layoutChanged ? paneRef.current.readScroll() : 0;
+    // 读端换算后取整：DOM 的 scrollTop 本就是整数，避免行单位往返的浮点漂移。
+    const offset =
+      switchedTab || !layoutChanged ? Math.round(paneRef.current.readScroll() * rowHeight) : 0;
     node.scrollTop = offset;
     virtualizer.scrollToOffset(offset);
-    paneRef.current.trackScroll(offset);
+    paneRef.current.trackScroll(offset / rowHeight);
   }, [
     status,
     tabId,
@@ -210,6 +230,7 @@ export function FileList({ pane }: { pane: PaneController }) {
     state.sort.key,
     state.sort.direction,
     state.filter.applied,
+    rowHeight,
     virtualizer,
   ]);
 
@@ -279,7 +300,7 @@ export function FileList({ pane }: { pane: PaneController }) {
                 title={t("browser.sort.by", { column: t(column.labelKey) })}
               >
                 <span className="truncate">{t(column.labelKey)}</span>
-                <span aria-hidden="true" className="w-3 shrink-0 text-accent">
+                <span aria-hidden="true" className="w-3 shrink-0 text-accent-strong">
                   {indicator}
                 </span>
               </button>
@@ -289,8 +310,14 @@ export function FileList({ pane }: { pane: PaneController }) {
       </div>
 
       {status ? (
-        <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm text-text-muted">
-          {t(`browser.state.${status}`)}
+        <div className="grid min-h-0 flex-1 place-items-center px-6 py-4">
+          <div
+            data-status={status}
+            className={`inline-flex max-w-full items-center gap-2 rounded-md border px-3 py-2 text-meta ${STATUS_PANEL[status]}`}
+          >
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-current" />
+            <span className="min-w-0 text-center">{t(`browser.state.${status}`)}</span>
+          </div>
         </div>
       ) : (
         <>
@@ -318,8 +345,8 @@ export function FileList({ pane }: { pane: PaneController }) {
             aria-multiselectable="true"
             aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
             tabIndex={0}
-            onScroll={(event) => trackScroll(event.currentTarget.scrollTop)}
-            className="min-h-0 flex-1 overflow-auto outline-none"
+            onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
+            className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
           >
             <div
               style={{
@@ -363,7 +390,11 @@ export function FileList({ pane }: { pane: PaneController }) {
                         onOpen={() => pane.openIndex(item.index)}
                       />
                     ) : (
-                      <div aria-hidden="true" className={`${gridTemplate} row-height-token px-3`}>
+                      <div
+                        aria-hidden="true"
+                        data-skeleton="true"
+                        className={`${gridTemplate} row-height-token px-3`}
+                      >
                         <div className="skeleton h-3 w-2/5 rounded" />
                         <div
                           className={`skeleton h-3 w-20 rounded ${
@@ -534,7 +565,7 @@ function RenameInput({
   };
 
   return (
-    <input
+    <Input
       // F2 是键盘命令，焦点必须落到输入框才能继续输入；这是有意的自动聚焦。
       autoFocus
       value={value}
@@ -557,7 +588,7 @@ function RenameInput({
         }
       }}
       onBlur={() => commit(value)}
-      className="min-w-0 flex-1 rounded border border-accent-strong bg-surface px-1 py-0.5 text-body text-text outline-none focus:ring-2 focus:ring-accent-soft"
+      className="min-w-0 flex-1"
     />
   );
 }
@@ -565,7 +596,7 @@ function RenameInput({
 function EntryGlyph({ kind }: { kind: EntryKind }) {
   if (kind === "directory") {
     return (
-      <svg aria-hidden="true" viewBox="0 0 20 16" className="h-3.5 w-4 shrink-0 text-accent">
+      <svg aria-hidden="true" viewBox="0 0 20 16" className="h-3.5 w-4 shrink-0 text-accent-strong">
         <path
           fill="currentColor"
           d="M1.5 3A1.5 1.5 0 0 1 3 1.5h4.1l1.6 2H17A1.5 1.5 0 0 1 18.5 5v8A1.5 1.5 0 0 1 17 14.5H3A1.5 1.5 0 0 1 1.5 13z"
@@ -596,7 +627,7 @@ function rowId(index: number): string {
 }
 
 /** 列表区域的状态码；返回 `null` 表示可以渲染行。 */
-function resolveStatus(state: BrowserState): string | null {
+function resolveStatus(state: BrowserState): ListStatus | null {
   if (state.boot === "loading") {
     return "loading";
   }

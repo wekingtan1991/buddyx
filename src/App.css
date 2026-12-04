@@ -154,24 +154,10 @@
   }
 }
 
-@keyframes buddyx-skeleton-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 0.7;
-  }
-}
-
+/*
+ * 骨架行用静态色块：滚动容器内的动效预算 ≤120ms（票 #66），
+ * 1.4s 无限 pulse 会在 10 万项快速滚动时持续重绘，故不保留。
+ */
 .skeleton {
   background-color: var(--color-border);
-  animation: buddyx-skeleton-pulse 1.4s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton {
-    animation: none;
-    opacity: 0.5;
-  }
 }
