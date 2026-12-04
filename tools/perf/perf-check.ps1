@@ -272,7 +272,9 @@ function Assert-TreeComposition {
             Write-Output "       此时的内存总和不等于单窗口真实占用，测量作废。"
             exit 2
         }
-        Write-Output ("NOTE: 进程树组成与本地口径不同（" + ($problems -join "；") + "），本次只记录、不判失败。")
+        # NOTE 必须走警告流：Write-Output 会把字符串混进本函数的返回值，
+        # StrictMode 下 $composition.Browser 撞到数组里的字符串元素就抛错（#122）。
+        Write-Warning ("进程树组成与本地口径不同（" + ($problems -join "；") + "），本次只记录、不判失败。")
     }
 
     return [pscustomobject]@{ Browser = $browser; Gpu = $gpu; Renderer = $renderer; Total = $total }
