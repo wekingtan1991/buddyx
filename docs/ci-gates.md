@@ -99,6 +99,10 @@ pnpm perf:check:large            # 10 万项夹具：空闲 ≤150MB 架构硬�
   超 ADR-0005 的 150ms 直接断言失败。**必须带 `--release`**：debug 构建同夹具实测
   慢 6 倍以上（cold p95 624ms vs 92ms），测试自身会拒绝在 debug 下出数。
 
+大规模测试在回收站留下残留时（#97 守卫被安全软件拦截、或更早的历史遗留），用
+`tools/perf/clean-test-trash.ps1` 按 undo_perf 夹具白名单清理：默认 dry-run 只列出
+命中条目，加 `-Apply` 才真删（票 #98，本地工具，不进 CI）。
+
 退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败 / `3` 场景或夹具不可用。
 
 本机如果设了全局 `CARGO_TARGET_DIR`，脚本会自动跟随；手工指定用 `-ExePath`。
