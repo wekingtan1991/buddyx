@@ -21,6 +21,7 @@ import { Toast, type ToastTone } from "./components/Toast";
 import { Button } from "./components/primitives";
 import { Toolbar } from "./components/Toolbar";
 import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
+import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { ipcClient, type IpcClient } from "./ipc/client";
@@ -56,6 +57,8 @@ function App({ client = ipcClient }: AppProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuRequest | null>(null);
   const menuActivationPendingRef = useRef(false);
   // 票 #14：前端只把不透明 id 交给后端，路径与 Shell 调用都不在渲染层。
+  // 票 129：核心分页口径下启动脚本关掉取图；不传回调时列表保持类型映射字形。
+  const entryIconsEnabled = areEntryIconsEnabled();
   const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -291,13 +294,13 @@ function App({ client = ipcClient }: AppProps) {
             <SplitPanes
               controller={browser}
               onContextMenuRequest={openContextMenu}
-              getEntryIcon={getEntryIcon}
+              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
             />
           ) : (
             <FileList
               pane={browser.panes[0]}
               onContextMenuRequest={openContextMenu}
-              getEntryIcon={getEntryIcon}
+              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
             />
           )}
           <StatusBar controller={browser} />

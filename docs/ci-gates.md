@@ -52,8 +52,19 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 ```bash
 pnpm tauri build --no-bundle     # release，首次较慢
 pnpm perf:check                  # 典型目录（1000 项夹具）：空闲 ≤130MB（预警 120MB）、冷启动 ≤1500ms
-pnpm perf:check:large            # 10 万项夹具：空闲 ≤150MB 架构硬上限（夹具见下）
+pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲 ≤150MB 架构硬上限（夹具见下）
 ```
+
+**两套口径（票 #129 / ADR-0007）**：
+
+- `core-paginated`（核心分页口径）：图标 / 缩略图取图关闭（启动参数 `--no-entry-icons`，
+  前端不请求 Shell 图标但类型映射字形照常显示）；150MB 只守这条口径，继续拦全量过 IPC 的
+  172MB 形态。local / nightly 的 `large` 场景走此口径。
+- `full-functional`（全功能口径）：图标开启。#58 的 157.6MB 实测只作观测 / 预警，不判门禁；
+  150MB 不再是该口径的承诺，禁止宣称「图标开启下也只有 150MB」。typical 场景与 `ci` 模式
+  启动参数保持不变。
+- 结果 JSON 与 nightly 基线记 `scenario` + `metricScope` + `entryIconsEnabled` + `launchArgs`；
+  跨 scenario / metricScope / runner 只记录、不做相对判定。
 
 口径与夹具（票 #72）：
 
@@ -127,8 +138,9 @@ pnpm perf:check:large            # 10 万项夹具：空闲 ≤150MB 架构硬�
 不判失败（本地 521ms vs CI 123ms 那种差异是环境，不是回归）；`-WriteBaseline`
 也不会用本地数据覆盖 CI 基线。
 
-基线同时记 **scenario**（`idle-typical` / `large-100k`）。夹具或口径一变，旧基线的数字
-就不再可比，脚本会跳过相对判定并打 NOTE——所以换夹具后必须重测基线，别拿旧数字判回归
+基线同时记 **scenario**（`idle-typical` / `large-100k`）与 **metricScope**
+（`core-paginated` / `full-functional`）。夹具、口径或开关一变，旧基线的数字就不再可比，
+脚本会跳过相对判定并打 NOTE——所以换夹具或切换口径后必须重测基线，别拿旧数字判回归
 （仓库里现存的 `idle-scaffold` 基线是票 #72 之前量空窗口的产物，属于待替换状态）。
 
 基线必须是**同类 runner 的产物**，否则比较没有意义。建立/刷新基线的流程：

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { encodePaneDragPayload, PANE_DRAG_TYPE } from "./features/browser/paneTransfer";
 import { createBrowserStub, targetKey } from "./test/browserStub";
 
@@ -34,6 +35,7 @@ vi.mock("@tanstack/react-virtual", async () => {
 
 afterEach(async () => {
   cleanup();
+  delete window.__BUDDYX_NO_ENTRY_ICONS__;
   await i18n.changeLanguage(DEFAULT_LANGUAGE);
 });
 
@@ -336,5 +338,30 @@ describe("分屏与跨栏操作", () => {
     // 分屏仍是两栏：新标签占了活动栏，被替换的标签回到标签条。
     expect(screen.getAllByRole("tab")).toHaveLength(1);
     await waitPanesLoaded(2);
+  });
+});
+
+describe("核心分页口径的图标开关", () => {
+  it("启动脚本置位时不请求 Shell 图标，类型映射字形照常显示", async () => {
+    window.__BUDDYX_NO_ENTRY_ICONS__ = true;
+    expect(areEntryIconsEnabled()).toBe(false);
+
+    const client = createBrowserStub();
+    render(<App client={client} />);
+    await screen.findByText("共 3 项");
+
+    await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(1));
+    expect(client.iconRequests).toEqual([]);
+    expect(document.querySelector("[data-shell-icon]")).toBeNull();
+  });
+
+  it("缺省仍请求可见行的图标", async () => {
+    expect(areEntryIconsEnabled()).toBe(true);
+
+    const client = createBrowserStub();
+    render(<App client={client} />);
+    await screen.findByText("共 3 项");
+
+    await waitFor(() => expect(client.iconRequests.length).toBeGreaterThan(0));
   });
 });
