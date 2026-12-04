@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "../i18n";
@@ -8,21 +8,48 @@ import { initialBrowserState, type BrowserState } from "../features/browser/brow
 import type { PaneController } from "../features/browser/useDirectoryBrowser";
 import { FileList, tierForWidth } from "./FileList";
 
+// 替身探测：验证虚拟器确实拿到 CSS 令牌行高，并记录视窗换算后的落点（票 #66）。
+const probe = vi.hoisted(() => ({ estimateSize: null as null | (() => number), scrollOffset: 0 }));
+
 // jsdom 没有布局：虚拟列表量不到视口高度就不渲染行。与 App.split.test 同一策略，
 // 只绕过测量替身，不改被测行为（票 #93 的行级可见性断言需要真实行节点）。
 vi.mock("@tanstack/react-virtual", async () => {
   const { virtualItem, virtualTotal } = await import("../test/virtualizerStub");
   return {
-    useVirtualizer: ({ count }: { count: number }) => ({
-      // jsdom 无布局：只挂首行，与真实虚拟器在无尺寸时的可见窗口一致；
-      // 既有失败页用例据此判定「第 5 页不可见」，不被替身放大成全量。
-      getVirtualItems: () => (count > 0 ? [virtualItem(0)] : []),
-      getTotalSize: () => virtualTotal(count),
-      scrollToIndex: () => undefined,
-      scrollToOffset: () => undefined,
-    }),
+    useVirtualizer: ({ count, estimateSize }: { count: number; estimateSize: () => number }) => {
+      probe.estimateSize = estimateSize;
+      return {
+        // jsdom 无布局：只挂首行，与真实虚拟器在无尺寸时的可见窗口一致；
+        // 既有失败页用例据此判定「第 5 页不可见」，不被替身放大成全量。
+        getVirtualItems: () => (count > 0 ? [virtualItem(0)] : []),
+        getTotalSize: () => virtualTotal(count),
+        scrollToIndex: () => undefined,
+        scrollToOffset: (offset: number) => {
+          probe.scrollOffset = offset;
+        },
+      };
+    },
   };
 });
+
+// jsdom 不解析自定义属性：代理真实 getComputedStyle，只覆盖 --row-height。
+let stubbedRowHeight: number | null = null;
+const nativeGetComputedStyle = window.getComputedStyle.bind(window);
+vi.stubGlobal("getComputedStyle", ((element: Element, pseudo?: string | null) => {
+  const base = nativeGetComputedStyle(element, pseudo ?? undefined);
+  return new Proxy(base, {
+    get(target, property) {
+      if (property === "getPropertyValue") {
+        return (name: string) =>
+          name === "--row-height" && stubbedRowHeight !== null
+            ? `${stubbedRowHeight}px`
+            : target.getPropertyValue(name);
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}) as typeof window.getComputedStyle);
 
 // 捕获 ResizeObserver 回调：用例里手动投递容器宽度，驱动档位切换。
 let roCallback: ((entries: { contentRect: { width: number } }[]) => void) | null = null;
@@ -250,5 +277,146 @@ describe("窄栏列降级（票 #93）", () => {
 
     setContainerWidth(300);
     expect(isVisible(headerCell("modified"))).toBe(false);
+  });
+});
+
+function paneBackedByRows(state: BrowserState, rows: Map<string, number>): PaneController {
+  return {
+    ...paneWith(state, () => undefined),
+    readScroll: () => rows.get("tab-1") ?? 0,
+    trackScroll: (offset: number) => {
+      rows.set("tab-1", offset);
+    },
+  };
+}
+
+describe("密度换算的滚动位置（票 #66）", () => {
+  it("存行单位、按当前行高换算：切密度后切回标签仍落在同一行", async () => {
+    stubbedRowHeight = 38;
+    const rows = new Map<string, number>();
+    const { unmount } = render(<FileList pane={paneBackedByRows(stateWithEntry(), rows)} />);
+    await waitFor(() => expect(probe.estimateSize?.()).toBe(38));
+
+    const list = screen.getByRole("listbox");
+    list.scrollTop = 3800; // 第 100 行 × 38px
+    fireEvent.scroll(list);
+    expect(rows.get("tab-1")).toBe(100); // 写端换算成行单位
+
+    stubbedRowHeight = 36;
+    act(() => {
+      const section = document.querySelector("section");
+      if (!section) {
+        throw new Error("找不到列表容器");
+      }
+      section.className = "density-compact flex min-h-0 flex-1 flex-col";
+    });
+    await waitFor(() => expect(probe.estimateSize?.()).toBe(36));
+    await waitFor(() => expect(list.scrollTop).toBe(3600)); // 读端换算回像素
+    expect(probe.scrollOffset).toBe(3600);
+
+    unmount();
+    render(<FileList pane={paneBackedByRows(stateWithEntry(), rows)} />);
+    await waitFor(() => expect(screen.getByRole("listbox").scrollTop).toBe(3600));
+    stubbedRowHeight = null;
+  });
+});
+
+const STATUS_CASES = [
+  {
+    code: "loading",
+    state: { ...initialBrowserState, boot: "loading" as const },
+    text: "正在读取目录",
+    panel: "bg-surface-2 text-text-muted",
+  },
+  {
+    code: "bootFailed",
+    state: { ...initialBrowserState, boot: "failed" as const },
+    text: "无法读取驱动器列表",
+    panel: "bg-danger-soft text-danger",
+  },
+  {
+    code: "noRoots",
+    state: { ...initialBrowserState, boot: "ready" as const, history: [], historyIndex: -1 },
+    text: "当前没有可浏览的驱动器",
+    panel: "bg-surface-2 text-text-muted",
+  },
+  {
+    code: "loadFailed",
+    state: {
+      ...initialBrowserState,
+      boot: "ready" as const,
+      history: [USERS],
+      historyIndex: 0,
+      phase: "error" as const,
+      total: 0,
+    },
+    text: "无法读取此文件夹",
+    panel: "bg-danger-soft text-danger",
+  },
+  {
+    code: "empty",
+    state: {
+      ...initialBrowserState,
+      boot: "ready" as const,
+      history: [USERS],
+      historyIndex: 0,
+      phase: "ready" as const,
+      total: 0,
+    },
+    text: "此文件夹为空",
+    panel: "bg-surface-2 text-text-muted",
+  },
+  {
+    code: "noMatches",
+    state: {
+      ...initialBrowserState,
+      boot: "ready" as const,
+      history: [USERS],
+      historyIndex: 0,
+      phase: "ready" as const,
+      total: 0,
+      filter: { ...initialBrowserState.filter, applied: "txt" },
+    },
+    text: "没有匹配的项目",
+    panel: "bg-warning-soft text-warning",
+  },
+];
+
+describe("列表状态的逐码视觉（票 #66）", () => {
+  it.each(STATUS_CASES)("$code 有独立语义面板", ({ code, state, text, panel }) => {
+    render(<FileList pane={paneWith(state, () => undefined)} />);
+    const el = document.querySelector(`[data-status="${code}"]`);
+    expect(el).not.toBeNull();
+    expect(el?.textContent).toContain(text);
+    for (const cls of panel.split(" ")) {
+      expect(el?.classList.contains(cls), `${code} 缺 ${cls}`).toBe(true);
+    }
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("未加载页骨架行占满令牌行高", () => {
+    render(<FileList pane={paneWith(stateWithFailedPages([]), () => undefined)} />);
+    const skeleton = document.querySelector('[data-skeleton="true"]');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.classList.contains("row-height-token")).toBe(true);
+  });
+
+  it("占位徽标与选中行强调色走 accent-strong，字号收口到 text-meta", () => {
+    const placeholder: EntrySummary = { ...SINGLE_ENTRY, isPlaceholder: true };
+    const state: BrowserState = {
+      ...stateWithEntry(),
+      pages: new Map([[0, { entries: [placeholder], generation: 1 }]]),
+      cursor: 0,
+      anchor: 0,
+    };
+    render(<FileList pane={paneWith(state, () => undefined)} />);
+    const selected = row();
+    expect(selected.getAttribute("aria-selected")).toBe("true");
+    expect(selected.classList.contains("aria-selected:bg-selection")).toBe(true);
+    expect(selected.classList.contains("aria-selected:text-accent-strong")).toBe(true);
+
+    const badge = screen.getByText("联机可用");
+    expect(badge.className).toContain("text-accent-strong");
+    expect(badge.className).toContain("text-meta");
   });
 });
