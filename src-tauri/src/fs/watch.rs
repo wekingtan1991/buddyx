@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::contract::{DirTarget, DirectoryChange, IpcError, validate_target};
+use crate::fs::paths;
 use crate::fs::roots;
 
 /// 一次突发里的多次文件系统事件合并成同一个刷新窗口。
@@ -37,7 +38,9 @@ pub const MAX_WATCH_TARGETS: usize = 8;
 /// 超时不算失败：订阅可能已经生效，只是确认迟到了；调用方也不等它。
 const ACK_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 没有待发事件时工作线程的等待上限（只为定期醒来，不做任何事）。
+/// 工作线程的定期醒来间隔：没有待发事件时用它兜底，醒来顺便校验 watched
+/// 路径是否还在（notify 8.2.2 Windows 完成例程对错误只日志 + 自行 unwatch，
+/// 不向事件回调投递 `Err`，票 #134）。
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 事件出口：生产环境是发往前端的 Tauri emit，测试里是 channel。
@@ -74,11 +77,34 @@ impl WatchService {
         debounce: Duration,
         min_interval: Duration,
     ) -> Self {
+        Self::with_health_check(sink, debounce, min_interval, IDLE_TIMEOUT)
+    }
+
+    /// 同时指定运行期健康校验间隔（测试用短间隔锁定失效检测，生产取
+    /// [`IDLE_TIMEOUT`]）。
+    ///
+    /// # 错误
+    /// 线程启动失败只记录本地日志，不升级成启动期故障。
+    pub fn with_health_check(
+        sink: DirectoryChangeSink,
+        debounce: Duration,
+        min_interval: Duration,
+        health_interval: Duration,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let events = commands.clone();
         let spawned = std::thread::Builder::new()
             .name("buddyx-directory-watch".to_owned())
-            .spawn(move || run_worker(receiver, events, sink, debounce, min_interval));
+            .spawn(move || {
+                run_worker(
+                    receiver,
+                    events,
+                    sink,
+                    debounce,
+                    min_interval,
+                    health_interval,
+                )
+            });
         if let Err(error) = spawned {
             eprintln!("[buddyx][watch] 监听线程启动失败：{error}");
         }
@@ -161,6 +187,7 @@ fn run_worker(
     sink: DirectoryChangeSink,
     debounce: Duration,
     min_interval: Duration,
+    health_interval: Duration,
 ) {
     let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         // 线程收尾后发送失败是正常现象，不产生日志噪音。
@@ -174,9 +201,14 @@ fn run_worker(
         watcher: watcher.ok(),
         watched: BTreeMap::new(),
         dirty: BTreeSet::new(),
-        degraded: BTreeSet::new(),
+        degraded_pending: BTreeSet::new(),
+        // 持久降级状态：只由「订阅成功」或「目标被摘除」清除。通知发送不能
+        // 动它，否则 Ctrl+R 重发清单时重试门会恒 false（票 #134）。
+        degraded_state: BTreeSet::new(),
         deadline: None,
         debounce_deadline: None,
+        next_health_check: Instant::now() + health_interval,
+        health_interval,
         last_sent: BTreeMap::new(),
         debounce,
         min_interval,
@@ -194,12 +226,20 @@ struct Worker {
     /// 创建失败时保持 `None`：所有目标都按降级处理，浏览功能不受影响。
     watcher: Option<RecommendedWatcher>,
     watched: BTreeMap<String, WatchedEntry>,
+    /// 待发的目录变化；flush 后清空。
     dirty: BTreeSet<String>,
-    degraded: BTreeSet<String>,
+    /// 待发的降级通知；flush 后清空，不影响 `degraded_state`。
+    degraded_pending: BTreeSet<String>,
+    /// 当前确实处于降级状态的目录；重发清单时据此重试订阅。
+    degraded_state: BTreeSet<String>,
     /// 下一次该醒来的时刻（去抖窗口与节流释放取较早者）。
     deadline: Option<Instant>,
     /// 当前这批 pending 的去抖窗口到期时刻；flush 后清空。
     debounce_deadline: Option<Instant>,
+    /// 下一次校验 watched 路径是否还存在的时刻。
+    next_health_check: Instant,
+    /// 运行期健康校验间隔（生产为 30s，测试缩短）。
+    health_interval: Duration,
     /// 每个目录上次发出通知的时刻；节流按目录独立计算。
     last_sent: BTreeMap<String, Instant>,
     debounce: Duration,
@@ -218,7 +258,13 @@ impl Worker {
                 }
                 Ok(WorkerMessage::Fs(Ok(event))) => self.mark_event(&event),
                 Ok(WorkerMessage::Fs(Err(error))) => self.mark_error(&error),
-                Err(RecvTimeoutError::Timeout) => self.flush(),
+                Err(RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= self.next_health_check {
+                        self.check_watched_paths();
+                        self.next_health_check = Instant::now() + self.health_interval;
+                    }
+                    self.flush();
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             self.schedule();
@@ -226,21 +272,24 @@ impl Worker {
     }
 
     fn next_timeout(&self) -> Duration {
-        match self.deadline {
-            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-            None => IDLE_TIMEOUT,
-        }
+        let now = Instant::now();
+        let work = self.deadline.map_or(self.health_interval, |deadline| {
+            deadline.saturating_duration_since(now)
+        });
+        work.min(self.next_health_check.saturating_duration_since(now))
     }
 
     /// 计算下一次唤醒时刻：去抖窗口与「按目录节流」的释放时刻取较早者（票 #74）。
+    ///
+    /// 持久的 `degraded_state` 不参与调度：它只决定重试门，不该让工作线程空转。
     fn schedule(&mut self) {
         let now = Instant::now();
-        if self.dirty.is_empty() && self.degraded.is_empty() {
+        if self.dirty.is_empty() && self.degraded_pending.is_empty() {
             self.deadline = None;
             return;
         }
         let mut earliest = self.debounce_deadline;
-        for key in self.dirty.iter().chain(self.degraded.iter()) {
+        for key in self.dirty.iter().chain(self.degraded_pending.iter()) {
             if let Some(last) = self.last_sent.get(key) {
                 let release = *last + self.min_interval;
                 if release > now {
@@ -257,7 +306,8 @@ impl Worker {
             self.debounce_deadline = Some(Instant::now() + self.debounce);
         }
         if degraded {
-            self.degraded.insert(key);
+            self.degraded_state.insert(key.clone());
+            self.degraded_pending.insert(key);
         } else {
             self.dirty.insert(key);
         }
@@ -279,7 +329,7 @@ impl Worker {
         {
             return;
         }
-        if self.dirty.is_empty() && self.degraded.is_empty() {
+        if self.dirty.is_empty() && self.degraded_pending.is_empty() {
             self.debounce_deadline = None;
             return;
         }
@@ -295,7 +345,7 @@ impl Worker {
         }
         let mut ready_degraded = BTreeSet::new();
         let mut deferred_degraded = BTreeSet::new();
-        for key in std::mem::take(&mut self.degraded) {
+        for key in std::mem::take(&mut self.degraded_pending) {
             if self.due(&key, now) {
                 ready_degraded.insert(key);
             } else {
@@ -304,7 +354,8 @@ impl Worker {
         }
         self.debounce_deadline = None;
         self.dirty = deferred_dirty;
-        self.degraded = deferred_degraded;
+        // 只清空待发通知；`degraded_state` 必须留到订阅成功才移除。
+        self.degraded_pending = deferred_degraded;
 
         if ready_dirty.is_empty() && ready_degraded.is_empty() {
             return;
@@ -353,19 +404,35 @@ impl Worker {
                     self.unwatch(&path);
                 }
             }
-            self.degraded.remove(&key);
+            self.degraded_state.remove(&key);
+            self.degraded_pending.remove(&key);
             self.dirty.remove(&key);
             self.last_sent.remove(&key);
         }
 
         for (key, entry) in wanted {
+            // 已在监听且路径没变的目标不重复订阅；降级中的目标由 Ctrl+R / 重新
+            // 进入目录触发重试（契约承诺），这是 `degraded_state` 的唯一读点。
             let retry = match self.watched.get(&key) {
-                Some(_) => self.degraded.contains(&key),
+                Some(existing) => self.degraded_state.contains(&key) || existing.path != entry.path,
                 None => true,
             };
             if !retry {
                 continue;
             }
+
+            // notify 8.2.2 的 add_watch 对同一路径直接覆盖 watches 表项，旧句柄
+            // 不会释放；重试前必须先把旧路径 unwatch（票 #134）。
+            if let Some(old_path) = self.watched.get(&key).and_then(|entry| entry.path.clone()) {
+                let still_used = self.watched.iter().any(|(other_key, other)| {
+                    other_key != &key && other.path.as_ref() == Some(&old_path)
+                });
+                if !still_used {
+                    self.unwatch(&old_path);
+                }
+            }
+
+            let was_degraded = self.degraded_state.contains(&key);
             // 解析不出路径的目标没有句柄可订阅，直接记降级；其余目标不受影响。
             let subscribed = match entry.path.as_deref() {
                 Some(path) => self.subscribe(path),
@@ -375,7 +442,13 @@ impl Worker {
                 }
             };
             if subscribed {
-                self.degraded.remove(&key);
+                self.degraded_state.remove(&key);
+                self.degraded_pending.remove(&key);
+                // 恢复订阅也是一次刷新：前端据此清掉「自动刷新已暂停」，并补拉
+                // 降级期间错过的内容。只针对从降级恢复的目标，首次订阅不打扰。
+                if was_degraded {
+                    self.mark_pending(key.clone(), false);
+                }
             } else {
                 self.mark_pending(key.clone(), true);
             }
@@ -393,7 +466,10 @@ impl Worker {
         let Some(watcher) = self.watcher.as_mut() else {
             return false;
         };
-        match watcher.watch(path, RecursiveMode::NonRecursive) {
+        // 未开 longPathAware 的清单下，裸路径超过 MAX_PATH 会被 CreateFileW
+        // 拒绝；统一走 `\\?\`（长路径/UNC 由 paths 模块处理，票 #134）。
+        let verbose = paths::verbose_path(path);
+        match watcher.watch(&verbose, RecursiveMode::NonRecursive) {
             Ok(()) => true,
             Err(error) => {
                 // 路径打不开（网络盘断连最常见）就降级，不在这里重试：
@@ -406,7 +482,9 @@ impl Worker {
 
     fn unwatch(&mut self, path: &Path) {
         if let Some(watcher) = self.watcher.as_mut() {
-            let _ = watcher.unwatch(path);
+            // 必须与 `subscribe` 用同一形态的路径，否则 notify 的 watches
+            // 表项按裸路径存在、unwatch 用 verbatim 路径就摘不掉。
+            let _ = watcher.unwatch(&paths::verbose_path(path));
         }
     }
 
@@ -420,7 +498,10 @@ impl Worker {
                     let Some(watched) = entry.path.as_ref() else {
                         continue;
                     };
-                    if path == watched || path.starts_with(watched) {
+                    // 订阅用 verbatim 路径时事件路径也带前缀，比较前统一形态。
+                    let path = paths::verbose_path(path);
+                    let watched = paths::verbose_path(watched);
+                    if path == watched || path.starts_with(&watched) {
                         keys.push(key.clone());
                     }
                 }
@@ -428,10 +509,19 @@ impl Worker {
             keys
         };
         for key in affected {
+            // 降级中的目标没有有效订阅；迟到的事件不能冒充「已恢复」把前端提示
+            // 抹掉，真正的恢复只由订阅成功回的变化通知确认（票 #134）。
+            if self.degraded_state.contains(&key) {
+                continue;
+            }
             self.mark_pending(key, false);
         }
     }
 
+    /// 摘掉坏订阅并转降级。
+    ///
+    /// Windows 上 notify 8.2.2 的运行期错误不会进事件回调，这里除了处理真正
+    /// 投递过来的 `Err`，还被 `check_watched_paths` 的定期巡检显式调用（票 #134）。
     fn mark_error(&mut self, error: &notify::Error) {
         eprintln!("[buddyx][watch] 监听错误，降级为手动刷新：{error}");
 
@@ -444,10 +534,11 @@ impl Worker {
                     let Some(watched) = entry.path.as_ref() else {
                         return true;
                     };
-                    error
-                        .paths
-                        .iter()
-                        .any(|path| path == watched || path.starts_with(watched))
+                    let watched = paths::verbose_path(watched);
+                    error.paths.iter().any(|path| {
+                        let path = paths::verbose_path(path);
+                        path == watched || path.starts_with(&watched)
+                    })
                 })
                 .map(|(key, _)| key.clone())
                 .collect()
@@ -458,7 +549,32 @@ impl Worker {
             if let Some(path) = self.watched.get(&key).and_then(|entry| entry.path.clone()) {
                 self.unwatch(&path);
             }
+            // 每 30s 的巡检会对同一个失效路径重复报错；已经降级过就不再发通知。
+            // Ctrl+R 的重试失败由 `apply_targets` 单独发，保证提示持续显示。
+            if self.degraded_state.contains(&key) {
+                continue;
+            }
             self.mark_pending(key, true);
+        }
+    }
+
+    /// 定期校验 watched 路径是否还在：目录被删/断连时 notify Windows 侧只记
+    /// 日志并自行 unwatch，前端收不到任何 `Err`，必须在这里兜住（票 #134）。
+    fn check_watched_paths(&mut self) {
+        let stale: Vec<PathBuf> = self
+            .watched
+            .values()
+            .filter_map(|entry| {
+                entry
+                    .path
+                    .as_ref()
+                    .filter(|path| !paths::verbose_exists(path))
+                    .cloned()
+            })
+            .collect();
+        for path in stale {
+            let error = notify::Error::path_not_found().add_path(path);
+            self.mark_error(&error);
         }
     }
 }

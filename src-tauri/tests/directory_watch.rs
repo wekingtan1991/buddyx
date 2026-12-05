@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use buddyx_lib::contract::{DirTarget, DirectoryChange, IpcErrorCode};
+use buddyx_lib::fs::paths;
 use buddyx_lib::fs::roots::target_from_path;
 use buddyx_lib::fs::watch::{MAX_WATCH_TARGETS, WatchService};
 use tempfile::TempDir;
@@ -239,4 +240,148 @@ fn clearing_targets_stops_reporting_changes() {
         observed.is_err(),
         "已清空的订阅不应再推送变化：{observed:?}"
     );
+}
+
+#[test]
+fn re_sending_targets_retries_a_degraded_subscription_and_reports_recovery() {
+    // 票 #134：Ctrl+R 只重发同一份清单（前端 bump nonce）。降级状态曾与待发
+    // 通知共用一个集合，flush 后重试门恒 false，订阅永远不会再试。
+    let base = temp_dir();
+    let missing = base.path().join("待恢复");
+    let target = target_of(&missing);
+    let (sender, events) = mpsc::channel();
+    let sink = Arc::new(move |change: DirectoryChange| {
+        let _ = sender.send(change);
+    });
+    let service =
+        WatchService::with_timing(sink, Duration::from_millis(80), Duration::from_millis(100));
+
+    service
+        .set_targets(vec![target.clone()])
+        .expect("首次订阅请求应成功");
+    let degraded = events.recv_timeout(EVENT_TIMEOUT).expect("首次应收到降级");
+    assert_eq!(
+        degraded.degraded,
+        vec![target.clone()],
+        "打不开的路径必须降级"
+    );
+
+    // 目录还没恢复时按 Ctrl+R：必须再次报降级，提示不能因重发清单而消失。
+    service.set_targets(vec![target.clone()]).expect("重发清单");
+    let still_degraded = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("失败后应继续报降级");
+    assert_eq!(still_degraded.degraded, vec![target.clone()]);
+
+    fs::create_dir_all(&missing).expect("恢复目录");
+    service
+        .set_targets(vec![target.clone()])
+        .expect("再次重发清单");
+    let recovered = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("恢复订阅后应收到变化通知");
+    assert!(
+        recovered.changed.contains(&target),
+        "恢复订阅要回一次变化，前端据此清掉「自动刷新已暂停」"
+    );
+    assert!(recovered.degraded.is_empty(), "恢复后不该继续降级");
+
+    write_file(&missing, "恢复后.txt");
+    let changed = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("恢复后写入应触发自动刷新");
+    assert!(changed.changed.contains(&target));
+    assert!(changed.degraded.is_empty());
+}
+
+#[test]
+fn runtime_deletion_degrades_within_health_interval_and_recovers_after_retry() {
+    // 票 #134：notify Windows 完成例程对运行期错误只日志 + 自行 unwatch，
+    // 不投递 Err。这里用短健康校验间隔压缩生产 30s 的语义，并让 mark_error
+    // 经由真实目录删除走一条可达路径。
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    let (sender, events) = mpsc::channel();
+    let sink = Arc::new(move |change: DirectoryChange| {
+        let _ = sender.send((Instant::now(), change));
+    });
+    let service = WatchService::with_health_check(
+        sink,
+        Duration::from_millis(80),
+        Duration::from_millis(100),
+        Duration::from_millis(150),
+    );
+    service.set_targets(vec![target.clone()]).expect("订阅目录");
+    write_file(dir.path(), "订阅前.txt");
+    let first = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("订阅后写入应刷新");
+    assert!(first.1.changed.contains(&target));
+
+    fs::remove_dir_all(dir.path()).expect("运行期删除被订阅目录");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut saw_degraded = false;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok((_, change)) if change.degraded.contains(&target) => {
+                saw_degraded = true;
+                break;
+            }
+            // 删除本身可能产生变化事件；降级结论由巡检补上。
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(saw_degraded, "目录被删后应在健康校验周期内降级");
+
+    fs::create_dir_all(dir.path()).expect("重建目录");
+    service
+        .set_targets(vec![target.clone()])
+        .expect("Ctrl+R 重试");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut recovered = false;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok((_, change)) if change.changed.contains(&target) && change.degraded.is_empty() => {
+                recovered = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(recovered, "重试成功后应恢复自动刷新并清掉降级");
+
+    write_file(dir.path(), "恢复后.txt");
+    let changed = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("恢复后写入应继续触发刷新");
+    assert!(changed.1.changed.contains(&target));
+}
+
+#[test]
+#[ignore = "需要本机开启长路径支持（LongPathsEnabled=1）；CI 无真实长路径夹具"]
+fn watches_a_directory_beyond_the_legacy_path_limit() {
+    let base = std::env::temp_dir().join(format!("buddyx-watch-long-{}", std::process::id()));
+    let mut deep = base.clone();
+    for index in 0..4 {
+        deep.push(format!("seg{index}-{}", "x".repeat(72)));
+    }
+    assert!(paths::path_units(&deep) > paths::LEGACY_MAX_PATH);
+    std::fs::create_dir_all(paths::verbose_path(&deep)).expect("创建长路径夹具");
+    let target = target_of(&deep);
+
+    let (service, events) = spawn_service();
+    service
+        .set_targets(vec![target.clone()])
+        .expect("长路径目录应能订阅");
+    fs::write(paths::verbose_path(&deep.join("长路径.txt")), b"x").expect("写入长路径文件");
+
+    let change = events
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("长路径目录的变化应触发刷新");
+    assert_eq!(change.changed, vec![target]);
+    assert!(change.degraded.is_empty(), "长路径目录不该恒降级");
+
+    std::fs::remove_dir_all(paths::verbose_path(&base)).expect("清理长路径夹具");
 }
