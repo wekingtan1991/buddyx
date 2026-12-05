@@ -141,6 +141,7 @@
       "unknownFile": "文件"
     },
     "placeholderBadge": "联机可用",
+    "symlinkBadge": "链接",
     "operation": {
       "listLabel": "进行中的操作",
       "kind": {

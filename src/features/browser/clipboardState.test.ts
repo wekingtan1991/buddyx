@@ -18,6 +18,7 @@ const entry: EntrySummary = {
   sizeBytes: 12,
   modifiedAtMs: 0,
   isPlaceholder: false,
+  isSymlink: false,
 };
 
 describe("文件操作剪贴板", () => {

@@ -15,9 +15,9 @@ use crate::contract::{
     MutationOutcome, OperationEntry, OperationFailure, RenameRequest,
 };
 use crate::fs::failures::{EntryFailure, classify};
-use crate::fs::paths::{same_path_ignoring_case, verbose_exists, verbose_metadata, verbose_path};
+use crate::fs::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
 use crate::fs::roots;
-use crate::fs::{listing, names, trash};
+use crate::fs::{listing, names, paths, trash};
 
 /// 解析后的变更目标：后端拼好的真实路径，前端从未见过。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,12 +286,7 @@ fn resolve_entry(
 
 /// 条目在盘上的真实种类；不存在（或元数据不可读）返回 `None`。
 pub(crate) fn entry_kind_on_disk(path: &Path) -> Option<EntryKind> {
-    let metadata = verbose_metadata(path).ok()?;
-    Some(if metadata.is_dir() {
-        EntryKind::Directory
-    } else {
-        EntryKind::File
-    })
+    paths::kind_and_symlink(path).map(|(kind, _)| kind)
 }
 
 fn to_failure(entry: &MutationEntry, failure: EntryFailure) -> OperationFailure {

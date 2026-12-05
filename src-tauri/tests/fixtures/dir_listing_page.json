@@ -6,7 +6,8 @@
       "kind": "directory",
       "sizeBytes": null,
       "modifiedAtMs": 1796112000000,
-      "isPlaceholder": false
+      "isPlaceholder": false,
+      "isSymlink": false
     },
     {
       "id": "e-02",
@@ -14,7 +15,8 @@
       "kind": "file",
       "sizeBytes": 2483921,
       "modifiedAtMs": 1796025600000,
-      "isPlaceholder": true
+      "isPlaceholder": true,
+      "isSymlink": false
     }
   ],
   "total": 137,

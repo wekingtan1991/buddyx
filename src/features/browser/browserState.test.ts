@@ -38,6 +38,7 @@ const PAGE: DirListingPage = {
       sizeBytes: null,
       modifiedAtMs: null,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-a",
@@ -46,6 +47,7 @@ const PAGE: DirListingPage = {
       sizeBytes: 10,
       modifiedAtMs: null,
       isPlaceholder: false,
+      isSymlink: false,
     },
   ],
   total: 2,

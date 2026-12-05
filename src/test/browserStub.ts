@@ -403,6 +403,7 @@ function syntheticPage(page: PageRequest, total: number): DirListingPage {
       sizeBytes: 1,
       modifiedAtMs: 0,
       isPlaceholder: false,
+      isSymlink: false,
     });
   }
   return {
@@ -442,6 +443,7 @@ const USERS_PAGE: DirListingPage = {
       sizeBytes: null,
       modifiedAtMs: 1_796_112_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-a",
@@ -450,6 +452,7 @@ const USERS_PAGE: DirListingPage = {
       sizeBytes: 1_024,
       modifiedAtMs: 1_796_025_600_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-b",
@@ -458,6 +461,7 @@ const USERS_PAGE: DirListingPage = {
       sizeBytes: 2_048,
       modifiedAtMs: 1_796_000_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
   ],
   total: 3,
@@ -474,6 +478,7 @@ const DOCS_PAGE: DirListingPage = {
       sizeBytes: 12,
       modifiedAtMs: 1_796_112_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
   ],
   total: 1,
@@ -490,6 +495,7 @@ const UNC_SHARE_PAGE: DirListingPage = {
       sizeBytes: null,
       modifiedAtMs: 1_796_112_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
   ],
   total: 1,

@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::contract::EntryKind;
+
 /// Windows 传统 MAX_PATH；超过它就尝试 `\\?\` 前缀。
 pub const LEGACY_MAX_PATH: usize = 260;
 
@@ -72,4 +74,90 @@ pub fn same_path_ignoring_case(a: &Path, b: &Path) -> bool {
 /// 读取符号链接级别的元数据（不跟随链接），自动处理长路径。
 pub fn verbose_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(verbose_path(path))
+}
+
+/// 元数据是否属于 reparse point（junction / 符号链接，票 #132）。
+///
+/// 只看 `lstat` 的元数据，绝不跟随链接——判断「这是不是一个链接」必须使用
+/// 链接自身的属性。
+pub fn is_symlink_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// 路径本身是否为链接（不跟随），不存在返回 `false`。
+pub fn is_symlink(path: &Path) -> bool {
+    verbose_metadata(path).is_ok_and(|metadata| is_symlink_metadata(&metadata))
+}
+
+/// 条目的展示种类与链接标记（票 #132）。
+///
+/// 种类跟随链接的目标决定：junction / 目录符号链接按目录归类，双击才能进入
+/// 目标目录；`is_symlink` 单独保留，供列表标记与「删链接不删目标」使用。
+/// 悬空链接（目标已删）按链接自身的目录属性归类，保证枚举与变更请求验伪
+/// 用同一套规则。
+pub fn kind_and_symlink(path: &Path) -> Option<(EntryKind, bool)> {
+    let link = verbose_metadata(path).ok()?;
+    let symlink = is_symlink_metadata(&link);
+    let kind = match std::fs::metadata(verbose_path(path)) {
+        Ok(target) if target.is_dir() => EntryKind::Directory,
+        Ok(_) => EntryKind::File,
+        Err(_) if symlink && link_is_directory(&link) => EntryKind::Directory,
+        Err(_) if symlink => EntryKind::File,
+        Err(_) => return None,
+    };
+    Some((kind, symlink))
+}
+
+/// 链接自身在磁盘上是否带「目录」属性（悬空时仍可读）。
+///
+/// Rust 的 `Metadata::is_dir()` 对 reparse point 恒为 `false`（包括 junction），
+/// 不能用它决定该调用 `RemoveDirectoryW` 还是 `DeleteFileW`；原始 Win32 属性里
+/// `FILE_ATTRIBUTE_DIRECTORY` 才是可靠依据（票 #132）。
+fn link_is_directory(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+        metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_dir()
+    }
+}
+
+/// 删除一个条目：链接只删链接本身，普通目录才递归删除（票 #132）。
+///
+/// 对 junction 用 `RemoveDirectoryW`（Rust 的 `remove_dir`），对文件符号链接
+/// 用 `DeleteFileW`（`remove_file`）；两条 Win32 路径都不解析目标。这里
+/// 刻意不使用 `canonicalize`，也不走回收站的 Shell 批量路径。
+pub fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let metadata = verbose_metadata(path)?;
+    if is_symlink_metadata(&metadata) {
+        // 跟随目标判断链接是「目录形」还是「文件形」；悬空链接退回链接自身
+        // 的目录属性（junction 的 lstat 带 FILE_ATTRIBUTE_DIRECTORY）。
+        let directory_link = std::fs::metadata(verbose_path(path))
+            .map(|target| target.is_dir())
+            .unwrap_or_else(|_| link_is_directory(&metadata));
+        if directory_link {
+            std::fs::remove_dir(verbose_path(path))
+        } else {
+            std::fs::remove_file(verbose_path(path))
+        }
+    } else if metadata.is_dir() {
+        std::fs::remove_dir_all(verbose_path(path))
+    } else {
+        std::fs::remove_file(verbose_path(path))
+    }
 }
