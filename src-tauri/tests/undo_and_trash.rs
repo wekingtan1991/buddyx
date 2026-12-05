@@ -18,7 +18,7 @@ use buddyx_lib::contract::{
     IpcErrorCode, MutationKind, OperationEntry, PageRequest, RenameRequest, SortDirection, SortKey,
     SortSpec, UndoKind, ViewRange,
 };
-use buddyx_lib::fs::{listing, mutations, roots, staging::StagingArea};
+use buddyx_lib::fs::{listing, mutations, paths, roots, staging::StagingArea};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
 
 /// 旧测试不涉及覆盖还原：临时造一个空暂存区驱动 apply。
@@ -50,11 +50,9 @@ fn entries_for(target: &DirTarget, dir: &Path, names: &[&str]) -> Vec<OperationE
     names
         .iter()
         .map(|name| {
-            let kind = if dir.join(name).is_dir() {
-                EntryKind::Directory
-            } else {
-                EntryKind::File
-            };
+            let kind = paths::kind_and_symlink(&dir.join(name))
+                .map(|(kind, _)| kind)
+                .unwrap_or(EntryKind::File);
             let id = listing::mint_entry_id(target, name, kind);
             OperationEntry {
                 id,
@@ -700,4 +698,81 @@ fn a_view_range_survives_cache_eviction_when_content_is_unchanged() {
         .expect("内容没变，同一指纹必须仍被接受");
 
     assert_eq!(entries.len(), 3);
+}
+
+/// 真实 NTFS junction 夹具（票 #132）。
+fn create_junction(link: &Path, target: &Path) {
+    assert!(target.is_dir(), "junction 目标必须已存在");
+    // 参数逐个传：cmd /C 对「整条命令塞进一个 argv」的再转义会把引号带进路径。
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink /J 必须可用");
+    assert!(
+        output.status.success(),
+        "mklink /J 失败: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(paths::is_symlink(link), "夹具必须真的是 reparse point");
+}
+
+#[test]
+fn deleting_a_junction_recycles_only_the_link_and_the_undo_step_restores_it() {
+    let _only_trash_user = exclusive_trash();
+    let dir = temp_dir();
+    let target = dir.path().join("真实目标");
+    std::fs::create_dir_all(&target).expect("链接目标");
+    std::fs::write(target.join("keep.txt"), b"must-survive").expect("目标内容");
+    let link = dir.path().join("联接");
+    create_junction(&link, &target);
+
+    let target_root = target_of(dir.path());
+    let entries = entries_for(&target_root, dir.path(), &["联接"]);
+    let report =
+        mutations::delete(&delete_request(&target_root, entries)).expect("删除 Transaction");
+    assert_eq!(report.outcome.completed, 1, "链接本身必须能进回收站");
+    assert!(
+        paths::verbose_metadata(&link).is_err(),
+        "链接自身必须已经从原位消失"
+    );
+    assert_eq!(
+        std::fs::read(target.join("keep.txt")).expect("目标内容绝不能被删"),
+        b"must-survive"
+    );
+
+    // 现有 TrashIndex / 撤销链能直接承接链接回收，不需要第二套索引。
+    let step = UndoStep::restore_deleted(report.deleted_at, report.deleted);
+    let applied = apply_step(step);
+    assert_eq!(applied.completed, 1, "链接必须能从回收站撤销回来");
+    assert!(paths::is_symlink(&link), "还原后仍应是链接而不是普通目录");
+    assert_eq!(
+        std::fs::read(target.join("keep.txt")).expect("撤销后目标内容仍在"),
+        b"must-survive"
+    );
+    paths::remove_entry(&link).expect("清理还原后的链接夹具");
+}
+
+#[test]
+fn deleting_a_dangling_junction_removes_the_link_without_reporting_an_error() {
+    let _only_trash_user = exclusive_trash();
+    let dir = temp_dir();
+    let target = dir.path().join("已删除的目标");
+    std::fs::create_dir_all(&target).expect("链接目标");
+    let link = dir.path().join("悬空联接");
+    create_junction(&link, &target);
+    std::fs::remove_dir_all(&target).expect("制造悬空链接");
+
+    let target_root = target_of(dir.path());
+    let entries = entries_for(&target_root, dir.path(), &["悬空联接"]);
+    let report =
+        mutations::delete(&delete_request(&target_root, entries)).expect("删除 Transaction");
+
+    assert_eq!(report.outcome.completed, 1, "悬空链接也必须能删掉");
+    assert_eq!(report.outcome.skipped, 0);
+    assert!(
+        paths::verbose_metadata(&link).is_err(),
+        "悬空链接本身必须已经从原位消失"
+    );
 }

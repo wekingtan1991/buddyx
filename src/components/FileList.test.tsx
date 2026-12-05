@@ -143,6 +143,7 @@ const SINGLE_ENTRY: EntrySummary = {
   sizeBytes: 1024,
   modifiedAtMs: 1_796_025_600_000,
   isPlaceholder: false,
+  isSymlink: false,
 };
 
 function stateWithEntry(): BrowserState {
@@ -430,6 +431,18 @@ describe("列表状态的逐码视觉（票 #66）", () => {
     const badge = screen.getByText("联机可用");
     expect(badge.className).toContain("text-accent-strong");
     expect(badge.className).toContain("text-meta");
+  });
+
+  it("链接条目带独立标记，与占位文件标记互不替代", () => {
+    const link: EntrySummary = { ...SINGLE_ENTRY, isSymlink: true, isPlaceholder: true };
+    const state: BrowserState = {
+      ...stateWithEntry(),
+      pages: new Map([[0, { entries: [link], generation: 1 }]]),
+    };
+    render(<FileList pane={paneWith(state, () => undefined)} />);
+
+    expect(screen.getByText("链接")).not.toBeNull();
+    expect(screen.getByText("联机可用")).not.toBeNull();
   });
 });
 

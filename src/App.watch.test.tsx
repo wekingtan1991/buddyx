@@ -35,6 +35,7 @@ const PAGE_WITH_EXTRA: DirListingPage = {
       sizeBytes: null,
       modifiedAtMs: 1_796_112_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-a",
@@ -43,6 +44,7 @@ const PAGE_WITH_EXTRA: DirListingPage = {
       sizeBytes: 1_024,
       modifiedAtMs: 1_796_025_600_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-b",
@@ -51,6 +53,7 @@ const PAGE_WITH_EXTRA: DirListingPage = {
       sizeBytes: 2_048,
       modifiedAtMs: 1_796_000_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "file-new",
@@ -59,6 +62,7 @@ const PAGE_WITH_EXTRA: DirListingPage = {
       sizeBytes: 64,
       modifiedAtMs: 1_796_200_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
   ],
   total: 4,

@@ -131,6 +131,8 @@ export interface EntrySummary {
   modifiedAtMs: number | null;
   /** 云盘占位文件（GLOSSARY：内容仍在云端、本地只有元数据）。 */
   isPlaceholder: boolean;
+  /** Windows junction / 符号链接标记；种类由链接目标决定，二者互相独立。 */
+  isSymlink: boolean;
 }
 
 /**

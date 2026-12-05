@@ -602,6 +602,11 @@ function EntryRow({
             {entry.name}
           </span>
         )}
+        {entry.isSymlink ? (
+          <Badge tone="neutral" className="shrink-0">
+            {t("browser.symlinkBadge")}
+          </Badge>
+        ) : null}
         {entry.isPlaceholder ? (
           <Badge tone="accent" className="shrink-0">
             {t("browser.placeholderBadge")}

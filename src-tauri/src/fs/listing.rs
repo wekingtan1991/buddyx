@@ -287,25 +287,29 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
         let Ok(item) = item else {
             continue;
         };
-        let Ok(metadata) = item.metadata() else {
+        // lstat 与跟随目标各有用处：链接自身要留下独立标记并展示大小/时间，
+        // 种类却必须按目标决定（junction 目录双击才能进入目标，票 #132）。
+        let Ok(link_metadata) = paths::verbose_metadata(&item.path()) else {
             continue;
         };
+        let Some((kind, is_symlink)) = paths::kind_and_symlink(&item.path()) else {
+            continue;
+        };
+        // 展示字段跟随目标；悬空链接退回链接自身的属性，这样它仍出现在列表里
+        // 可供删除（票 #132）。
+        let display_metadata = std::fs::metadata(paths::verbose_path(&item.path())).ok();
+        let display = display_metadata.as_ref().unwrap_or(&link_metadata);
 
         let name = item.file_name().to_string_lossy().into_owned();
-        let kind = if metadata.is_dir() {
-            EntryKind::Directory
-        } else {
-            EntryKind::File
-        };
-
         let id = mint_entry_id(target, &name, kind);
         entries.push(EntrySummary {
             id,
             name,
             kind,
-            size_bytes: (kind == EntryKind::File).then_some(metadata.len()),
-            modified_at_ms: modified_ms(&metadata),
-            is_placeholder: is_placeholder(&metadata),
+            size_bytes: (kind == EntryKind::File).then_some(display.len()),
+            modified_at_ms: modified_ms(display),
+            is_placeholder: is_placeholder(display),
+            is_symlink,
         });
     }
 
@@ -411,7 +415,8 @@ where
 /// 元数据读失败（条目刚被外部删改）不抛错也不挪行：快照已经定过这份视图，
 /// 这里只把该行降级成「无大小 / 无时间」，让前端仍能按同一行号渲染。
 fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> EntrySummary {
-    let metadata = std::fs::metadata(paths::verbose_path(&path.join(&entry.name))).ok();
+    let child = path.join(&entry.name);
+    let metadata = std::fs::metadata(paths::verbose_path(&child)).ok();
     let is_directory = entry.kind == EntryKind::Directory;
     EntrySummary {
         id: mint_entry_id(target, &entry.name, entry.kind),
@@ -424,6 +429,8 @@ fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> E
         },
         modified_at_ms: metadata.as_ref().and_then(modified_ms),
         is_placeholder: metadata.as_ref().is_some_and(is_placeholder),
+        // 只对可见页多读一次 lstat（≤200 条），不把标记塞进 10 万条缓存索引。
+        is_symlink: paths::is_symlink(&child),
     }
 }
 
@@ -488,6 +495,7 @@ mod tests {
             size_bytes: Some(1),
             modified_at_ms: Some(0),
             is_placeholder: false,
+            is_symlink: false,
         }
     }
 

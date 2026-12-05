@@ -16,8 +16,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::contract::FailureKind;
 
+#[cfg(not(windows))]
+use super::failures::classify;
 use super::failures::{EntryFailure, holder_of};
-use super::paths::{same_path_ignoring_case, verbose_exists, verbose_path};
+use super::paths::{
+    is_symlink, is_symlink_metadata, same_path_ignoring_case, verbose_metadata, verbose_path,
+};
 
 /// 回收站目录名：每个卷的根下同名目录（Windows Vista 起的固定布局）。
 const RECYCLE_BIN_DIR: &str = "$Recycle.Bin";
@@ -33,59 +37,112 @@ pub struct TrashedLocation {
 
 /// 把一批条目送进回收站；返回与输入等长的逐条结果。
 ///
-/// 批量交给一次 Shell 操作（逐条 delete 每个条目要 ~200ms，100 条就是 20s）。
-/// Shell 的失败汇总只给第一条原因，所以逐条以「原路径是否还在」判定成败——
-/// 边界明确，且失败项能精确落到具体条目；被 Shell 报告的原因用于分类
+/// 普通条目批量交给一次 Shell 操作（逐条 delete 每个条目要 ~200ms，100 条就是
+/// 20s）。Shell 的失败汇总只给第一条原因，所以逐条以「原路径是否还在」判定
+/// 成败——边界明确，且失败项能精确落到具体条目；被 Shell 报告的原因用于分类
 /// （占用 / 无权限 / 其他），不把系统错误文本带出本模块。
+///
+/// **链接单独走 [`delete_link_to_trash`]**（票 #132）：`trash` crate 5.4.0 在
+/// 提交 Shell 前会 `canonicalize_paths`，把 junction / 符号链接解析成目标真实
+/// 路径——那会把整个目标目录送进回收站。链接必须按 Explorer 语义只删自身。
 pub fn delete_to_trash(paths: &[PathBuf]) -> Vec<Result<(), EntryFailure>> {
     if paths.is_empty() {
         return Vec::new();
     }
 
-    // 先记下删除前谁真实存在：不存在的条目不能算「已删除」，否则撤销会找一条
-    // 根本不存在的回收站记录。
-    let existed: Vec<bool> = paths.iter().map(|path| verbose_exists(path)).collect();
-    let existing: Vec<&Path> = paths
-        .iter()
-        .zip(&existed)
-        .filter(|(_, present)| **present)
-        .map(|(path, _)| path.as_path())
-        .collect();
+    let mut outcomes: Vec<Option<Result<(), EntryFailure>>> = vec![None; paths.len()];
+    let mut regular: Vec<(usize, &Path)> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        // lstat 而不是 exists()：悬空链接的目标已经不存在，但链接本身仍在盘上，
+        // 此时也必须能删掉它而不是报「源文件不存在」。
+        let Ok(metadata) = verbose_metadata(path) else {
+            outcomes[index] = Some(Err(EntryFailure::source_missing()));
+            continue;
+        };
+        if is_symlink_metadata(&metadata) {
+            outcomes[index] = Some(delete_link_to_trash(path));
+        } else {
+            regular.push((index, path.as_path()));
+        }
+    }
 
-    let batch_error = if existing.is_empty() {
-        None
-    } else {
-        let error = trash::delete_all(&existing).err();
+    if !regular.is_empty() {
+        let batch: Vec<&Path> = regular.iter().map(|(_, path)| *path).collect();
+        let error = trash::delete_all(&batch).err();
         if let Some(error) = &error {
             // Shell 的 description 可能带绝对路径，只记本地诊断，不回传前端。
             eprintln!("[buddyx][trash] delete failed: {error:?}");
         }
-        error
-    };
-
-    paths
-        .iter()
-        .zip(existed)
-        .map(|(path, present)| {
-            if !present {
-                return Err(EntryFailure::source_missing());
-            }
-            if verbose_exists(path) {
+        for (index, path) in regular {
+            outcomes[index] = Some(if verbose_metadata(path).is_ok() {
                 // 仍在原位：Shell 跳过了它（或整批都没执行成功）。
-                if batch_error.is_none() {
-                    // Shell 报成功却没删：只可能是它静默跳过。留诊断痕迹，
-                    // 前端仍按失败上报（不能把「没删」当成功）。
+                if error.is_none() {
                     eprintln!(
                         "[buddyx][trash] shell reported success but the path is still present: {}",
                         path.to_string_lossy()
                     );
                 }
-                Err(classify_trash_error(batch_error.as_ref(), path))
+                Err(classify_trash_error(error.as_ref(), path))
             } else {
                 Ok(())
-            }
-        })
+            });
+        }
+    }
+
+    outcomes
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or_else(|| Err(EntryFailure::source_missing())))
         .collect()
+}
+
+/// 只把链接自身送进回收站，绝不解析目标（票 #132）。
+///
+/// Win7+ 的 Shell 删除作用于 reparse point 本身：`RemoveDirectoryW` 移除 junction、
+/// `DeleteFileW` 移除文件链接，目标目录内容都不受影响。`SHFileOperationW` 走同一
+/// 套 Shell 删除路径并带 `FOF_ALLOWUNDO`，因此 `$I/$R` 记的是链接本身，现有
+/// [`TrashIndex`] / 撤销链可以直接承接，不需要第二套索引。
+#[cfg(windows)]
+fn delete_link_to_trash(path: &Path) -> Result<(), EntryFailure> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+
+    // Shell 的 pFrom 是「多字符串」：每条以 NUL 结尾，整表再以一个 NUL 结尾。
+    // 这里只删一条，所以是两个连续的 NUL。Shell 不吃 `\\?\` 前缀，传原路径。
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    wide.push(0);
+    let mut operation = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    // SAFETY: pFrom 在本调用期间存活且以双 NUL 结尾，其余指针均为空；
+    // SHFILEOPSTRUCTW 的布局来自 windows-sys，按 Win32 约定传给 Shell。
+    let code = unsafe { SHFileOperationW(&mut operation) };
+    if code == 0 && verbose_metadata(path).is_err() {
+        Ok(())
+    } else {
+        eprintln!(
+            "[buddyx][trash] link delete failed: code={code} link={}",
+            path.to_string_lossy()
+        );
+        Err(EntryFailure::new(
+            FailureKind::IoError,
+            "ipc.error.operation.ioError",
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn delete_link_to_trash(path: &Path) -> Result<(), EntryFailure> {
+    super::paths::remove_entry(path).map_err(|error| classify(&error, path))
 }
 
 /// 把 Shell 的失败码映射成前端可读的分类；拿不到码时退回通用 IO 错误。
@@ -335,7 +392,11 @@ fn path_key(path: &Path) -> String {
 /// 空壳记录，不应把已经成功的还原报成失败。
 pub fn restore(location: &TrashedLocation, desired: &Path) -> std::io::Result<()> {
     std::fs::rename(verbose_path(&location.data_path), verbose_path(desired))?;
-    clear_recycle_bin_attributes(desired);
+    // 回收站给 `$R` 附加的 HIDDEN|SYSTEM 属性要清掉，但对链接调用
+    // SetFileAttributesW 可能落到目标上——链接还原后只保留属性，绝不碰目标（票 #132）。
+    if !is_symlink(desired) {
+        clear_recycle_bin_attributes(desired);
+    }
     if let Err(error) = std::fs::remove_file(verbose_path(&location.info_path)) {
         eprintln!("[buddyx][trash] remove metadata failed: {error:?}");
     }

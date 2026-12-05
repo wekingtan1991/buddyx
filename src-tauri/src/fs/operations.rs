@@ -8,6 +8,7 @@
 //! 执行逻辑刻意不依赖 Tauri：进度通过回调闭包上报，取消通过 `AtomicBool`
 //! 传入。这样 cargo 集成测试能用真实临时目录覆盖重试、锁、权限与部分失败。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,7 @@ use crate::contract::{
     STAGING_MAX_BYTES, STAGING_MAX_ITEMS, StorageMedium, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
-use crate::fs::paths::{verbose_exists, verbose_metadata, verbose_path};
+use crate::fs::paths::{remove_entry, verbose_exists, verbose_metadata, verbose_path};
 use crate::fs::staging::{StagedBackup, StagingArea};
 use crate::fs::{listing, media, mutations, names, roots, trash};
 
@@ -499,11 +500,8 @@ fn execute_permanent_delete<F>(
         progress.current_name = entry.name.clone();
         on_progress(Arc::new(progress.clone()));
 
-        let result = if entry.path.is_dir() {
-            std::fs::remove_dir_all(verbose_path(&entry.path))
-        } else {
-            std::fs::remove_file(verbose_path(&entry.path))
-        };
+        // 链接只删链接本身：is_dir() 会跟随 junction 指到目标，递归删会毁掉数据（票 #132）。
+        let result = remove_entry(&entry.path);
         match result {
             Ok(()) => {
                 progress.completed += 1;
@@ -581,15 +579,10 @@ fn drop_all_staged(staging: &StagingArea, completed: &mut [CompletedEntry]) -> b
 /// 目录复制的中途失败由 `DirectoryCopyCleanup` 负责，这里兜底文件与
 /// 竞态残留；删除失败只留诊断，不阻断旧文件还原。
 fn remove_partial_destination(destination: &Path) {
-    let Ok(meta) = verbose_metadata(destination) else {
+    if verbose_metadata(destination).is_err() {
         return;
-    };
-    let result = if meta.is_dir() {
-        std::fs::remove_dir_all(verbose_path(destination))
-    } else {
-        std::fs::remove_file(verbose_path(destination))
-    };
-    if let Err(error) = result {
+    }
+    if let Err(error) = remove_entry(destination) {
         eprintln!("[buddyx][operation] cleanup partial destination failed: {error}");
     }
 }
@@ -655,13 +648,22 @@ pub fn is_same_location(request: &FileOperationRequest) -> bool {
     request.source == request.destination
 }
 
-/// 目标是否落在「源目录 + 任一条目名」之内（票 #69）。
+/// 目标是否落在「源目录 + 任一条目名」之内（票 #69 / 票 #132）。
 ///
 /// 把目录复制/移动进自己的子树，会让递归复制读到自己刚生成的副本，
 /// 直到栈溢出——`spawn_blocking` 线程栈溢出是进程 abort，不是可汇总的失败。
-/// 这里用逻辑目标逐段比较（大小写不敏感、不拼路径），命令层在 `begin`
-/// 之前整单拒绝。`destination` 等于 `source + 条目名` 也算命中。
+/// 这里先做逻辑目标逐段比较（大小写不敏感、不拼路径），再做一次**物理**包含
+/// 检查：junction / 符号链接可以让逻辑上无关的两条路径指向同一棵子树，只比
+/// 片段会被绕过。canonicalize 只出现在这道防线与复制的环检测里，绝不扩散到
+/// 路径拼装链路。命令层在 `begin` 之前整单拒绝。
 pub fn is_destination_inside_source(request: &FileOperationRequest) -> bool {
+    if logical_inside_source(request) {
+        return true;
+    }
+    physically_inside_source(request)
+}
+
+fn logical_inside_source(request: &FileOperationRequest) -> bool {
     if request.source.root_id != request.destination.root_id {
         return false;
     }
@@ -684,6 +686,44 @@ pub fn is_destination_inside_source(request: &FileOperationRequest) -> bool {
         prefix.push(entry.name.to_lowercase());
         destination.len() >= prefix.len() && destination[..prefix.len()] == prefix[..]
     })
+}
+
+/// junction 绕过时的物理包含检查：canonicalize 源根、每个选中的源条目与目标根，
+/// 目标物理路径只要落在任一源物理路径之内（含相等）就拒绝。
+fn physically_inside_source(request: &FileOperationRequest) -> bool {
+    let (Ok(source_root), Ok(destination_root)) = (
+        roots::resolve_target(&request.source),
+        roots::resolve_target(&request.destination),
+    ) else {
+        return false;
+    };
+    let Ok(destination) = std::fs::canonicalize(verbose_path(&destination_root)) else {
+        // 目标还不存在（典型的新子目录）：逻辑检查已经覆盖这一段。
+        return false;
+    };
+    let mut source_paths = Vec::new();
+    if let Ok(root) = std::fs::canonicalize(verbose_path(&source_root)) {
+        source_paths.push(root);
+    }
+    for entry in &request.entries {
+        if entry.name.is_empty() {
+            continue;
+        }
+        if let Ok(path) = std::fs::canonicalize(verbose_path(&source_root.join(&entry.name))) {
+            source_paths.push(path);
+        }
+    }
+    source_paths
+        .iter()
+        .any(|source| path_starts_with(&destination, source))
+}
+
+/// Windows 大小写不敏感，`canonicalize` 又统一返回 verbatim 形态；先归一大小写
+/// 再按组件比前缀，避免 `C:\\src2` 误命中 `C:\\src`。
+fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    let path = PathBuf::from(path.to_string_lossy().to_lowercase());
+    let prefix = PathBuf::from(prefix.to_string_lossy().to_lowercase());
+    path.starts_with(prefix)
 }
 
 /// 返回本次 Transaction 的条目总数，用于提交回执与进度分母。
@@ -709,11 +749,24 @@ fn copy_entry(
         ));
     }
 
-    let meta = verbose_metadata(source).map_err(|error| classify(&error, source))?;
+    let meta = followed_metadata(source)?;
     if meta.is_dir() {
-        copy_directory(source, destination, cancel, on_child)
+        copy_directory(source, destination, cancel, on_child, &mut HashSet::new())
     } else {
         copy_file(source, destination, cancel)
+    }
+}
+
+/// 跟随链接读源元数据（票 #132）。
+///
+/// `verbose_metadata` 是 lstat，链接自己永远不是「目标目录」；跟随目标才能按
+/// Explorer 语义复制内容。悬空链接目标已不存在，按条目级 sourceMissing 跳过，
+/// 绝不把 Win32 ERROR_ACCESS_DENIED(5) 冒泡成整单失败。
+fn followed_metadata(source: &Path) -> Result<std::fs::Metadata, EntryFailure> {
+    match std::fs::metadata(verbose_path(source)) {
+        Ok(meta) => Ok(meta),
+        Err(_) if verbose_metadata(source).is_ok() => Err(EntryFailure::source_missing()),
+        Err(error) => Err(classify(&error, source)),
     }
 }
 
@@ -731,10 +784,10 @@ fn copy_entry_overwriting(
     if cancel.load(Ordering::Relaxed) {
         return cancelled();
     }
-    let meta = verbose_metadata(source).map_err(|error| classify(&error, source))?;
+    let meta = followed_metadata(source)?;
     if meta.is_dir() {
         remove_existing_destination(destination)?;
-        copy_directory(source, destination, cancel, on_child)
+        copy_directory(source, destination, cancel, on_child, &mut HashSet::new())
     } else {
         copy_file(source, destination, cancel)
     }
@@ -755,15 +808,10 @@ fn move_entry_overwriting(
 
 /// 删除目标位置上的旧条目；目标不存在视为成功。
 fn remove_existing_destination(destination: &Path) -> Result<(), EntryFailure> {
-    let Ok(meta) = verbose_metadata(destination) else {
+    if verbose_metadata(destination).is_err() {
         return Ok(());
-    };
-    let result = if meta.is_dir() {
-        std::fs::remove_dir_all(verbose_path(destination))
-    } else {
-        std::fs::remove_file(verbose_path(destination))
-    };
-    result.map_err(|error| classify(&error, destination))
+    }
+    remove_entry(destination).map_err(|error| classify(&error, destination))
 }
 
 /// 目录复制的半成品清理守卫（票 #39 P2-2）。
@@ -782,17 +830,40 @@ impl Drop for DirectoryCopyCleanup<'_> {
             return;
         }
         // 清理失败无法向上冒泡（Drop 上下文）；写入诊断供本地排查（§3.3）。
-        if let Err(error) = std::fs::remove_dir_all(verbose_path(self.destination)) {
+        if let Err(error) = remove_entry(self.destination) {
             eprintln!("[buddyx][copy] cleanup partial directory failed: {error}");
         }
     }
 }
 
+/// 递归复制目录；`ancestors` 是跟随链接后的物理祖先栈，用于环检测（票 #132）。
+///
+/// 自引用 junction 会让「跟随目标复制」无限递归直到 `spawn_blocking` 线程栈溢出
+/// （进程 abort，不是可汇总的失败）。canonicalize 只在这里与嵌套防线出现：物理
+/// 路径已在祖先栈中就直接跳过该子目录，既不建空目录也不复制副本。
 fn copy_directory(
     source: &Path,
     destination: &Path,
     cancel: &AtomicBool,
     on_child: &mut dyn FnMut(&str),
+    ancestors: &mut HashSet<PathBuf>,
+) -> Result<(), EntryFailure> {
+    let physical =
+        std::fs::canonicalize(verbose_path(source)).unwrap_or_else(|_| verbose_path(source));
+    if !ancestors.insert(physical.clone()) {
+        return Ok(());
+    }
+    let result = copy_directory_children(source, destination, cancel, on_child, ancestors);
+    ancestors.remove(&physical);
+    result
+}
+
+fn copy_directory_children(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    on_child: &mut dyn FnMut(&str),
+    ancestors: &mut HashSet<PathBuf>,
 ) -> Result<(), EntryFailure> {
     verbose_create_dir(destination).map_err(|error| classify(&error, destination))?;
     let mut cleanup = DirectoryCopyCleanup {
@@ -813,13 +884,19 @@ fn copy_directory(
         let name = item.file_name();
         let child_source = item.path();
         let child_destination = destination.join(&name);
-        let meta = match verbose_metadata(&child_source) {
-            Ok(meta) => meta,
-            Err(_) => continue,
+        // 跟随链接决定子项是目录还是文件；悬空链接跳过（不整单失败、不 abort）。
+        let Ok(meta) = std::fs::metadata(verbose_path(&child_source)) else {
+            continue;
         };
         on_child(&name.to_string_lossy());
         let result = if meta.is_dir() {
-            copy_directory(&child_source, &child_destination, cancel, on_child)
+            copy_directory(
+                &child_source,
+                &child_destination,
+                cancel,
+                on_child,
+                ancestors,
+            )
         } else {
             copy_file(&child_source, &child_destination, cancel)
         };
@@ -865,7 +942,7 @@ fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => {
             copy_entry(source, destination, cancel, &mut |_| {})?;
-            remove_entry(source)
+            remove_entry(source).map_err(|error| classify(&error, source))
         }
         Err(error) => Err(classify(&error, source)),
     }
@@ -876,16 +953,6 @@ fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<
 /// 整条失败且不可重试（v1 无 redo）。
 pub fn move_entry_unattended(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
     move_entry(source, destination, &AtomicBool::new(false))
-}
-
-fn remove_entry(path: &Path) -> Result<(), EntryFailure> {
-    let meta = verbose_metadata(path).map_err(|error| classify(&error, path))?;
-    let result = if meta.is_dir() {
-        std::fs::remove_dir_all(verbose_path(path))
-    } else {
-        std::fs::remove_file(verbose_path(path))
-    };
-    result.map_err(|error| classify(&error, path))
 }
 
 /// 对可重试的「文件被锁」错误做指数退避；其他错误立即返回。

@@ -88,6 +88,7 @@ const samplePage: DirListingPage = {
       sizeBytes: null,
       modifiedAtMs: 1_796_112_000_000,
       isPlaceholder: false,
+      isSymlink: false,
     },
     {
       id: "e-02",
@@ -96,6 +97,7 @@ const samplePage: DirListingPage = {
       sizeBytes: 2_483_921,
       modifiedAtMs: 1_796_025_600_000,
       isPlaceholder: true,
+      isSymlink: false,
     },
   ],
   total: 137,

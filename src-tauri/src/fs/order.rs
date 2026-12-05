@@ -160,6 +160,7 @@ mod tests {
             size_bytes: (kind == EntryKind::File).then_some(0),
             modified_at_ms: Some(0),
             is_placeholder: false,
+            is_symlink: false,
         }
     }
 

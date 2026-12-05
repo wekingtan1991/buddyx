@@ -184,7 +184,8 @@ pub enum SortDirection {
     Desc,
 }
 
-/// 条目种类。Windows 的 junction / 符号链接在 v1 归入目录处理。
+/// 条目种类。junction / 符号链接按链接**指向的目标**归类（跟随链接），
+/// 独立标记见 [`EntrySummary::is_symlink`]（票 #132）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
@@ -207,6 +208,8 @@ pub struct EntrySummary {
     pub modified_at_ms: Option<i64>,
     /// 云盘占位文件（GLOSSARY：内容仍在云端、本地只有元数据）。
     pub is_placeholder: bool,
+    /// Windows junction / 符号链接：与目标种类独立，供展示标记与操作语义使用（票 #132）。
+    pub is_symlink: bool,
 }
 
 /// 取图请求：按后端铸造的条目 id 取一张 Shell 图标（票 #14）。

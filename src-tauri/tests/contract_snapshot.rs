@@ -72,6 +72,7 @@ fn sample_page() -> DirListingPage {
                 size_bytes: None,
                 modified_at_ms: Some(1_796_112_000_000),
                 is_placeholder: false,
+                is_symlink: false,
             },
             EntrySummary {
                 id: "e-02".to_owned(),
@@ -80,6 +81,7 @@ fn sample_page() -> DirListingPage {
                 size_bytes: Some(2_483_921),
                 modified_at_ms: Some(1_796_025_600_000),
                 is_placeholder: true,
+                is_symlink: false,
             },
         ],
         total: 137,

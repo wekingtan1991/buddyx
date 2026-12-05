@@ -141,6 +141,7 @@
       "unknownFile": "File"
     },
     "placeholderBadge": "Online only",
+    "symlinkBadge": "Link",
     "operation": {
       "listLabel": "Operations in progress",
       "kind": {
