@@ -8,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
@@ -82,6 +83,21 @@ async function flush() {
   });
 }
 
+/** 连续 Tab 直到条件成立：全程用真实焦点移动，不直接改 DOM 焦点。 */
+async function tabUntil(user: ReturnType<typeof userEvent.setup>, predicate: () => boolean) {
+  for (let step = 0; step < 60; step += 1) {
+    await user.tab();
+    if (predicate()) {
+      return;
+    }
+  }
+  throw new Error("Tab 循环内未到达目标焦点");
+}
+
+async function tabToPaneList(user: ReturnType<typeof userEvent.setup>, index: number) {
+  await tabUntil(user, () => document.activeElement === panes()[index]);
+}
+
 describe("分屏与跨栏操作", () => {
   it("Ctrl+\\ 钉住当前标签进入分屏：两栏同起点渲染，再按一次退出", async () => {
     await mount();
@@ -128,6 +144,64 @@ describe("分屏与跨栏操作", () => {
     expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
     // 第一栏仍在 Users，没有被活动栏的导航带走。
     expect(screen.getByText("b.txt")).toBeDefined();
+  });
+
+  it("纯键盘 Tab 进入第二栏：该栏成为活动栏，地址栏随动（#137）", async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    // 先纯键盘把第二栏切到 docs，给地址栏随动一个可辨识的目标。
+    await tabToPaneList(user, 1);
+    await user.keyboard("{ArrowDown}{Enter}");
+    await screen.findByText("inside.txt");
+
+    // 回到第一栏，再用 Tab 进入第二栏。
+    await tabToPaneList(user, 0);
+    expect(screen.getByText(/第 1 栏 · 活动栏/)).toBeDefined();
+
+    await tabUntil(user, () => paneContainer(1).contains(document.activeElement));
+    expect(screen.getByText(/第 2 栏 · 活动栏/)).toBeDefined();
+    await tabToPaneList(user, 1);
+    expect(document.activeElement).toBe(panes()[1]);
+
+    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
+  });
+
+  it("分屏下 Del 只作用于焦点所在栏（#137）", async () => {
+    const user = userEvent.setup();
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    // 第二栏先进 docs，作为与第一栏不同的删除目标。
+    await tabToPaneList(user, 1);
+    await user.keyboard("{ArrowDown}{Enter}");
+    await screen.findByText("inside.txt");
+
+    // 第一栏选中 a.txt；第二栏稍后选中 inside.txt，最后焦点落在第二栏。
+    await tabToPaneList(user, 0);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+
+    await tabUntil(user, () => paneContainer(1).contains(document.activeElement));
+    expect(screen.getByText(/第 2 栏 · 活动栏/)).toBeDefined();
+    await tabToPaneList(user, 1);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(panes()[1]);
+
+    await user.keyboard("{Delete}");
+    await waitFor(() => {
+      expect(client.deletions).toHaveLength(1);
+    });
+    const request = client.deletions[0];
+    expect(request?.target).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
+    expect(request?.entries).toEqual([{ id: "file-inside", name: "inside.txt" }]);
+    expect(request?.entries.some((entry) => entry.id === "file-a")).toBe(false);
   });
 
   it("两栏各自拉取分页：请求按栏的目标分别发出", async () => {

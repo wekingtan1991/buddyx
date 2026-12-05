@@ -36,6 +36,8 @@ export function SplitPanes({
         <div
           key={pane.tabId}
           onMouseDown={() => pane.activate()}
+          // Tab 进栏时走同一激活路径；onFocus 冒泡覆盖列表与栏头控件（票 137）。
+          onFocus={() => pane.activate()}
           onDragOver={(event) => {
             if (!event.dataTransfer.types.includes(PANE_DRAG_TYPE)) {
               return;
