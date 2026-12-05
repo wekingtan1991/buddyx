@@ -1,17 +1,21 @@
 //! 覆盖撤销暂存区：磁盘备份目录，被覆盖的旧文件先移进来，撤销时再移回去。
 //!
-//! 生命周期（票 #12 定稿）：
-//! - **会话内有效**：启动时 [`StagingArea::clear_session`] 清空整个目录，重启不恢复
-//!   （与 ADR-0003 的 Undo Scope 一致——撤销栈也不跨重启）；
+//! 生命周期（票 #12 定稿，票 #133 按进程隔离修订）：
+//! - **会话内有效且按进程隔离**：默认根为 `<base>/<session-id>`，session-id 是
+//!   `s-<pid>-<启动毫秒>`；启动时 [`StagingArea::clear_session`] 只清理**无活跃进程
+//!   持有**且早于本次会话的其它残留会话目录，自己的根不动——多实例并存时第二实例
+//!   启动不得销毁第一实例的撤销备份（与 ADR-0003 的 Undo Scope 一致）；
 //! - **双上限**：100 项 / 512 MiB，先到为准，超出按 FIFO 淘汰最旧（与撤销栈 20 步
 //!   溢出丢弃最旧同款语义）；
-//! - **30 天兜底**：长会话里超过 30 天未被撤销的条目在下次检查时清理。
+//! - **30 天兜底**：会话目录的账本里超过 30 天未被撤销的条目在下次检查时清理；
+//!   其它会话目录超过 30 天也在下次启动清理时一并删除。
 //!
-//! 目录布局：`<root>/<sequence>/payload` + `<root>/<sequence>/meta.json`。
+//! 目录布局：`<base>/<session-id>/<sequence>/payload` +
+//! `<base>/<session-id>/<sequence>/meta.json` + `<base>/<session-id>/ledger.json`。
 //! 路径只在本模块用 `std::path` 拼装；IPC 层只见 `staging_key`（纯序号字符串）。
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -55,9 +59,35 @@ pub struct StagedBackup {
 /// 对应撤销步，否则 `can_undo` 会虚报，撤销时才报 `NOT_IN_STAGING`。
 pub type EvictHook = Arc<dyn Fn(&[String]) + Send + Sync>;
 
+/// 本进程的会话目录名，进程内只生成一次（票 #133）。
+static SESSION_ID: OnceLock<String> = OnceLock::new();
+
+/// 返回本进程的会话目录名：`s-<pid>-<启动毫秒十六进制>`。
+///
+/// pid 与时间戳同时在进程启动后固定，避免同机多实例共用同一个暂存根；
+/// 即使 pid 被复用，启动时间戳也能区分前后两个进程。
+pub fn current_session_id() -> &'static str {
+    SESSION_ID.get_or_init(|| {
+        format!(
+            "s-{}-{:016x}",
+            std::process::id(),
+            unix_millis(SystemTime::now())
+        )
+    })
+}
+
+/// 在给定基目录下生成本进程的暂存根；供默认根与自定义基目录共用。
+pub fn session_root_in(base_root: &Path) -> PathBuf {
+    base_root.join(current_session_id())
+}
+
 /// 会话级暂存区。所有操作带进程内互斥，避免并发覆盖写坏元数据。
 pub struct StagingArea {
     root: PathBuf,
+    /// 会话目录名（默认根的最后一段），启动清理时用它跳过自己。
+    session_id: String,
+    /// 本会话的启动时刻（Unix 毫秒），从目录名解析或构造时采样。
+    started_at_ms: u64,
     /// `false` = 暂存区不可用（目录创建失败）。此时 stage 直接报错、
     /// restore 报 `NOT_IN_STAGING`，应用照常启动（票 #69 第 7 项）。
     enabled: bool,
@@ -106,11 +136,23 @@ pub struct StagingUsage {
 }
 
 impl StagingArea {
-    /// 用指定根目录构造暂存区；目录不存在时创建。
+    /// 用指定会话根目录构造暂存区；目录不存在时创建。
+    ///
+    /// 根目录的最后一段应当是 `s-<pid>-<启动毫秒>`（生产路径见
+    /// [`default_root`](Self::default_root)）；其它名字只用于测试夹具，
+    /// 启动时按构造时刻作为本会话时间。
     pub fn with_root(root: PathBuf) -> Result<Self, EntryFailure> {
         std::fs::create_dir_all(verbose_path(&root)).map_err(|error| classify(&error, &root))?;
+        let session_id = root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let started_at_ms =
+            parse_session_start_ms(&session_id).unwrap_or_else(|| unix_millis(SystemTime::now()));
         let area = Self {
             root,
+            session_id,
+            started_at_ms,
             enabled: true,
             state: Mutex::new(StagingState::default()),
             on_evict: Mutex::new(None),
@@ -126,6 +168,8 @@ impl StagingArea {
     pub fn disabled() -> Self {
         Self {
             root: PathBuf::new(),
+            session_id: String::new(),
+            started_at_ms: unix_millis(SystemTime::now()),
             enabled: false,
             state: Mutex::new(StagingState::default()),
             on_evict: Mutex::new(None),
@@ -150,8 +194,14 @@ impl StagingArea {
         directory_size(path).map_err(|error| classify(&error, path))
     }
 
-    /// 默认根：`%LOCALAPPDATA%\buddyx\staging`；取不到环境变量时退回临时目录。
+    /// 默认根：`<base>/<session-id>`，base 为 `%LOCALAPPDATA%\buddyx\staging`
+    /// （取不到环境变量时退回临时目录），session-id 包含 pid 与启动时间戳（票 #133）。
     pub fn default_root() -> PathBuf {
+        session_root_in(&Self::default_base_root())
+    }
+
+    /// 所有会话目录的共同父目录；只在本模块与测试夹具里使用。
+    fn default_base_root() -> PathBuf {
         #[cfg(windows)]
         {
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -161,36 +211,64 @@ impl StagingArea {
         std::env::temp_dir().join("buddyx-staging")
     }
 
-    /// 启动/测试时清空上一会话残留（会话内语义）。
+    /// 启动时清理其它进程留下的残留会话目录（票 #133）。
+    ///
+    /// 只删除满足全部条件的目录：名字是本模块的会话 id、持有者进程已退出、
+    /// 且启动早于本次会话（或已超过 30 天兜底）。当前会话目录及其账本/备份
+    /// 原样保留——多实例并存时别的实例不能清掉本进程仍可撤销的备份。
     pub fn clear_session(&self) -> Result<(), EntryFailure> {
         if !self.enabled {
             return Ok(());
         }
-        {
-            // 上一会话留下的备份无法再撤销；清掉之前至少留下数量，不静默。
-            let state = self.lock_state();
-            if !state.backups.is_empty() {
-                eprintln!(
-                    "[buddyx][staging] discarding {} leftover backup(s) from previous session",
-                    state.backups.len()
-                );
-            }
-        }
-        let entries = std::fs::read_dir(verbose_path(&self.root))
-            .map_err(|error| classify(&error, &self.root))?;
+        let Some(base) = self.root.parent() else {
+            return Ok(());
+        };
+        let entries =
+            std::fs::read_dir(verbose_path(base)).map_err(|error| classify(&error, base))?;
+        let now_ms = unix_millis(SystemTime::now());
+        let stale_cutoff_ms =
+            now_ms.saturating_sub(STAGING_MAX_AGE_DAYS.saturating_mul(86_400_000));
+        let mut removed = 0usize;
         for entry in entries.flatten() {
             let path = entry.path();
-            let result = if path.is_dir() {
-                std::fs::remove_dir_all(verbose_path(&path))
-            } else {
-                std::fs::remove_file(verbose_path(&path))
+            if path == self.root || !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
             };
-            if let Err(error) = result {
+            if name == self.session_id {
+                continue;
+            }
+            let Some(session_ms) = parse_session_start_ms(name) else {
+                // 非会话目录不属于暂存区，绝不碰。
+                continue;
+            };
+            if session_owner_is_active(name) {
+                continue;
+            }
+            let modified_ms = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .map(unix_millis);
+            let stale =
+                session_ms < stale_cutoff_ms || modified_ms.is_some_and(|ms| ms < stale_cutoff_ms);
+            if session_ms >= self.started_at_ms && !stale {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir_all(verbose_path(&path)) {
                 // 清理失败只留诊断：暂存区是增益设施，不能让应用启动失败。
-                eprintln!("[buddyx][staging] clear failed: {error:?}");
+                eprintln!("[buddyx][staging] clear session dir failed: {error:?}");
+            } else {
+                removed += 1;
             }
         }
-        *self.lock_state() = StagingState::default();
+        if removed > 0 {
+            eprintln!("[buddyx][staging] discarded {removed} stale staging session(s)");
+        }
+        // 当前会话的账本不动；这里只跑本会话内的 30 天超期与容量检查。
+        self.enforce_limits();
         Ok(())
     }
 
@@ -305,7 +383,7 @@ impl StagingArea {
 
     /// 撤销覆盖：把备份移回 `destination`（调用方已处理冲突改名）。
     ///
-    /// 备份不存在（被上限挤出 / 会话重启清空）时返回 [`EntryFailure::not_in_staging`]。
+    /// 备份不存在（被上限挤出 / 换到别的会话根）时返回 [`EntryFailure::not_in_staging`]。
     pub fn restore(&self, key: &str, destination: &Path) -> Result<(), EntryFailure> {
         let record = {
             let state = self.lock_state();
@@ -433,8 +511,8 @@ impl StagingArea {
         if !self.enabled {
             return;
         }
-        // 账本文件本身被 clear_session 删掉；这里只在「目录已存在且账本还在」时
-        // 恢复（进程内重建 StagingArea 的测试场景）。生产启动走 clear_session。
+        // 账本在自己的会话目录里，clear_session 不碰它；这里只在「目录已存在且
+        // 账本还在」时恢复（进程内重建 StagingArea 的测试场景）。
         let ledger = self.root.join("ledger.json");
         let Ok(text) = std::fs::read_to_string(verbose_path(&ledger)) else {
             return;
@@ -547,6 +625,81 @@ fn unix_seconds(time: SystemTime) -> i64 {
         .unwrap_or_else(|before| -(before.duration().as_secs() as i64))
 }
 
+/// 会话目录名里的启动时刻（Unix 毫秒）；不是本模块的会话 id 则返回 `None`。
+fn parse_session_start_ms(session_id: &str) -> Option<u64> {
+    let rest = session_id.strip_prefix("s-")?;
+    let (_, stamp) = rest.rsplit_once('-')?;
+    u64::from_str_radix(stamp, 16).ok()
+}
+
+/// 会话目录名里的 pid；用于判定持有者进程是否还在。
+fn parse_session_pid(session_id: &str) -> Option<u32> {
+    let rest = session_id.strip_prefix("s-")?;
+    let (pid, _) = rest.split_once('-')?;
+    pid.parse().ok()
+}
+
+/// 会话目录是否仍由活着的进程持有（票 #133 的多实例并存守卫）。
+///
+/// 只按 pid 判活会误中 pid 复用，因而再比对进程创建时间与目录名里的启动时刻。
+#[cfg(windows)]
+fn session_owner_is_active(session_id: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let Some(pid) = parse_session_pid(session_id) else {
+        return false;
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let queried =
+            GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        let _ = CloseHandle(handle);
+        if !queried {
+            // 查不到创建时间时保守判作仍在运行：宁可少清，不误删可用备份。
+            return true;
+        }
+        let Some(session_ms) = parse_session_start_ms(session_id) else {
+            return true;
+        };
+        // 会话 id 的采样一定不早于进程创建；若创建时间明显晚于采样，
+        // 说明 pid 已被别的进程复用，不能据此认定旧会话还活着。
+        // 留 60 秒容差覆盖慢启动下采样与创建之间的间隔。
+        filetime_to_unix_millis(&created) <= session_ms.saturating_add(60_000)
+    }
+}
+
+#[cfg(not(windows))]
+fn session_owner_is_active(_session_id: &str) -> bool {
+    // 应用只支持 Windows；其它平台保守地不清理别的会话目录。
+    true
+}
+
+#[cfg(windows)]
+fn filetime_to_unix_millis(time: &windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    let ticks = ((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64;
+    ticks
+        .checked_div(10_000)
+        .unwrap_or(0)
+        .saturating_sub(11_644_473_600_000)
+}
+
+fn unix_millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +708,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("临时目录");
         let area = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
         (dir, area)
+    }
+
+    fn session_area(base: &Path, pid: u32, started_ms: u64) -> StagingArea {
+        let id = format!("s-{pid}-{started_ms:016x}");
+        StagingArea::with_root(base.join(id)).expect("会话暂存区")
+    }
+
+    fn live_session_ms() -> u64 {
+        let stamp = current_session_id()
+            .rsplit_once('-')
+            .map(|(_, stamp)| stamp)
+            .expect("会话 id 带时间戳");
+        u64::from_str_radix(stamp, 16).expect("十六进制毫秒")
     }
 
     #[test]
@@ -606,17 +772,62 @@ mod tests {
     }
 
     #[test]
-    fn clear_session_removes_every_backup() {
-        let (dir, area) = area();
-        let file = dir.path().join("x.txt");
-        std::fs::write(&file, b"x").expect("写入夹具");
-        area.stage("op-3#0", &file, "x.txt", EntryKind::File)
-            .expect("暂存成功");
+    fn clear_session_removes_older_inactive_session_dirs_but_keeps_the_current_one() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let now = unix_millis(SystemTime::now());
+        let dead_pid = u32::MAX - 1;
+        let older = session_area(dir.path(), dead_pid, now - 60_000);
+        let newer = session_area(dir.path(), dead_pid, now + 60_000);
+        let current = session_area(dir.path(), std::process::id(), now);
 
-        area.clear_session().expect("清空成功");
+        let old_file = dir.path().join("old.txt");
+        std::fs::write(&old_file, b"old").expect("夹具");
+        older
+            .stage("old#0", &old_file, "old.txt", EntryKind::File)
+            .expect("暂存");
+        let current_file = dir.path().join("current.txt");
+        std::fs::write(&current_file, b"keep").expect("夹具");
+        current
+            .stage("keep#0", &current_file, "current.txt", EntryKind::File)
+            .expect("暂存");
 
-        assert_eq!(area.usage().items, 0);
-        assert!(!dir.path().join("staging").join("op-3#0").exists());
+        current.clear_session().expect("清理成功");
+
+        assert!(!older.root.exists(), "早于本次会话的残留目录必须清掉");
+        assert!(newer.root.exists(), "晚于本次会话的目录不能清掉");
+        assert_eq!(current.usage().items, 1, "本会话备份不能被清掉");
+        assert!(current.root.join("keep#0").join("payload").exists());
+    }
+
+    #[test]
+    fn clear_session_keeps_other_session_dirs_still_owned_by_a_live_process() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let live_pid = std::process::id();
+        let started = live_session_ms();
+        let other = session_area(dir.path(), live_pid, started);
+        let current = session_area(dir.path(), live_pid, started + 1_000);
+
+        current.clear_session().expect("清理成功");
+
+        assert!(other.root.exists(), "别的实例还活着时不能删它的备份");
+    }
+
+    #[test]
+    fn clear_session_removes_session_dirs_older_than_thirty_days() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let now = unix_millis(SystemTime::now());
+        let month_ms = STAGING_MAX_AGE_DAYS.saturating_mul(86_400_000);
+        // 当前会话更老，单靠「早于本次会话」判不出；必须走 30 天兜底。
+        let current = session_area(dir.path(), u32::MAX - 2, now.saturating_sub(month_ms * 2));
+        let stale = session_area(
+            dir.path(),
+            u32::MAX - 1,
+            now.saturating_sub(month_ms + 60_000),
+        );
+
+        current.clear_session().expect("清理成功");
+
+        assert!(!stale.root.exists(), "超 30 天的会话目录必须有兜底清理路径");
     }
 
     #[test]
