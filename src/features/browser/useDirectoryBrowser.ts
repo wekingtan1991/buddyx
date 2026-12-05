@@ -1014,9 +1014,13 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     if (key === sent.key && watchNonce === sent.nonce) {
       return;
     }
+    const targetsChanged = key !== sent.key;
     sentWatchRef.current = { key, nonce: watchNonce };
-    // 目标清单变了：上一轮的降级结论不再成立，清空提示重来。
-    setWatchDegraded((previous) => (previous.size === 0 ? previous : new Set()));
+    // 只有目标清单真的换了才清空上一轮的降级结论。Ctrl+R 只 bump nonce 重发
+    // 同一份清单：提示要留到后端回 changed（订阅恢复）才清，重试失败则继续显示。
+    if (targetsChanged) {
+      setWatchDegraded((previous) => (previous.size === 0 ? previous : new Set()));
+    }
 
     void client.setWatchedDirectories(targets).catch((error: unknown) => {
       // 订阅失败只丢自动刷新，浏览与手动刷新照旧；留一条诊断线索即可。

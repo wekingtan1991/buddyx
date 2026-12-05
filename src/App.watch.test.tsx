@@ -126,6 +126,31 @@ describe("目录监听刷新（票 #14）", () => {
     });
   });
 
+  it("Ctrl+R 重发清单时保留降级提示，直到后端确认订阅恢复", async () => {
+    const stub = createBrowserStub();
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    stub.emitDirectoryChange({ changed: [], degraded: [USERS] });
+    expect(await screen.findByText("自动刷新已暂停")).toBeDefined();
+
+    const before = stub.watchRequests.length;
+    fireEvent.keyDown(window, { key: "r", ctrlKey: true });
+    await waitFor(() => {
+      expect(stub.watchRequests.length).toBeGreaterThan(before);
+    });
+    // 重发清单只改 nonce：不能先把提示抹掉，否则重试失败的瞬间用户看不到降级。
+    expect(screen.getByText("自动刷新已暂停")).toBeDefined();
+
+    stub.emitDirectoryChange({ changed: [], degraded: [USERS] });
+    expect(screen.getByText("自动刷新已暂停")).toBeDefined();
+
+    stub.emitDirectoryChange({ changed: [USERS], degraded: [] });
+    await waitFor(() => {
+      expect(screen.queryByText("自动刷新已暂停")).toBeNull();
+    });
+  });
+
   it("事件只触发目标匹配的标签重拉", async () => {
     const stub = createBrowserStub();
     render(<App client={stub} />);
