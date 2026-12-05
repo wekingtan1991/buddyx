@@ -64,7 +64,10 @@ pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲
   150MB 不再是该口径的承诺，禁止宣称「图标开启下也只有 150MB」。typical 场景与 `ci` 模式
   启动参数保持不变。
 - 结果 JSON 与 nightly 基线记 `scenario` + `metricScope` + `entryIconsEnabled` + `launchArgs`；
-  跨 scenario / metricScope / runner 只记录、不做相对判定。
+  跨 scenario / metricScope / runner 不可比。nightly 遇到不可比 / 基线缺失 / 超期
+  （`measuredAt` 超过 `-BaselineMaxAgeDays`，默认 30 天）直接判失败（#135），不再只记 NOTE——
+  相对判定必须真实生效，旧口径基线留着只会让它永远不执行。`-WriteBaseline` 重刷时豁免不可比，
+  否则刷不出第一条可比基线。
 
 口径与夹具（票 #72）：
 
@@ -104,8 +107,10 @@ pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲
   `visible` / `minimized` / `hidden` / `no-window` / `unknown`，最小化或不可见的样本标可疑，
   汇总 WARN 列出序号。被其他窗口遮挡无法可靠检测，只提示不判定；窗口状态不改任何阈值，
   也不替代 ADR-0006 的锁屏守卫。
-- **自测**（不启应用、秒级）：`tools/perf/verify-sampling-observability.ps1` 验 root=0 / root=2 /
-  组成变化的判定，`tools/perf/verify-tree-composition.ps1` 守 #122 的 NOTE 不污染返回值回归。
+- **自测**（不启应用、秒级，已接在 CI `perf-smoke` job 末尾）：`tools/perf/verify-sampling-observability.ps1`
+  验 root=0 / root=2 / 组成变化的判定（#131），`tools/perf/verify-tree-composition.ps1` 守 #122 的
+  NOTE 不污染返回值回归，`tools/perf/verify-perf-integrity.ps1` 验 #135 的夹具返回类型 /
+  `--open` 落地 / 基线不可比 / `-Force` 路径白名单。三者都用 AST 抽取真实函数，不与实现漂移。
 - **冷启动** = 进程启动到主窗口句柄出现的毫秒数，50ms 轮询。
 - 测量前确定性清理：杀本进程 + 按 `com.buddyx.app` 标识清孤儿 WebView2，避免上一次的残留污染下一次。
 - 多实例、窗口 20s 不出现 → 直接判测量失败（退出码 2），不给可疑数字。
@@ -148,14 +153,16 @@ pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲
 真实判定永远在本地固定环境（≤130MB / ≤1.5s）。
 
 基线文件里记的是**环境类别**（`ci/Windows` vs `local`），不是具体 runner 名——
-托管 runner 的名字每次都不同，拿它做相等判断等于永远不等。跨环境比较只打印参考值、
-不判失败（本地 521ms vs CI 123ms 那种差异是环境，不是回归）；`-WriteBaseline`
-也不会用本地数据覆盖 CI 基线。
+托管 runner 的名字每次都不同，拿它做相等判断等于永远不等。nightly 恒在 CI runner 上跑、
+基线也必须是同类 runner 的产物；若基线 runner 与当前不符（例如误把 `local` 数据提交成基线），
+说明来源错误，nightly 判失败（#135），`-WriteBaseline` 同样拒绝用本地数据覆盖 CI 基线。
+本地 `perf:check` 与 CI 基线之间的数字差异（本地 521ms vs CI 123ms 那种）只作参考记录、
+不判失败——那是环境差异，不是回归。
 
 基线同时记 **scenario**（`idle-typical` / `large-100k`）与 **metricScope**
 （`core-paginated` / `full-functional`）。夹具、口径或开关一变，旧基线的数字就不再可比，
-脚本会跳过相对判定并打 NOTE——所以换夹具或切换口径后必须重测基线，别拿旧数字判回归
-（仓库里现存的 `idle-scaffold` 基线是票 #72 之前量空窗口的产物，属于待替换状态）。
+nightly 会直接判失败（#135）——所以换夹具或切换口径后必须重测基线，别拿旧数字判回归。
+当前基线由 #135 用 `idle-typical` / `full-functional` 口径重刷，带 `metricScope` 字段。
 
 基线必须是**同类 runner 的产物**，否则比较没有意义。建立/刷新基线的流程：
 
@@ -165,7 +172,8 @@ Actions → Perf Nightly → Run workflow → update_baseline = true
 → 人工提交该文件（chore(ci): 刷新性能基线）
 ```
 
-没有基线时 nightly 只记录、不判失败，并在日志里提示——不会因为还没基线就天天红。
+基线缺失 / 不可比 / 超期时 nightly 判失败并打印原因（#135）——相对判定不能形同虚设；
+只有 `-WriteBaseline` 重刷那一次豁免，用于产出第一条可比基线。
 
 ## 5. 供应链
 
