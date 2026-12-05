@@ -5,6 +5,7 @@
     "describe_navigation_target": ["target"],
     "list_directory_page": ["request"],
     "get_entry_icon": ["request"],
+    "get_entry_thumbnail": ["request"],
     "set_watched_directories": ["targets"],
     "probe_conflicts": ["request"],
     "start_file_operation": ["request"],
@@ -19,6 +20,7 @@
   },
   "events": {
     "OPERATION_PROGRESS_EVENT": "buddyx://operation-progress",
-    "DIRECTORY_CHANGED_EVENT": "buddyx://directory-changed"
+    "DIRECTORY_CHANGED_EVENT": "buddyx://directory-changed",
+    "THUMBNAILS_INVALIDATED_EVENT": "buddyx://thumbnails-invalidated"
   }
 }

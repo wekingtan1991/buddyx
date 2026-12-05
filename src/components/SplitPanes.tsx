@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 
-import type { EntryIcon } from "../ipc/contract";
+import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
 import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -18,11 +18,20 @@ export function SplitPanes({
   controller,
   onContextMenuRequest,
   getEntryIcon,
+  getEntryThumbnail,
+  thumbnailsEnabled = false,
+  thumbnailClearNonce = 0,
+  thumbnailReloadNonce = 0,
 }: {
   controller: BrowserController;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：转交给每栏的 FileList，只传不透明 id。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
+  /** 票 #59：缩略图取图与列开关，转交给每栏的 FileList。 */
+  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
+  thumbnailsEnabled?: boolean;
+  thumbnailClearNonce?: number;
+  thumbnailReloadNonce?: number;
 }) {
   const { t } = useTranslation();
 
@@ -63,6 +72,10 @@ export function SplitPanes({
             pane={pane}
             onContextMenuRequest={onContextMenuRequest}
             getEntryIcon={getEntryIcon}
+            getEntryThumbnail={getEntryThumbnail}
+            thumbnailsEnabled={thumbnailsEnabled}
+            thumbnailClearNonce={thumbnailClearNonce}
+            thumbnailReloadNonce={thumbnailReloadNonce}
           />
         </div>
       ))}

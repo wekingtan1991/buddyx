@@ -15,6 +15,8 @@ import type {
   DirTarget,
   EntryIcon,
   EntryIconRequest,
+  EntryThumbnail,
+  EntryThumbnailRequest,
   FileOperationRequest,
   MutationOutcome,
   NavigationTargetView,
@@ -42,6 +44,14 @@ export interface IpcClient {
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage>;
   /** 按不透明条目 id 取一张 Shell 图标；失败由后端标 `isFallback`。 */
   getEntryIcon(request: EntryIconRequest): Promise<EntryIcon>;
+  /** 按不透明条目 id 取一张 Shell 缩略图；无缩略图由后端标 `isFallback`。 */
+  getEntryThumbnail(request: EntryThumbnailRequest): Promise<EntryThumbnail>;
+  /**
+   * 订阅缩略图缓存失效（最小化 / 持续失焦后清空，或窗口回到前台）。
+   *
+   * 前端收到后只丢展示位图，保留「无缩略图」负结果，按可见窗口重新取图。
+   */
+  onThumbnailsInvalidated(listener: (reason: "cleared" | "restored") => void): Promise<UnlistenFn>;
   /** 解析用户原样输入的地址栏文本；路径解析由 Rust 完成。 */
   resolveNavigationTarget(input: string): Promise<NavigationTargetView>;
   /** 把逻辑目标格式化为地址栏显示文本；不访问磁盘。 */
@@ -103,6 +113,19 @@ export const ipcClient: IpcClient = {
     // 只传后端铸造的 id；路径反解与 Shell 调用全在 Rust 专用线程。
     return invoke<EntryIcon>(IPC_COMMANDS.getEntryIcon.name, {
       [IPC_ARGS.request]: request,
+    });
+  },
+
+  getEntryThumbnail(request: EntryThumbnailRequest): Promise<EntryThumbnail> {
+    // 票 #59：请求只有不透明 id，Shell 格式支持面与路径解析都留在 Rust。
+    return invoke<EntryThumbnail>(IPC_COMMANDS.getEntryThumbnail.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  onThumbnailsInvalidated(listener: (reason: "cleared" | "restored") => void): Promise<UnlistenFn> {
+    return listen<"cleared" | "restored">(IPC_EVENTS.thumbnailsInvalidated, (event) => {
+      listener(event.payload);
     });
   },
 

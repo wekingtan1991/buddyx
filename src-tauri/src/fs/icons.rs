@@ -17,78 +17,19 @@
 //! - 只缓存解码后的 RGBA 位图 LRU + 像素预算，不缓存 Shell 原始字节。
 //! - 取图不进 listing 分页；离屏条目既不请求也不驻留。
 
-use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use crate::contract::{
-    DirTarget, EntryIcon, EntryIconRequest, EntrySummary, ICON_CACHE_MAX_PIXELS,
-    ICON_REGISTRY_CAPACITY, IpcError,
+use crate::contract::{DirTarget, EntryIcon, EntryIconRequest, EntrySummary, IpcError};
+use crate::fs::image_support::{
+    BitmapCache, CircuitBreaker, SafetyLimits as IconSafetyLimits, VisibleRegistry,
 };
 use crate::fs::{paths, roots};
-
-/// 取图安全阈值（票 #156）。数值按本机实测校准，见 PR 说明。
-struct IconSafetyLimits {
-    /// 排队等待上限：超过即降级，不计入执行超时。
-    queue_wait: Duration,
-    /// 单次 Shell 执行上限：超过计一次执行超时。
-    execution: Duration,
-    /// 连续超时达该值即熔断整批。
-    consecutive_timeouts: usize,
-}
-
-impl Default for IconSafetyLimits {
-    fn default() -> Self {
-        Self {
-            queue_wait: Duration::from_secs(10),
-            execution: Duration::from_secs(2),
-            consecutive_timeouts: 3,
-        }
-    }
-}
-
-/// 熔断状态：执行超时与排队超时分开计数，互不冒充。
-#[derive(Default)]
-struct CircuitBreaker {
-    consecutive_execution_timeouts: usize,
-    consecutive_queue_timeouts: usize,
-    open: bool,
-}
-
-impl CircuitBreaker {
-    fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// 任务已出队：排队是健康的，清掉排队超时累计。
-    fn note_dequeued(&mut self) {
-        self.consecutive_queue_timeouts = 0;
-    }
-
-    /// 一次完整取图结束：两类连续超时都归零。
-    fn note_success(&mut self) {
-        self.consecutive_execution_timeouts = 0;
-        self.consecutive_queue_timeouts = 0;
-    }
-
-    fn note_execution_timeout(&mut self, threshold: usize) {
-        self.consecutive_execution_timeouts = self.consecutive_execution_timeouts.saturating_add(1);
-        self.open |= self.consecutive_execution_timeouts >= threshold;
-    }
-
-    fn note_queue_timeout(&mut self, threshold: usize) {
-        self.consecutive_queue_timeouts = self.consecutive_queue_timeouts.saturating_add(1);
-        // 单线程 worker 连续排队超时说明前序调用已占死该线程；即便无法归因
-        // 为执行超时，也必须停批，否则后续请求会无限排队。
-        self.open |= self.consecutive_queue_timeouts >= threshold;
-    }
-}
 
 /// 一次取图任务；`reply` 为 `None` 表示占位、取图失败或无图标。
 struct IconJob {
@@ -125,7 +66,7 @@ impl IconExtractor for ShellIconExtractor {
 /// 由 `AppState` 以 `Arc` 持有；命令层只经 `icon()` 访问，不直接碰缓存结构。
 pub struct IconService {
     registry: Mutex<VisibleRegistry>,
-    cache: Mutex<BitmapCache>,
+    cache: Mutex<BitmapCache<EntryIcon>>,
     worker: Mutex<Option<Sender<IconJob>>>,
     breaker: Mutex<CircuitBreaker>,
     limits: IconSafetyLimits,
@@ -245,7 +186,7 @@ impl IconService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_cache(&self) -> MutexGuard<'_, BitmapCache> {
+    fn lock_cache(&self) -> MutexGuard<'_, BitmapCache<EntryIcon>> {
         self.cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -285,107 +226,15 @@ fn fallback(entry_id: &str) -> EntryIcon {
     }
 }
 
-/// 可见页登记表：只记后端下发过的条目，FIFO 淘汰最旧的一批。
-///
-/// #101 退役的全量句柄表容量是 2 万且会被 10 万次扫描冲掉；这里只登记每页
-/// 200 条、总容量 2048，覆盖前端的 8 页缓存窗口，内存量级只有几十 KiB。
-struct VisibleRegistry {
-    paths: HashMap<String, PathBuf>,
-    order: VecDeque<String>,
-}
-
-impl VisibleRegistry {
-    fn new() -> Self {
-        Self {
-            paths: HashMap::with_capacity(ICON_REGISTRY_CAPACITY),
-            order: VecDeque::with_capacity(ICON_REGISTRY_CAPACITY),
-        }
-    }
-
-    fn insert(&mut self, id: String, path: PathBuf) {
-        if self.paths.contains_key(&id) {
-            return;
-        }
-        while self.order.len() >= ICON_REGISTRY_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.paths.remove(&oldest);
-            }
-        }
-        self.order.push_back(id.clone());
-        self.paths.insert(id, path);
-    }
-
-    fn get(&self, id: &str) -> Option<PathBuf> {
-        self.paths.get(id).cloned()
-    }
-
-    fn remove(&mut self, id: &str) {
-        if self.paths.remove(id).is_some()
-            && let Some(position) = self.order.iter().position(|key| key == id)
-        {
-            self.order.remove(position);
-        }
-    }
-}
-
-/// 解码位图 LRU：按像素而非条目数设预算，避免一张大图吃满内存。
-struct BitmapCache {
-    icons: HashMap<String, Arc<EntryIcon>>,
-    order: VecDeque<String>,
-    pixels: usize,
-}
-
-impl BitmapCache {
-    fn new() -> Self {
-        Self {
-            icons: HashMap::new(),
-            order: VecDeque::new(),
-            pixels: 0,
-        }
-    }
-
-    fn get(&mut self, id: &str) -> Option<Arc<EntryIcon>> {
-        let icon = self.icons.get(id).cloned()?;
-        if let Some(position) = self.order.iter().position(|key| key == id)
-            && let Some(key) = self.order.remove(position)
-        {
-            self.order.push_back(key);
-        }
-        Some(icon)
-    }
-
-    fn insert(&mut self, icon: Arc<EntryIcon>) {
-        let pixels = icon.width as usize * icon.height as usize;
-        if pixels == 0 || pixels > ICON_CACHE_MAX_PIXELS {
-            return;
-        }
-        if let Some(previous) = self.icons.remove(&icon.entry_id) {
-            self.pixels -= previous.width as usize * previous.height as usize;
-            if let Some(position) = self.order.iter().position(|key| key == &icon.entry_id) {
-                self.order.remove(position);
-            }
-        }
-        self.pixels += pixels;
-        self.order.push_back(icon.entry_id.clone());
-        self.icons.insert(icon.entry_id.clone(), icon);
-
-        while self.pixels > ICON_CACHE_MAX_PIXELS {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(evicted) = self.icons.remove(&oldest) {
-                self.pixels -= evicted.width as usize * evicted.height as usize;
-            }
-        }
-    }
-}
-
+/// 解码位图 LRU 与可见页登记表已抽到 `fs::image_support`，与缩略图共用同一套
+/// 有界结构（票 #59）；这里只保留图标自己的 Shell 取图与降级逻辑。
+/// 专用 STA 单元的 COM 初始化守卫；缩略图管线复用同一套线程模型（票 #59）。
 #[cfg(windows)]
-struct ComApartment(bool);
+pub(crate) struct ComApartment(bool);
 
 #[cfg(windows)]
 impl ComApartment {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
         let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
@@ -581,9 +430,10 @@ unsafe fn draw_icon_rgba(icon: *mut c_void) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use super::*;
-    use crate::contract::EntryKind;
+    use crate::contract::{EntryKind, ICON_CACHE_MAX_PIXELS, ICON_REGISTRY_CAPACITY};
 
     const ID: &str = "a1b2c3d4e5f60718";
 
@@ -864,8 +714,8 @@ mod tests {
             cache.insert(icon(&format!("{index:016x}"), small));
         }
 
-        assert!(cache.pixels <= ICON_CACHE_MAX_PIXELS);
-        assert_eq!(cache.icons.len(), budget);
+        assert!(cache.total_pixels() <= ICON_CACHE_MAX_PIXELS);
+        assert_eq!(cache.image_count(), budget);
         assert!(
             cache.get("0000000000000000").is_none(),
             "最旧的位图必须被驱逐"
@@ -900,7 +750,7 @@ mod tests {
         for index in 0..ICON_REGISTRY_CAPACITY + 5 {
             registry.insert(format!("{index:016x}"), PathBuf::from("placeholder"));
         }
-        assert_eq!(registry.paths.len(), ICON_REGISTRY_CAPACITY);
+        assert_eq!(registry.path_count(), ICON_REGISTRY_CAPACITY);
         assert!(registry.get("0000000000000000").is_none());
         assert!(
             registry

@@ -28,6 +28,8 @@
 | `list_directory_page`        | 按页枚举：后端扫描 + 排序 + 分页，返回 `DirListingPage`                                             |
 | `resolve_navigation_target`  | 解析地址栏里用户原样输入的文本，返回 `NavigationTargetView`                                         |
 | `describe_navigation_target` | 把逻辑目标格式化为地址栏显示文本，不访问磁盘                                                        |
+| `get_entry_icon`             | 按条目 id 取一张 Shell 图标（票 #14）；请求只有不透明 id                                            |
+| `get_entry_thumbnail`        | 按条目 id 取一张 Shell 缩略图（票 #59）；列表可选列默认关闭，只服务可见窗口                         |
 | `probe_conflicts`            | 提交前只读探测同名冲突 + 目标介质，返回 `ConflictProbe`                                             |
 | `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执                                           |
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效                                                     |
@@ -54,6 +56,14 @@
 - **UNC 是一等根**（票 #55）：`\\server\share\...`（含 `\\?\UNC\server\share\...`）解析成 `unc-<十六进制>` 根标识 + 相对片段；标识由 `server\share` 小写归一后逐字节编码而来，纯 ASCII、可逆，同一共享只有一份标识（大小写不敏感）。`\` 与 `:` 不会出现在标识里——标识仍然不是路径。
 - **根描述符**：`RootDescriptor` 带 `kind`（`drive` / `unc`），前端按 kind 选文案模板，不解析 `id`。UNC 根是用户临时敲进来的，启动根清单里没有它，所以 `NavigationTargetView.root` 会随每次导航结果下发根描述符，前端据此登记（会话内有效；跨重启的「最近 UNC 根」属持久化票 #73）。
 - **启动参数**（票 #72 / #129）：`--open <path>` 与地址栏同一性质——Rust 用同一条 `roots::resolve_input` 解析出 `DirTarget`，经 `get_browser_home.initialTarget` 交给前端；参数写错只降级回默认首页并留诊断，不让应用打不开。多目录启动随 N 栏形态（#61）再做，当前只取第一个。`--no-entry-icons` 是性能度量开关（核心分页口径）：经 `AppState` 变成 WebView 初始化脚本，让前端不请求图标；它**不新增 IPC 命令、不改命令名 / 参数键 / DTO**，类型映射字形照常显示（ADR-0007）。
+
+## 缩略图管线（票 #59）
+
+- **请求只有不透明 id**：`EntryThumbnailRequest { entryId }`；没有路径、目录目标、名称片段，也没有扩展名 / MIME 字段——Shell 支持面（jpg / png / webp / gif / heic 等）由 Shell 决定，前端不判断。结果 `EntryThumbnail { entryId, width, height, rgba, isFallback }` 与图标同形但像素预算单列（ADR-0007）。
+- **可见窗口按需**：`list_directory_page` 下发一页时，后端同时为页内非占位文件登记 id → 路径；前端只把虚拟器可见 id 交给 `get_entry_thumbnail`。滚出视口的 id 不再请求、不渲染；列表缩略图列默认关闭，核心分页口径（`--no-entry-icons`）下即便用户开启也不取图。
+- **护栏复用**：与图标共用 `fs::image_support` 的可见登记表、按像素 LRU 与 #156 排队 / 执行分段超时 + 连续 3 次熔断；取图前用 `fs::paths::is_placeholder()` 二次核验，占位文件永不发起内容读取型取图。
+- **无缩略图负结果**：Shell 明确没给位图时记负结果；`isFallback` 的条目前端渲染类型映射字形，不空块。负结果与像素分离：最小化 / 持续失焦只丢像素，回前台也不重试已知失败项。
+- **事件**：`buddyx://thumbnails-invalidated` 下发 `"cleared"`（像素已清空，前端只丢展示表）或 `"restored"`（回到前台，前端按当前可见窗口重新取图）。不新增取图命令，事件不带路径。触发条件与 ADR-0006 有效度量会话（解锁 + 窗口可见 + 前台）互斥。
 
 ## 撤销与变更（票 #11）
 

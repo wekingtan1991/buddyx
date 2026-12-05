@@ -10,8 +10,9 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryIcon, EntryKind, EntrySummary, SortKey } from "../ipc/contract";
+import type { EntryIcon, EntryKind, EntrySummary, EntryThumbnail, SortKey } from "../ipc/contract";
 import { useEntryIcons } from "../features/browser/useEntryIcons";
+import { useEntryThumbnails } from "../features/browser/useEntryThumbnails";
 import {
   entryAt,
   isIndexSelected,
@@ -90,9 +91,14 @@ export interface GridTracks {
  * 运行时拼接的 `grid-cols-[...]` 不会被 Tailwind 生成，必须以内联
  * gridTemplateColumns 落地，否则 computed 值为单列、列标签竖排。
  */
-export function gridTracks(tier: ColumnTier, floorName: boolean): GridTracks {
+export function gridTracks(
+  tier: ColumnTier,
+  floorName: boolean,
+  thumbnailsEnabled = false,
+): GridTracks {
   const nameTrack = floorName ? "minmax(9rem,1fr)" : "minmax(0,1fr)";
-  const tracks = [nameTrack, ...TIER_TRACKS[tier]];
+  // 缩略图列默认关闭；开启时前置固定轨道，表头 / 行 / 骨架共用同一份解析结果。
+  const tracks = [...(thumbnailsEnabled ? ["2.5rem"] : []), nameTrack, ...TIER_TRACKS[tier]];
   return {
     className: `grid grid-cols-[${tracks.join("_")}] items-center gap-3`,
     style: { gridTemplateColumns: tracks.join(" ") },
@@ -151,11 +157,23 @@ export function FileList({
   pane,
   onContextMenuRequest,
   getEntryIcon,
+  getEntryThumbnail,
+  thumbnailsEnabled = false,
+  thumbnailClearNonce = 0,
+  thumbnailReloadNonce = 0,
 }: {
   pane: PaneController;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：按条目 id 取 Shell 图标；不传时保持类型映射字形（测试/无图标环境）。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
+  /** 票 #59：按条目 id 取 Shell 缩略图；可选列关闭时不传。 */
+  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
+  /** 票 #59：列表可选缩略图列，默认关闭（用户拍板）。 */
+  thumbnailsEnabled?: boolean;
+  /** 最小化 / 持续失焦后像素清空的自增序号。 */
+  thumbnailClearNonce?: number;
+  /** 恢复前台后重新取图的自增序号。 */
+  thumbnailReloadNonce?: number;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
@@ -170,7 +188,7 @@ export function FileList({
   const visibility = TIER_VISIBILITY[tier];
   // 极窄档（<168px）放开名称下限；其余档保 9rem。
   const floorName = containerWidth === null || containerWidth >= NAME_FLOOR_MIN_PX;
-  const grid = gridTracks(tier, floorName);
+  const grid = gridTracks(tier, floorName, thumbnailsEnabled);
   const { state, tabId, trackScroll } = pane;
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
@@ -196,6 +214,13 @@ export function FileList({
     .map((item) => entryAt(state.pages, item.index)?.id)
     .filter((id): id is string => id !== undefined);
   const iconUrls = useEntryIcons(getEntryIcon, visibleIds);
+  const thumbnailUrls = useEntryThumbnails(
+    getEntryThumbnail,
+    visibleIds,
+    thumbnailsEnabled,
+    thumbnailClearNonce,
+    thumbnailReloadNonce,
+  );
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index : 0;
   const lastVisible = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : 0;
   const { ensurePages, retryNonce } = pane;
@@ -359,6 +384,11 @@ export function FileList({
           paddingRight: "calc(0.75rem + var(--list-gutter))",
         }}
       >
+        {thumbnailsEnabled ? (
+          <div data-column="thumbnail" className="truncate">
+            <span title={t("browser.columns.thumbnail")}>{t("browser.columns.thumbnail")}</span>
+          </div>
+        ) : null}
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
           const indicator = active ? (state.sort.direction === "asc" ? "↑" : "↓") : "";
@@ -455,6 +485,8 @@ export function FileList({
                       <EntryRow
                         entry={entry}
                         iconUrl={iconUrls.get(entry.id)}
+                        thumbnailUrl={thumbnailUrls.get(entry.id)}
+                        thumbnailsEnabled={thumbnailsEnabled}
                         index={item.index}
                         total={state.total}
                         selected={selected}
@@ -478,6 +510,7 @@ export function FileList({
                         className={`${grid.className} row-height-token px-3`}
                         style={grid.style}
                       >
+                        {thumbnailsEnabled ? <div className="skeleton size-8 rounded" /> : null}
                         <div className="skeleton h-3 w-2/5 rounded" />
                         <div
                           className={`skeleton h-3 w-20 rounded ${
@@ -510,6 +543,8 @@ export function FileList({
 function EntryRow({
   entry,
   iconUrl,
+  thumbnailUrl,
+  thumbnailsEnabled,
   index,
   total,
   selected,
@@ -526,6 +561,10 @@ function EntryRow({
   entry: EntrySummary;
   /** Shell 图标 data URL；缺省 / 降级时渲染类型映射字形。 */
   iconUrl: string | undefined;
+  /** Shell 缩略图 data URL；缺省 / 降级时渲染类型映射字形（不空块）。 */
+  thumbnailUrl: string | undefined;
+  /** 可选缩略图列是否开启。 */
+  thumbnailsEnabled: boolean;
   index: number;
   total: number;
   selected: boolean;
@@ -576,6 +615,23 @@ function EntryRow({
       className={`${grid.className} row-height-token cursor-default px-3 text-body hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
       style={grid.style}
     >
+      {thumbnailsEnabled ? (
+        <div data-column="thumbnail" className="flex min-w-0 items-center justify-center">
+          {thumbnailUrl ? (
+            <img
+              data-shell-thumbnail="true"
+              src={thumbnailUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="size-8 shrink-0 rounded object-contain"
+            />
+          ) : (
+            // 无缩略图 / 取图失败一律显示类型图标，绝不闪空块（票 #59）。
+            <EntryGlyph kind={entry.kind} />
+          )}
+        </div>
+      ) : null}
       <div data-column="name" className="flex min-w-0 items-center gap-2">
         {iconUrl ? (
           <img

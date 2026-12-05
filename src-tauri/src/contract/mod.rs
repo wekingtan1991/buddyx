@@ -256,11 +256,59 @@ pub struct EntryIcon {
     pub is_fallback: bool,
 }
 
+/// 取缩略图请求：与取图标同构，只带不透明条目 id（票 #59）。
+///
+/// 红线不变（coding-standards §7）：没有路径、没有目录目标、没有名称片段。
+/// Shell 支持面（jpg / png / webp / gif / heic 等）由 Shell 决定，请求里没有
+/// 扩展名或 MIME 字段；后端从可见页登记表反解路径。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryThumbnailRequest {
+    /// 后端铸造的不透明条目 id（`mint_entry_id` 产出的 16 位十六进制）。
+    pub entry_id: String,
+}
+
+impl EntryThumbnailRequest {
+    /// 与图标请求同一套 id 形状校验：16 位十六进制，路径样式字符串一律违规。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.entry_id.len() != 16 || !self.entry_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(IpcError::contract_violation("ipc.error.entryIdInvalid"));
+        }
+        Ok(())
+    }
+}
+
+/// 缩略图取图结果：形状与 `EntryIcon` 一致但预算单列（ADR-0007）。
+///
+/// `is_fallback: true` 时 `rgba` 为空，前端渲染类型映射字形——不空块、不闪空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryThumbnail {
+    pub entry_id: String,
+    /// 位图边长（像素）；降级时为 0。
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8888 像素，自上而下；降级时为空。
+    pub rgba: Vec<u8>,
+    /// 提取失败 / 无缩略图：前端回退到类型映射占位。
+    pub is_fallback: bool,
+}
+
 /// Shell 小图标边长（像素），与 Explorer 列表视图同档。
 pub const ICON_SIZE_PX: u32 = 16;
 
-/// 解码位图 LRU 的像素预算（1,048,576 像素 = 4 MiB RGBA）。
+/// Shell 缩略图边长（像素）：列表可选缩略图列同档，Shell 负责缩放（票 #59）。
+pub const THUMBNAIL_SIZE_PX: u32 = 64;
+
+/// 图标解码位图 LRU 的像素预算（1,048,576 像素 = 4 MiB RGBA）。
 pub const ICON_CACHE_MAX_PIXELS: usize = 1_048_576;
+
+/// 缩略图解码位图 LRU 的像素预算（262,144 像素 = 1 MiB RGBA = 64 张 64×64）。
+///
+/// ADR-0007 要求图标与缩略图预算单列：本预算只覆盖可见窗口附近的位图，不进
+/// 150MB 核心分页口径；全功能口径下另作观测留痕。
+pub const THUMBNAIL_CACHE_MAX_PIXELS: usize = 262_144;
 
 /// 可见页登记表的容量：只登记真正下发过的条目，不是整目录的全量句柄表。
 pub const ICON_REGISTRY_CAPACITY: usize = 2048;

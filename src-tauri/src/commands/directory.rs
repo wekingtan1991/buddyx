@@ -56,6 +56,7 @@ pub async fn list_directory_page(
 ) -> Result<DirListingPage, IpcError> {
     let listings = Arc::clone(&state.listings);
     let icons = Arc::clone(&state.icons);
+    let thumbnails = Arc::clone(&state.thumbnails);
     let target = request.target.clone();
     tauri::async_runtime::spawn_blocking(move || listings.page(&request))
         .await
@@ -63,6 +64,9 @@ pub async fn list_directory_page(
         .inspect(|page| {
             // 只为真正下发的可见页登记 id → 路径；离屏条目不在登记表里，
             // 前端也就不会为它发起取图（ADR-0005：不为整目录持有句柄）。
+            // 图标与缩略图共用这份可见窗口语义，但各自维护独立登记表与缓存
+            // （票 #59；ADR-0007 要求两条预算单列）。
             icons.register_visible(&target, &page.entries);
+            thumbnails.register_visible(&target, &page.entries);
         })
 }

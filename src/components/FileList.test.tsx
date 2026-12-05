@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../i18n";
-import type { EntryIcon, EntrySummary, SortKey } from "../ipc/contract";
+import type { EntryIcon, EntrySummary, EntryThumbnail, SortKey } from "../ipc/contract";
 import { initialBrowserState, type BrowserState } from "../features/browser/browserState";
 import type { PaneController } from "../features/browser/useDirectoryBrowser";
 import { FileList, gridTracks, tierForWidth } from "./FileList";
@@ -593,6 +593,77 @@ describe("真实 Shell 图标（票 #14）", () => {
 
     await waitFor(() => expect(getEntryIcon).toHaveBeenCalledOnce());
     expect(document.querySelector("[data-shell-icon]")).toBeNull();
+    expect(screen.getByText("a.txt")).not.toBeNull();
+  });
+});
+
+describe("列表可选缩略图列（票 #59）", () => {
+  const shellThumbnail = (entryId: string): EntryThumbnail => ({
+    entryId,
+    width: 1,
+    height: 1,
+    rgba: [12, 34, 56, 255],
+    isFallback: false,
+  });
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: () => ({
+        createImageData: (width: number, height: number) => ({
+          data: new Uint8ClampedArray(width * height * 4),
+        }),
+        putImageData: vi.fn(),
+      }),
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, "toDataURL", {
+      configurable: true,
+      value: () => "data:image/png;base64,THUMB",
+    });
+  });
+
+  it("默认关闭时不渲染该列，也不加轨道", () => {
+    const grid = gridTracks("full", true);
+    expect(grid.style.gridTemplateColumns).toBe("minmax(9rem,1fr) 9.5rem 6.5rem 5.5rem");
+    render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+    expect(document.querySelector('[data-column="thumbnail"]')).toBeNull();
+  });
+
+  it("开启后表头与行共用同一份轨道，可见行以 data URL 出图", async () => {
+    const get = vi.fn((entryId: string) => Promise.resolve(shellThumbnail(entryId)));
+    const grid = gridTracks("full", true, true);
+    expect(grid.style.gridTemplateColumns).toBe("2.5rem minmax(9rem,1fr) 9.5rem 6.5rem 5.5rem");
+
+    render(
+      <FileList
+        pane={paneWith(stateWithEntry(), () => undefined)}
+        getEntryThumbnail={get}
+        thumbnailsEnabled
+      />,
+    );
+    await waitFor(() => expect(document.querySelector("[data-shell-thumbnail]")).not.toBeNull());
+    expect(get).toHaveBeenCalledWith("file-a");
+    expect(get.mock.calls[0]).toHaveLength(1);
+    expect(document.querySelector("[data-shell-thumbnail]")?.getAttribute("src")).toBe(
+      "data:image/png;base64,THUMB",
+    );
+    expect(normalizedTracks(listHeader())).toBe(normalizedTracks(row()));
+  });
+
+  it("无缩略图时显示类型字形，不闪空块", async () => {
+    const get = vi.fn((entryId: string): Promise<EntryThumbnail> =>
+      Promise.resolve({ entryId, width: 0, height: 0, rgba: [], isFallback: true }),
+    );
+    render(
+      <FileList
+        pane={paneWith(stateWithEntry(), () => undefined)}
+        getEntryThumbnail={get}
+        thumbnailsEnabled
+      />,
+    );
+    await waitFor(() => expect(get).toHaveBeenCalledOnce());
+    expect(document.querySelector("[data-shell-thumbnail]")).toBeNull();
+    expect(document.querySelector('[data-column="thumbnail"] svg')).not.toBeNull();
     expect(screen.getByText("a.txt")).not.toBeNull();
   });
 });
