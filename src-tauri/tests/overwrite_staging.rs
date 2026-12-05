@@ -16,7 +16,7 @@ use buddyx_lib::contract::{
     UndoKind,
 };
 use buddyx_lib::fs::operations::{self, OverwriteBackup, ResolvedEntry};
-use buddyx_lib::fs::staging::StagingArea;
+use buddyx_lib::fs::staging::{StagingArea, current_session_id, session_root_in};
 use buddyx_lib::undo::{self, OverwrittenItem, UndoAction, UndoService, UndoStep};
 
 fn temp_dir() -> tempfile::TempDir {
@@ -307,8 +307,10 @@ fn undo_of_overwritten_file_reports_not_in_staging_after_session_clear() {
         .stage("op#0", &file, "x.txt", EntryKind::File)
         .expect("暂存成功");
 
-    // 模拟会话重启：整个暂存区被清空，撤销栈却还留有步骤。
-    staging.clear_session().expect("清空会话");
+    // 模拟新进程：换到新的会话根，旧会话账本读不到，备份自然撤不回来。
+    let base = dir.path();
+    let next = StagingArea::with_root(base.join(current_session_id())).expect("新会话暂存区");
+    next.clear_session().expect("清理残留会话");
     let report = undo::apply(
         UndoStep::restore_overwritten(vec![OverwrittenItem {
             staging_key: "op#0".to_owned(),
@@ -316,7 +318,7 @@ fn undo_of_overwritten_file_reports_not_in_staging_after_session_clear() {
             name: "x.txt".to_owned(),
             kind: EntryKind::File,
         }]),
-        &staging,
+        &next,
     );
 
     assert_eq!(report.completed, 0);
@@ -547,5 +549,102 @@ fn staging_eviction_degrades_the_undo_step_that_referenced_the_backup() {
             .restore("op#0", &dir.path().join("gone.txt"))
             .is_err(),
         "备份确实已被淘汰"
+    );
+}
+
+#[cfg(windows)]
+const CHILD_MODE_ENV: &str = "BUDDYX_STAGING_TEST_CHILD_MODE";
+#[cfg(windows)]
+const CHILD_A_ID_ENV: &str = "BUDDYX_STAGING_TEST_A_ID";
+#[cfg(windows)]
+const CHILD_A_PAYLOAD_ENV: &str = "BUDDYX_STAGING_TEST_A_PAYLOAD";
+
+/// 由父测试用 `current_exe()` 真实拉起的第二个进程；只在这个模式下做事。
+#[cfg(windows)]
+#[test]
+fn staging_two_process_child() {
+    let Ok(mode) = std::env::var(CHILD_MODE_ENV) else {
+        return;
+    };
+    if mode != "clear" {
+        return;
+    }
+
+    // 子进程走生产的 default_root()（LOCALAPPDATA 被父进程指向夹具目录）。
+    let staging = StagingArea::with_root(StagingArea::default_root()).expect("子进程暂存区");
+    staging.clear_session().expect("子进程启动清理");
+
+    let a_id = std::env::var(CHILD_A_ID_ENV).expect("进程 A 的会话 id");
+    let a_payload = std::env::var(CHILD_A_PAYLOAD_ENV).expect("进程 A 的备份路径");
+    assert_ne!(a_id, current_session_id(), "两个实例必须有不同会话 id");
+    assert!(
+        Path::new(&a_payload).exists(),
+        "进程 B 启动不得清掉进程 A 的备份"
+    );
+}
+
+/// 票 #133 验收①：进程 A 覆盖 → 进程 B 真实启动 → 进程 A 撤销成功还原。
+#[cfg(windows)]
+#[test]
+fn a_second_process_starting_does_not_destroy_the_first_process_backup() {
+    let dir = temp_dir();
+    let local = dir.path().join("localappdata");
+    let base = local.join("buddyx").join("staging");
+    std::fs::create_dir_all(&base).expect("暂存基目录");
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new content").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old content").expect("旧文件");
+
+    // A 的会话根与生产 default_root() 完全同构，基目录指向夹具。
+    let staging_a = StagingArea::with_root(session_root_in(&base)).expect("进程 A");
+    let outcome = run_overwrite(
+        "op-dual",
+        entry("报告.txt", &source, &destination),
+        &staging_a,
+    );
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    let backup = outcome.completed_entries[0]
+        .staged
+        .as_ref()
+        .expect("暂存备份")
+        .clone();
+
+    let child = std::process::Command::new(std::env::current_exe().expect("测试可执行文件"))
+        .arg("--exact")
+        .arg("staging_two_process_child")
+        .arg("--nocapture")
+        .env(CHILD_MODE_ENV, "clear")
+        .env("LOCALAPPDATA", &local)
+        .env(CHILD_A_ID_ENV, current_session_id())
+        .env(CHILD_A_PAYLOAD_ENV, backup.data_dir.join("payload"))
+        .output()
+        .expect("拉起真实第二进程");
+    assert!(
+        child.status.success(),
+        "第二进程失败: {}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    let report = undo::apply(
+        UndoStep::restore_overwritten(vec![OverwrittenItem {
+            staging_key: backup.key,
+            path: backup.original_path,
+            name: backup.name,
+            kind: backup.kind,
+        }]),
+        &staging_a,
+    );
+    assert_eq!(report.completed, 1, "B 启动后 A 仍必须能撤销");
+    assert_eq!(report.skipped, 0);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).unwrap(),
+        b"new content"
+    );
+    assert_eq!(
+        std::fs::read(destination.join("报告 (冲突恢复).txt")).unwrap(),
+        b"old content"
     );
 }

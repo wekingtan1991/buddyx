@@ -18,7 +18,7 @@ pub struct AppState {
     pub operations: Arc<OperationRegistry>,
     /// 撤销栈：按窗口标签隔离（ADR-0003 补充决策）。
     pub undo: Arc<UndoService>,
-    /// 覆盖撤销暂存区：会话内有效，启动时清空（票 #12）。
+    /// 覆盖撤销暂存区：按进程隔离的会话根，启动时只清其它残留会话（票 #12 / #133）。
     pub staging: Arc<StagingArea>,
     /// 启动参数 `--open` 指定的初始目录（票 #72）；`None` 时用默认首页。
     ///
@@ -39,7 +39,8 @@ impl AppState {
                 StagingArea::disabled()
             }
         };
-        // 会话内语义：每次启动丢弃上一会话残留（撤销栈同样不跨重启）。
+        // 会话内语义：启动时只丢弃其它进程已退出的旧会话残留，不动本会话备份
+        //（票 #133；撤销栈同样不跨重启）。
         if let Err(error) = staging.clear_session() {
             eprintln!("[buddyx][staging] session clear failed: {error:?}");
         }
