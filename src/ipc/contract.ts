@@ -159,6 +159,27 @@ export interface EntryIcon {
   isFallback: boolean;
 }
 
+/**
+ * 缩略图取图请求（票 #59）：与图标同构，只有不透明条目 id。
+ *
+ * Shell 支持面（jpg / png / webp / gif / heic 等）由 Shell 决定，前端不传
+ * 扩展名 / 路径 / 格式字段（coding-standards §7）。
+ */
+export interface EntryThumbnailRequest {
+  entryId: string;
+}
+
+/** 缩略图结果：像素预算单列（ADR-0007）；降级时回退类型映射字形。 */
+export interface EntryThumbnail {
+  entryId: string;
+  /** 位图边长（像素）；降级时为 0。 */
+  width: number;
+  height: number;
+  /** RGBA8888 像素，自上而下；降级时为空。 */
+  rgba: number[];
+  isFallback: boolean;
+}
+
 export interface DirListingPage {
   entries: EntrySummary[];
   /** 当前目录条目总数；有过滤词时是命中数。 */

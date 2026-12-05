@@ -60,6 +60,44 @@ function App({ client = ipcClient }: AppProps) {
   // 票 129：核心分页口径下启动脚本关掉取图；不传回调时列表保持类型映射字形。
   const entryIconsEnabled = areEntryIconsEnabled();
   const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
+  // 票 #59：列表缩略图列默认关闭；核心分页口径（--no-entry-icons）下同样不取图。
+  const [thumbnailsEnabled, setThumbnailsEnabled] = useState(false);
+  const [thumbnailClearNonce, setThumbnailClearNonce] = useState(0);
+  const [thumbnailReloadNonce, setThumbnailReloadNonce] = useState(0);
+  const entryThumbnailsEnabled = entryIconsEnabled && thumbnailsEnabled;
+  const getEntryThumbnail = useCallback(
+    (entryId: string) => client.getEntryThumbnail({ entryId }),
+    [client],
+  );
+
+  // 最小化 / 持续失焦只丢像素；恢复前台才让可见窗口重新取图。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let active = true;
+    void client
+      .onThumbnailsInvalidated((reason) => {
+        if (!active) {
+          return;
+        }
+        if (reason === "cleared") {
+          setThumbnailClearNonce((nonce) => nonce + 1);
+        } else {
+          setThumbnailReloadNonce((nonce) => nonce + 1);
+        }
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 订阅失败只影响「回前台立即重取」，不影响浏览本身。
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [client]);
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -252,7 +290,13 @@ function App({ client = ipcClient }: AppProps) {
       />
       <header className="flex shrink-0 items-center gap-3 overflow-hidden border-b border-border bg-surface-raised px-3 py-2 text-body">
         <span className="shrink-0 text-body font-semibold tracking-tight">{t("app.name")}</span>
-        <Toolbar controller={browser} />
+        <Toolbar
+          controller={browser}
+          thumbnailsEnabled={thumbnailsEnabled}
+          onToggleThumbnails={
+            entryIconsEnabled ? () => setThumbnailsEnabled((enabled) => !enabled) : undefined
+          }
+        />
         <AddressBar controller={browser} />
         <FilterBox controller={browser} />
         <LanguageSwitcher />
@@ -295,12 +339,20 @@ function App({ client = ipcClient }: AppProps) {
               controller={browser}
               onContextMenuRequest={openContextMenu}
               getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+              getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
+              thumbnailsEnabled={entryThumbnailsEnabled}
+              thumbnailClearNonce={thumbnailClearNonce}
+              thumbnailReloadNonce={thumbnailReloadNonce}
             />
           ) : (
             <FileList
               pane={browser.panes[0]}
               onContextMenuRequest={openContextMenu}
               getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+              getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
+              thumbnailsEnabled={entryThumbnailsEnabled}
+              thumbnailClearNonce={thumbnailClearNonce}
+              thumbnailReloadNonce={thumbnailReloadNonce}
             />
           )}
           <StatusBar controller={browser} />

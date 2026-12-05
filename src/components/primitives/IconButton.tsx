@@ -21,7 +21,7 @@ export function IconButton({
       type={type}
       aria-label={label}
       title={rest.title ?? label}
-      aria-pressed={pressed ? true : undefined}
+      aria-pressed={pressed ?? undefined}
       className={`grid h-7 w-7 shrink-0 place-items-center rounded-md border border-transparent text-text transition-colors duration-[var(--motion-fast)] hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${
         pressed ? "bg-accent-soft text-accent-strong" : ""
       } ${className}`}

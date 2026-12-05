@@ -7,19 +7,22 @@
 use buddyx_lib::contract::{
     BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution, CreateFolderRequest,
     DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DirListingPage, DirListingRequest, DirTarget,
-    DirectoryChange, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, FailureKind,
-    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
-    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
-    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
-    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
-    SortDirection, SortKey, SortSpec, StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES,
-    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewRange,
+    DirectoryChange, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail,
+    EntryThumbnailRequest, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN,
+    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
+    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
+    PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
+    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
+    StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
+    UndoOutcome, UndoState, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
 const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const ICON_REQUEST_FIXTURE: &str = include_str!("fixtures/entry_icon_request.json");
 const ICON_FIXTURE: &str = include_str!("fixtures/entry_icon.json");
+const THUMBNAIL_REQUEST_FIXTURE: &str = include_str!("fixtures/entry_thumbnail_request.json");
+const THUMBNAIL_FIXTURE: &str = include_str!("fixtures/entry_thumbnail.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
@@ -103,6 +106,24 @@ fn sample_icon() -> EntryIcon {
         height: 2,
         rgba: vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+        is_fallback: false,
+    }
+}
+
+fn sample_thumbnail_request() -> EntryThumbnailRequest {
+    EntryThumbnailRequest {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+    }
+}
+
+fn sample_thumbnail() -> EntryThumbnail {
+    EntryThumbnail {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+        width: 2,
+        height: 2,
+        rgba: vec![
+            0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255,
         ],
         is_fallback: false,
     }
@@ -229,6 +250,51 @@ fn icon_request_serialization_matches_snapshot() {
 fn icon_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_icon()).expect("取图结果必须可序列化");
     assert_snapshot(&format!("{json}\n"), ICON_FIXTURE, "entry_icon.json");
+}
+
+#[test]
+fn thumbnail_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_thumbnail_request()).expect("缩略图请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        THUMBNAIL_REQUEST_FIXTURE,
+        "entry_thumbnail_request.json",
+    );
+}
+
+#[test]
+fn thumbnail_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_thumbnail()).expect("缩略图结果必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        THUMBNAIL_FIXTURE,
+        "entry_thumbnail.json",
+    );
+}
+
+#[test]
+fn thumbnail_request_exposes_no_path_field() {
+    // 票 #59 红线：请求只有不透明条目 id，扩展名 / 格式支持面由 Shell 决定。
+    let json = serde_json::to_value(sample_thumbnail_request()).expect("可序列化");
+    let object = json.as_object().expect("缩略图请求必须是对象");
+    assert_eq!(object.len(), 1, "缩略图请求只允许一个 entryId 字段");
+    for key in object.keys() {
+        assert!(
+            !key.to_lowercase().contains("path"),
+            "红线：缩略图请求不得出现路径字段 `{key}`"
+        );
+    }
+    assert_eq!(sample_thumbnail_request().validate(), Ok(()));
+    for smuggled in ["C:\\Users\\a.png", "../secret.png", "folder\\a.png"] {
+        let request = EntryThumbnailRequest {
+            entry_id: smuggled.to_owned(),
+        };
+        assert!(
+            request.validate().is_err(),
+            "路径样式 id 不得伪装：{smuggled}"
+        );
+    }
 }
 
 #[test]
@@ -838,7 +904,8 @@ use std::collections::BTreeMap;
 use buddyx_lib::commands::operations::OPERATION_PROGRESS_EVENT;
 use buddyx_lib::contract::IpcErrorCode;
 use buddyx_lib::{
-    DIRECTORY_CHANGED_EVENT, IPC_COMMANDS, reflected_command_arguments, reflected_command_names,
+    DIRECTORY_CHANGED_EVENT, IPC_COMMANDS, THUMBNAILS_INVALIDATED_EVENT,
+    reflected_command_arguments, reflected_command_names,
 };
 
 const IPC_COMMANDS_FIXTURE: &str = include_str!("fixtures/ipc_commands.json");
@@ -926,6 +993,10 @@ fn ipc_event_names_match_snapshot() {
     assert_eq!(
         events["DIRECTORY_CHANGED_EVENT"].as_str(),
         Some(DIRECTORY_CHANGED_EVENT)
+    );
+    assert_eq!(
+        events["THUMBNAILS_INVALIDATED_EVENT"].as_str(),
+        Some(THUMBNAILS_INVALIDATED_EVENT)
     );
 }
 

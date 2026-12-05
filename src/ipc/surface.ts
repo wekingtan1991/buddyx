@@ -22,6 +22,7 @@ export const IPC_COMMANDS = {
   describeNavigationTarget: { name: "describe_navigation_target", args: [IPC_ARGS.target] },
   listDirectoryPage: { name: "list_directory_page", args: [IPC_ARGS.request] },
   getEntryIcon: { name: "get_entry_icon", args: [IPC_ARGS.request] },
+  getEntryThumbnail: { name: "get_entry_thumbnail", args: [IPC_ARGS.request] },
   setWatchedDirectories: { name: "set_watched_directories", args: [IPC_ARGS.targets] },
   probeConflicts: { name: "probe_conflicts", args: [IPC_ARGS.request] },
   startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },
@@ -43,4 +44,6 @@ export type IpcArgs<K extends IpcCommandKey> = (typeof IPC_COMMANDS)[K]["args"][
 export const IPC_EVENTS = {
   operationProgress: "buddyx://operation-progress",
   directoryChanged: "buddyx://directory-changed",
+  /** 票 #59：缩略图像素缓存被清空 / 窗口回到前台，前端按可见窗口重新取图。 */
+  thumbnailsInvalidated: "buddyx://thumbnails-invalidated",
 } as const;

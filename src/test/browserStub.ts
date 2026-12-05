@@ -13,6 +13,8 @@ import type {
   EntryIcon,
   EntryIconRequest,
   EntrySummary,
+  EntryThumbnail,
+  EntryThumbnailRequest,
   FileOperationRequest,
   IpcError,
   MutationOutcome,
@@ -58,6 +60,12 @@ export class StubIpcClient implements IpcClient {
   readonly iconRequests: string[] = [];
   /** 测试注入的取图结果；缺省一律降级（类型映射字形继续显示）。 */
   iconResult: EntryIcon | null = null;
+  /** 缩略图请求过的条目 id（票 #59：只服务可见窗口，负结果不重复请求）。 */
+  readonly thumbnailRequests: string[] = [];
+  /** 测试注入的缩略图结果；缺省一律降级。 */
+  thumbnailResult: EntryThumbnail | null = null;
+  /** 测试注入的缩略图缓存失效监听器。 */
+  thumbnailsInvalidatedListener: ((reason: "cleared" | "restored") => void) | null = null;
   /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
   progressListener: ((progress: OperationProgress) => void) | null = null;
   /** 设为 true 时进度订阅失败，用于验证轮询兜底（票 #34 第 4 项）。 */
@@ -134,6 +142,29 @@ export class StubIpcClient implements IpcClient {
         isFallback: true,
       },
     );
+  }
+
+  getEntryThumbnail(request: EntryThumbnailRequest): Promise<EntryThumbnail> {
+    this.thumbnailRequests.push(request.entryId);
+    return Promise.resolve(
+      this.thumbnailResult ?? {
+        entryId: request.entryId,
+        width: 0,
+        height: 0,
+        rgba: [],
+        isFallback: true,
+      },
+    );
+  }
+
+  onThumbnailsInvalidated(listener: (reason: "cleared" | "restored") => void): Promise<UnlistenFn> {
+    this.thumbnailsInvalidatedListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+
+  /** 模拟后端推送一次缩略图缓存失效（最小化 / 持续失焦 / 回前台）。 */
+  emitThumbnailsInvalidated(reason: "cleared" | "restored" = "restored"): void {
+    this.thumbnailsInvalidatedListener?.(reason);
   }
 
   /**

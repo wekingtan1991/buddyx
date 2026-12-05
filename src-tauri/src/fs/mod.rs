@@ -5,6 +5,7 @@
 
 pub mod failures;
 pub mod icons;
+pub mod image_support;
 pub mod listing;
 pub mod media;
 pub mod mutations;
@@ -14,5 +15,6 @@ pub mod order;
 pub mod paths;
 pub mod roots;
 pub mod staging;
+pub mod thumbnails;
 pub mod trash;
 pub mod watch;

@@ -88,7 +88,8 @@
       "name": "名称",
       "modified": "修改日期",
       "kind": "类型",
-      "size": "大小"
+      "size": "大小",
+      "thumbnail": "缩略图"
     },
     "sort": {
       "by": "按{{column}}排序"
@@ -107,7 +108,8 @@
       "newFolder": "新建文件夹（Ctrl+Shift+N）",
       "newFolderName": "新建文件夹",
       "delete": "删除到回收站（Del）",
-      "undo": "撤销（Ctrl+Z）"
+      "undo": "撤销（Ctrl+Z）",
+      "thumbnails": "显示缩略图列"
     },
     "rename": {
       "label": "重命名",

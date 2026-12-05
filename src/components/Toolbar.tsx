@@ -4,7 +4,16 @@ import type { BrowserController } from "../features/browser/useDirectoryBrowser"
 import { IconButton, ToolbarPrimitive, ToolbarSeparator } from "./primitives";
 
 /** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
-export function Toolbar({ controller }: { controller: BrowserController }) {
+export function Toolbar({
+  controller,
+  thumbnailsEnabled = false,
+  onToggleThumbnails,
+}: {
+  controller: BrowserController;
+  /** 票 #59：列表可选缩略图列，默认关闭。 */
+  thumbnailsEnabled?: boolean;
+  onToggleThumbnails?: () => void;
+}) {
   const { t } = useTranslation();
   const busy = controller.busy !== null;
   const hasTarget = controller.target !== null;
@@ -72,6 +81,15 @@ export function Toolbar({ controller }: { controller: BrowserController }) {
         >
           ↶
         </NavButton>
+        {onToggleThumbnails ? (
+          <NavButton
+            label={t("browser.actions.thumbnails")}
+            pressed={thumbnailsEnabled}
+            onClick={onToggleThumbnails}
+          >
+            ▦
+          </NavButton>
+        ) : null}
       </div>
     </ToolbarPrimitive>
   );
