@@ -153,6 +153,15 @@ jobs:
         run: |
           ./tools/perf/perf-check.ps1 -Mode ci -IdleSeconds 8 -ResultJsonPath perf-smoke.json
 
+      # #122 / #135：perf 脚本返回流与护栏回归自测（秒级，不启应用）。
+      # 接在冒烟之后：夹具路径再被 NOTE 污染、基线不可比被静默放过、-Force 删盘守卫失效都会红。
+      - name: perf 脚本完整性自测（#122 / #135）
+        shell: pwsh
+        run: |
+          ./tools/perf/verify-tree-composition.ps1
+          ./tools/perf/verify-sampling-observability.ps1
+          ./tools/perf/verify-perf-integrity.ps1
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -15,6 +15,10 @@
 
     生成 10 万空文件在 NTFS 上约 1–3 分钟；掺图片会明显变慢。
 
+    -Force 会递归删除目标目录（#135 安全护栏）：目标必须是 perf 夹具命名白名单
+    内的路径，且不得是盘符根 / 系统目录 / 仓库根；同时必须显式加 -ConfirmForce
+    才真删。缺省不带 -Force 时只在空目录里生成，行为不变。
+
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile large -Path D:\perf-fixture-100k -Images 300 -Executables 50
 
@@ -42,10 +46,57 @@ param(
 
     [int]$ImageHeight = 480,
 
-    [switch]$Force
+    # 目录非空时重建会先递归删除；此开关打开删除。
+    [switch]$Force,
+
+    # -Force 递归删除的二次确认：防止脚本被误用（如 -Path D:\ -Force）清空整盘。
+    [switch]$ConfirmForce
 )
 
 $ErrorActionPreference = "Stop"
+$repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+
+# perf 夹具路径白名单（末段目录名）：只有名字落在白名单里的目录才允许 -Force 递归删除。
+# 参照 clean-test-trash.ps1 的命名锚定：宁可拦错让人工加白名单，不可宽泛匹配误删用户数据。
+$script:FixtureNamePatterns = @(
+    '^typical-\d+$',              # 典型夹具：typical-1000
+    '^large-\d+$',                # 10 万项夹具：large-100000
+    '^buddyx-perf-\d+-\d+$',      # 撤销性能夹具（与 clean-test-trash 同源）
+    '^buddyx-perf-staging-\d+$',
+    '^buddyx-chunk-cal-\d+$',
+    '^buddyx-guard-\d+$'
+)
+
+# #135：纯函数，自测脚本按 AST 抽取它验证 D:\ / 系统目录 / 仓库根被拒、合法夹具放行。
+function Test-FixtureForcePath {
+    param([string]$TargetPath)
+
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return $false }
+    $full = $null
+    try { $full = [System.IO.Path]::GetFullPath($TargetPath) } catch { return $false }
+    $trimmed = $full.TrimEnd('\', '/')
+
+    # 盘符根（D:\）、UNC 共享根本身绝不许递归删。
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ([string]::IsNullOrWhiteSpace($root)) { return $false }
+    if ([string]::Equals($trimmed, $root.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+
+    # 系统目录 / 仓库根及其祖先：无论名字如何都拒绝。
+    $forbidden = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $repoRoot)
+    foreach ($dir in $forbidden) {
+        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        $forbiddenFull = [System.IO.Path]::GetFullPath($dir).TrimEnd('\', '/')
+        if ([string]::Equals($trimmed, $forbiddenFull, [StringComparison]::OrdinalIgnoreCase) -or
+            $trimmed.StartsWith($forbiddenFull + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+
+    # 末段目录名必须命中夹具白名单。
+    $leaf = Split-Path -Path $trimmed -Leaf
+    foreach ($pattern in $script:FixtureNamePatterns) {
+        if ($leaf -match $pattern) { return $true }
+    }
+    return $false
+}
 
 if ($Count -le 0) {
     $Count = switch ($Profile) {
@@ -72,6 +123,15 @@ if ((Test-Path $Path) -and -not $Force) {
 }
 
 if ($Force -and (Test-Path $Path)) {
+    if (-not $ConfirmForce) {
+        Write-Output "ERROR: -Force 递归删除需显式加 -ConfirmForce 二次确认，防止误删（如 -Path D:\ -Force）。"
+        exit 2
+    }
+    if (-not (Test-FixtureForcePath -TargetPath $Path)) {
+        Write-Output "ERROR: 目标路径不在 perf 夹具白名单内，或属于盘符根 / 系统目录 / 仓库根，拒绝递归删除：$Path"
+        Write-Output "      允许的夹具末段名：typical-<N> / large-<N> / buddyx-perf-* 等（见脚本顶部 FixtureNamePatterns）。"
+        exit 2
+    }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
 

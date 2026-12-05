@@ -76,6 +76,9 @@ param(
 
     [double]$MaxRegressionPercent = 80,
 
+    # nightly 基线新鲜度上限（天）：超过即视为不可比、判测量失败（#135）。
+    [int]$BaselineMaxAgeDays = 30,
+
     # 冷启动单次测量噪声大（本机实测 397–565ms 波动），且预算有 3–4 倍余量，
     # 相对比较只适合抓灾难性回退，默认放到 2 倍。
     [double]$MaxColdStartRegressionPercent = 200,
@@ -104,6 +107,11 @@ $defaultMinEntries = if ($Scenario -eq "large") { 50000 } else { 100 }
 if ($MinEntries -lt 0) { $MinEntries = $defaultMinEntries }
 
 function Resolve-FixturePath {
+    # #135：本函数的返回流只允许出现「一个字符串路径」。Write-Output 的进度文本、
+    # 以及 & new-fixture.ps1 的全部 stdout 都会混进返回流，调用方一旦拿到数组，
+    # 后面 ('"{0}"' -f $fixture) 只取首元素 → --open 收到 NOTE 文本 → 应用静默回退
+    # 默认首页（runner 主目录），典型门禁从此量的是错目录。
+    [OutputType([string])]
     param([string]$CurrentScenario)
 
     if ($FixturePath) { return $FixturePath }
@@ -124,11 +132,13 @@ function Resolve-FixturePath {
     $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
     $cache = Join-Path $base "BuddyX\perf-fixtures\typical-1000"
     if (-not (Test-Path -LiteralPath $cache)) {
-        Write-Output "NOTE: 典型夹具不存在，就地生成：$cache"
+        # Write-Host / Write-Warning 走信息流，不进返回值（#122 同类修法）。
+        Write-Host "NOTE: 典型夹具不存在，就地生成：$cache"
         # StrictMode 下 $LASTEXITCODE 在被调脚本正常结束时可能是未定义变量，
         # 先归零再判断：失败路径会 exit 非零，成功路径保持 0。
         $LASTEXITCODE = 0
-        & (Join-Path $PSScriptRoot "new-fixture.ps1") -Profile typical -Path $cache -Images 20 -Executables 5
+        # 被调脚本的 stdout 必须 Out-Host：否则夹具生成的进度文本也会污染返回流。
+        & (Join-Path $PSScriptRoot "new-fixture.ps1") -Profile typical -Path $cache -Images 20 -Executables 5 | Out-Host
         if ($LASTEXITCODE -ne 0) {
             Write-Output "ERROR: 典型夹具生成失败"
             exit 3
@@ -137,8 +147,34 @@ function Resolve-FixturePath {
     return $cache
 }
 
+# #135：调用方必须拿到单个字符串。就算上面某天又冒出新的 stdout 污染，
+# 这里也直接判测量失败（exit 2），绝不拿数组去拼 --open 静默降级。
+function Assert-FixturePathString {
+    param([object]$Value)
+    if ($Value -isnot [string]) { return $null }
+    if ([string]::IsNullOrWhiteSpace([string]$Value)) { return $null }
+    return [string]$Value
+}
+
+# #135：从进程命令行里取回 --open 的值。必须是纯函数，自测脚本按 AST 抽取它，
+# 确保「参数真的进了进程」这一守卫不靠复制粘贴漂移。
+function Get-OpenArgumentFromCommandLine {
+    param([AllowNull()][string]$CommandLine)
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $null }
+    # 兼顾 --open "path" / --open path / --open=path 三种写法。
+    $m = [regex]::Match($CommandLine, '--open(?:=|\s+)(?:"([^"]*)"|(\S+))')
+    if (-not $m.Success) { return $null }
+    if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+    return $m.Groups[2].Value
+}
+
 # ---- 夹具：路径与规模都得可信，否则「测过了」只是自欺 ----
-$fixture = Resolve-FixturePath -CurrentScenario $Scenario
+$fixture = Assert-FixturePathString -Value (Resolve-FixturePath -CurrentScenario $Scenario)
+if ($null -eq $fixture) {
+    Write-Output "ERROR: 夹具路径解析未返回单个字符串（测量失败，exit 2）。"
+    Write-Output "       这是 #135 的返回流污染守卫：宁可判测量失败，也不把 NOTE 文本当 --open 参数。"
+    exit 2
+}
 if (-not (Test-Path -LiteralPath $fixture)) {
     Write-Output "ERROR: 夹具目录不存在：$fixture"
     exit 3
@@ -412,6 +448,52 @@ function Get-PercentChange {
     return [math]::Round((($Current - $BaseValue) / $BaseValue) * 100, 1)
 }
 
+# #135：基线可比性判定抽成纯函数，自测脚本按 AST 抽取它。旧基线「只记 NOTE 不判失败」
+# 让相对判定自建基线以来从未生效：这里明确返回一组不可比原因，nightly 据此判失败。
+function Get-BaselineIncomparableReasons {
+    param(
+        $Baseline,
+        [string]$CurrentRunner,
+        [string]$CurrentScenario,
+        [string]$CurrentScope,
+        [string]$MeasuredAt,
+        [datetime]$Now,
+        [int]$MaxAgeDays
+    )
+
+    $reasons = New-Object System.Collections.ArrayList
+    if ($null -eq $Baseline) {
+        [void]$reasons.Add("基线文件缺失或无法解析")
+        return @($reasons)
+    }
+    $hasMetrics = ($null -ne $Baseline.PSObject.Properties["metrics"] -and $null -ne $Baseline.metrics)
+    if (-not $hasMetrics) { [void]$reasons.Add("基线缺少 metrics 字段") }
+
+    $bScenario = if ($null -ne $Baseline.PSObject.Properties["scenario"]) { [string]$Baseline.scenario } else { "" }
+    $bScope = if ($null -ne $Baseline.PSObject.Properties["metricScope"]) { [string]$Baseline.metricScope } else { "" }
+    $bRunner = if ($null -ne $Baseline.PSObject.Properties["runner"]) { [string]$Baseline.runner } else { "" }
+    if ($bScenario -ne $CurrentScenario) { [void]$reasons.Add("scenario 不符（基线 $bScenario / 当前 $CurrentScenario）") }
+    if ($bScope -ne $CurrentScope) { [void]$reasons.Add("口径不符（基线 $bScope / 当前 $CurrentScope）") }
+    if ($bRunner -ne $CurrentRunner) { [void]$reasons.Add("runner 不符（基线 $bRunner / 当前 $CurrentRunner）") }
+
+    # 超期检查：measuredAt 只有日期，按当天零点算；缺字段 / 无法解析同样不可比。
+    $ageDays = $null
+    if ([string]::IsNullOrWhiteSpace($MeasuredAt)) {
+        [void]$reasons.Add("基线缺少 measuredAt，无法判断新鲜度")
+    }
+    else {
+        try {
+            $measuredDate = [datetime]::ParseExact($MeasuredAt, "yyyy-MM-dd", [cultureinfo]::InvariantCulture)
+            $ageDays = [int](($Now.Date - $measuredDate.Date).TotalDays)
+            if ($ageDays -gt $MaxAgeDays) { [void]$reasons.Add("基线超期（$MeasuredAt，距今 $ageDays 天 > $MaxAgeDays 天）") }
+        }
+        catch {
+            [void]$reasons.Add("基线 measuredAt 无法解析（$MeasuredAt）")
+        }
+    }
+    return @($reasons)
+}
+
 # ---- 测量 ----
 # 锁屏 / 无可见前台会话时取不到有意义的数字：WebView2 不会完成页面加载，工作集也会被
 # 系统裁剪。实测同夹具同 exe：解锁时 143.4MB（主进程提交 18.8MB，快照在内存里），
@@ -460,6 +542,25 @@ $mainCount = @(Get-Process -Name $exeName -ErrorAction SilentlyContinue).Count
 if ($mainCount -ne 1) {
     Stop-BuddyX
     Write-Output "ERROR: 启动后 root=$mainCount（应为 1；>1 疑似第二个 BuddyX 实例），测量不可信，中止"
+    exit 2
+}
+
+# #135：参数「传进脚本」不等于「传进进程」。回读进程命令行，确认 --open 真的带着
+# 目标夹具路径；否则应用会按 lib.rs 的降级路径回默认首页（runner 主目录），
+# 量出来的数字看似合理却完全不是典型目录。取不到命令行 / 值不一致 → 测量失败。
+$launchedCmdLine = $null
+try {
+    $launchedCmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction Stop).CommandLine
+}
+catch { $launchedCmdLine = $null }
+$openArgValue = Get-OpenArgumentFromCommandLine -CommandLine $launchedCmdLine
+$fixtureNorm = ([string]$fixture).TrimEnd('\', '/')
+$openArgNorm = if ($null -eq $openArgValue) { $null } else { ([string]$openArgValue).TrimEnd('\', '/') }
+if ($null -eq $openArgNorm -or -not [string]::Equals($fixtureNorm, $openArgNorm, [StringComparison]::OrdinalIgnoreCase)) {
+    Stop-BuddyX
+    Write-Output "ERROR: --open 未带着夹具路径进入进程（期望 '$fixtureNorm'，实际 '$openArgNorm'），测量作废（exit 2）。"
+    Write-Output "       进程命令行：$launchedCmdLine"
+    Write-Output "       这是 #135 的参数落地守卫：宁可判失败，也不把回退默认首页的数字当典型目录。"
     exit 2
 }
 
@@ -606,53 +707,55 @@ if ($Mode -eq "nightly") {
         }
     }
 
-    $hasBaselineMetrics = $false
-    if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["metrics"] -and $null -ne $baseline.metrics) {
-        $hasBaselineMetrics = $true
-    }
+    $baselineScenario = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["scenario"]) { [string]$baseline.scenario } else { "" }
+    $baselineScope = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["metricScope"]) { [string]$baseline.metricScope } else { "" }
+    $baselineRunner = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["runner"]) { [string]$baseline.runner } else { "" }
+    $baselineMeasuredAt = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["measuredAt"]) { [string]$baseline.measuredAt } else { "" }
+    $hasBaselineMetrics = ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["metrics"] -and $null -ne $baseline.metrics)
 
-    # 口径不同就不能比：旧的 idle-scaffold 基线量的是空窗口，和当前典型目录
-    # 差了整整一个目录的权重，硬比只会红得毫无信息量（票 #72）。
-    $baselineScenario = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["scenario"]) { $baseline.scenario } else { $null }
-    $baselineScope = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["metricScope"]) { $baseline.metricScope } else { $null }
-    $sameScenario = ($baselineScenario -eq $scenarioName)
-    # scenario 相同但口径不同（关图标 vs 开图标）也不能比：两个数不是同一种占用。
-    $sameScope = ($baselineScope -eq $metricScope)
+    # #135：旧逻辑对口径不符 / 基线缺失只记 NOTE，导致相对判定自建基线日起从未生效。
+    # 现在把不可比原因显式收集：nightly 判失败（job 红），逼基线保持可比。
+    # 口径定义（同 runner / scenario / metricScope 才可比）仍按 ADR-0007，不改。
+    $incomparable = @(Get-BaselineIncomparableReasons -Baseline $baseline `
+        -CurrentRunner $currentRunner -CurrentScenario $scenarioName -CurrentScope $metricScope `
+        -MeasuredAt $baselineMeasuredAt -Now (Get-Date) -MaxAgeDays $BaselineMaxAgeDays)
+    $comparable = ($incomparable.Count -eq 0 -and $hasBaselineMetrics)
 
-    if ($hasBaselineMetrics -and (-not $sameScenario -or -not $sameScope)) {
-        Write-Output "NOTE: 基线 scenario=$baselineScenario / metricScope=$baselineScope 与当前 $scenarioName / $metricScope 口径不同，本次只记录、不做相对判定。"
-        Write-Output "      重测基线：Actions → Perf Nightly → Run workflow → update_baseline = true，下载 artifact 后人工提交。"
-    }
-
-    if ($hasBaselineMetrics) {
-        if ($baseline.runner -and $baseline.runner -ne $currentRunner) {
-            Write-Output "WARN: 基线与当前环境不同（baseline: $($baseline.runner) / 当前: $currentRunner），相对比较只能当参考。"
-        }
+    $idleDelta = $null
+    $coldDelta = $null
+    if ($comparable) {
         $idleDelta = Get-PercentChange -Current $idleMb -BaseValue ([double]$baseline.metrics.idlePrivateWorkingSetMb)
         $coldDelta = Get-PercentChange -Current $coldStartMs -BaseValue ([double]$baseline.metrics.coldStartMs)
-        $sameRunner = ($baseline.runner -eq $currentRunner)
-        $comparison = [pscustomobject]@{
-            baselineCommit   = $baseline.commit
-            baselineMeasured = $baseline.measuredAt
-            baselineRunner   = $baseline.runner
-            baselineScenario = $baselineScenario
-            baselineScope    = $baselineScope
-            comparable       = ($sameRunner -and $sameScenario -and $sameScope)
-            idleDeltaPercent = $idleDelta
-            coldDeltaPercent = $coldDelta
+    }
+
+    $comparison = [pscustomobject]@{
+        baselineCommit   = if ($null -ne $baseline -and $null -ne $baseline.PSObject.Properties["commit"]) { $baseline.commit } else { $null }
+        baselineMeasured = $baselineMeasuredAt
+        baselineRunner   = $baselineRunner
+        baselineScenario = $baselineScenario
+        baselineScope    = $baselineScope
+        comparable       = $comparable
+        reasons          = @($incomparable)
+        idleDeltaPercent = $idleDelta
+        coldDeltaPercent = $coldDelta
+    }
+
+    foreach ($reason in $incomparable) { Write-Output "FAIL: 基线不可比：$reason" }
+
+    if ($comparable) {
+        if ($null -ne $idleDelta -and $idleDelta -gt $MaxRegressionPercent) {
+            [void]$failures.Add("空闲内存相对基线回退 $idleDelta%（上限 $MaxRegressionPercent%）")
         }
-        # 跨环境、跨口径比较不做判定：本地 553ms vs CI 123ms 这种差异是环境，不是回归
-        if ($sameRunner -and $sameScenario -and $sameScope) {
-            if ($null -ne $idleDelta -and $idleDelta -gt $MaxRegressionPercent) {
-                [void]$failures.Add("空闲内存相对基线回退 $idleDelta%（上限 $MaxRegressionPercent%）")
-            }
-            if ($null -ne $coldDelta -and $coldDelta -gt $MaxColdStartRegressionPercent) {
-                [void]$failures.Add("冷启动相对基线回退 $coldDelta%（上限 $MaxColdStartRegressionPercent%）")
-            }
+        if ($null -ne $coldDelta -and $coldDelta -gt $MaxColdStartRegressionPercent) {
+            [void]$failures.Add("冷启动相对基线回退 $coldDelta%（上限 $MaxColdStartRegressionPercent%）")
         }
     }
     else {
-        Write-Output "NOTE: 基线文件缺失或为空（$BaselinePath），本次只记录数据。用 -WriteBaseline 建立基线。"
+        Write-Output "      重测基线：Actions → Perf Nightly → Run workflow → update_baseline = true，下载 artifact 后人工提交。"
+        # 重刷基线（-WriteBaseline）时必须豁免不可比，否则永远刷不出第一条可比基线。
+        if (-not $WriteBaseline) {
+            [void]$failures.Add("nightly 基线不可比/缺失/超期（$($incomparable -join '；')），相对判定不成立")
+        }
     }
 
     if ($WriteBaseline) {
