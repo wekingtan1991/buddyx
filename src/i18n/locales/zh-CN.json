@@ -2,6 +2,11 @@
   "app": {
     "name": "BuddyX"
   },
+  "errorBoundary": {
+    "title": "界面遇到问题",
+    "description": "界面渲染时发生异常。重新加载窗口后重试。",
+    "reload": "重新加载"
+  },
   "language": {
     "label": "界面语言",
     "zhCN": "简体中文",
