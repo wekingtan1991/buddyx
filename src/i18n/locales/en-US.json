@@ -2,6 +2,11 @@
   "app": {
     "name": "BuddyX"
   },
+  "errorBoundary": {
+    "title": "Something went wrong",
+    "description": "An error occurred while rendering the interface. Reload the window to try again.",
+    "reload": "Reload"
+  },
   "language": {
     "label": "Language",
     "zhCN": "简体中文",
