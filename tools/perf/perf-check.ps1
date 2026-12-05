@@ -31,6 +31,11 @@
     渲染，组成天然不同）。同时记录提交内存（PrivateBytes）：工作集会被系统裁剪，提交
     内存不会，两者对不上就说明数字被裁过。
 
+    采样可观测性（#131）：每次采样逐条记录 root/tree 数、进程组成、口径、序号、时间戳、
+    工作集/提交内存与窗口状态，按原始顺序落盘。任一采样 root≠1 立即 exit 2 并指出第几次
+    采样（双峰样本当场定性，不再笼统报离散度）；组成相对首采样变化在 local 立即 exit 2，
+    CI/夜间只标可疑并出数。窗口最小化/不可见只标可疑，不改阈值。
+
     退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到、锁屏、
             进程树组成异常、采样不稳定）/ 3 场景或夹具不可用。
 
@@ -257,11 +262,119 @@ function Get-Median {
     return [double]$sorted[[int][math]::Floor($sorted.Count / 2)]
 }
 
+# 逐采样识别「量的到底是谁」。返回 $null 表示本次采样可信；否则返回带 fatal 标记的原因，
+# 由调用方决定 exit 2（fatal）还是只标可疑（非 fatal）。抽成纯函数便于 AST 抽取自测。
+function Get-SampleAnomaly {
+    param(
+        [int]$Index,
+        [int[]]$RootIds,
+        $Composition,
+        $BaselineComposition,
+        [bool]$EnforceComposition
+    )
+
+    if ($RootIds.Count -eq 0) {
+        return [pscustomobject]@{
+            kind = "root-missing"; fatal = $true
+            reason = "第 $Index 次采样 root=0，主进程已退出，测量作废"
+        }
+    }
+    if ($RootIds.Count -ne 1) {
+        return [pscustomobject]@{
+            kind = "root-multiple"; fatal = $true
+            reason = "第 $Index 次采样 root=$($RootIds.Count)（pid: $($RootIds -join ',')），疑似第二个 BuddyX 实例"
+        }
+    }
+    if ($null -ne $BaselineComposition) {
+        $key = "browser=$($Composition.Browser)/gpu=$($Composition.Gpu)/renderer=$($Composition.Renderer)/total=$($Composition.Total)"
+        $baseKey = "browser=$($BaselineComposition.Browser)/gpu=$($BaselineComposition.Gpu)/renderer=$($BaselineComposition.Renderer)/total=$($BaselineComposition.Total)"
+        if ($key -ne $baseKey) {
+            return [pscustomobject]@{
+                kind = "composition-change"; fatal = $EnforceComposition
+                reason = "第 $Index 次采样进程组成 $key 与首采样 $baseKey 不同，疑似混入别的实例或换了渲染路径"
+            }
+        }
+    }
+    return $null
+}
+
+# 窗口可见/最小化状态：ADR-0006 只守锁屏，守不住「窗口被最小化导致 WebView2 节流」这种
+# 双峰样本。拿主进程窗口句柄问 user32；拿不到句柄或查询失败时记为 unknown 并标可疑，
+# 绝不因为取不到状态就判测量失败（只加可观测性，不改判定口径）。
+function Get-MainWindowState {
+    param([IntPtr]$Handle, [int[]]$RootIds = @())
+
+    $handle = $Handle
+    $isVisible = $null
+    $isMinimized = $null
+    $isForeground = $null
+    $nativeError = $null
+    if ($handle -ne [IntPtr]::Zero) {
+        try {
+            if (-not ("BuddyX.Perf.WindowStateNative" -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace BuddyX.Perf {
+    public static class WindowStateNative {
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    }
+}
+'@ -ErrorAction Stop
+            }
+            $native = [BuddyX.Perf.WindowStateNative]
+            $isVisible = $native::IsWindowVisible($handle)
+            $isMinimized = $native::IsIconic($handle)
+            [uint32]$foregroundPid = 0
+            [void]$native::GetWindowThreadProcessId($native::GetForegroundWindow(), [ref]$foregroundPid)
+            $isForeground = (@($RootIds) -contains [int]$foregroundPid)
+        }
+        catch { $nativeError = $_.Exception.Message }
+    }
+
+    $reasons = New-Object System.Collections.ArrayList
+    if ($handle -eq [IntPtr]::Zero) {
+        $status = "no-window"
+        [void]$reasons.Add("主窗口句柄不可用")
+    }
+    elseif ($null -ne $nativeError) {
+        $status = "unknown"
+        [void]$reasons.Add("窗口状态查询失败：$nativeError")
+    }
+    elseif ($isMinimized) {
+        $status = "minimized"
+        [void]$reasons.Add("窗口最小化，WebView2 可能被节流")
+    }
+    elseif (-not $isVisible) {
+        $status = "hidden"
+        [void]$reasons.Add("窗口不可见，WebView2 可能被节流")
+    }
+    else {
+        $status = "visible"
+    }
+
+    # 遮挡（被别的窗口盖住）无法用 Win32 可靠判定，只能覆盖最小化/隐藏/前台这三项；
+    # 文档里如实写明限制，不把「看起来在前面」当成已证明的可见性。
+    return [pscustomobject][ordered]@{
+        handle       = if ($handle -eq [IntPtr]::Zero) { $null } else { [int64]$handle.ToInt64() }
+        isVisible    = $isVisible
+        isMinimized  = $isMinimized
+        isForeground = $isForeground
+        status       = $status
+        suspicious   = ($reasons.Count -gt 0)
+        reasons      = @($reasons)
+        nativeError  = $nativeError
+    }
+}
+
 # 进程树组成断言：这套口径的前提是「主进程 + 它自己的那套 WebView2」。
 # 少了 gpu-process 说明渲染走了软栈（内存完全不同量级），多了拿不到 command line 的
 # 进程说明树里混进了别人——两种情况下总和都不是「单窗口真实占用」，直接判测量失败。
 function Assert-TreeComposition {
-    param($All, [int[]]$TreeIds, [switch]$Enforce)
+    param($All, [int[]]$TreeIds, [switch]$Enforce, [switch]$Quiet)
 
     $engines = @($All | Where-Object { ($TreeIds -contains [int]$_.ProcessId) -and $_.Name -eq "msedgewebview2.exe" })
     $browser = @($engines | Where-Object { $_.CommandLine -notmatch "--type=" }).Count
@@ -284,7 +397,10 @@ function Assert-TreeComposition {
         }
         # NOTE 必须走警告流：Write-Output 会把字符串混进本函数的返回值，
         # StrictMode 下 $composition.Browser 撞到数组里的字符串元素就抛错（#122）。
-        Write-Warning ("进程树组成与本地口径不同（" + ($problems -join "；") + "），本次只记录、不判失败。")
+        # 首采样后才查组成变化时用 -Quiet 抑制重复告警，异常由 Get-SampleAnomaly 逐次报。
+        if (-not $Quiet) {
+            Write-Warning ("进程树组成与本地口径不同（" + ($problems -join "；") + "），本次只记录、不判失败。")
+        }
     }
 
     return [pscustomobject]@{ Browser = $browser; Gpu = $gpu; Renderer = $renderer; Total = $total }
@@ -343,7 +459,7 @@ Start-Sleep -Milliseconds 1000
 $mainCount = @(Get-Process -Name $exeName -ErrorAction SilentlyContinue).Count
 if ($mainCount -ne 1) {
     Stop-BuddyX
-    Write-Output "ERROR: 主进程数 = $mainCount（应为 1），测量不可信，中止"
+    Write-Output "ERROR: 启动后 root=$mainCount（应为 1；>1 疑似第二个 BuddyX 实例），测量不可信，中止"
     exit 2
 }
 
@@ -351,6 +467,10 @@ Start-Sleep -Seconds $IdleSeconds
 
 $samples = New-Object System.Collections.ArrayList
 $commitSamples = New-Object System.Collections.ArrayList
+$sampleDetails = New-Object System.Collections.ArrayList
+$warnings = New-Object System.Collections.ArrayList
+$windowSuspicious = New-Object System.Collections.ArrayList
+$compositionSuspicious = New-Object System.Collections.ArrayList
 $procCount = 0
 $lastProcesses = @()
 $composition = $null
@@ -361,14 +481,54 @@ try {
         for ($i = 0; $i -lt $plan; $i++) {
             $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
             $rootIds = @($all | Where-Object { $_.Name -eq "$exeName.exe" } | ForEach-Object { [int]$_.ProcessId })
-            if ($rootIds.Count -eq 0) { throw "找不到主进程" }
             $treeIds = Get-DescendantIds -RootIds $rootIds -AllProcesses $all
-            if ($null -eq $composition) {
-                $composition = Assert-TreeComposition -All $all -TreeIds $treeIds -Enforce:($Mode -eq "local")
+            $sampleNo = $sampleDetails.Count + 1
+            $isFirstSample = ($null -eq $composition)
+
+            # 每采样都核组成：首采样沿用原断言的强制语义，后续用 -Quiet 免得重复告警。
+            $currentComposition = Assert-TreeComposition -All $all -TreeIds $treeIds -Enforce:($Mode -eq "local" -and $isFirstSample) -Quiet:(-not $isFirstSample)
+            $baselineForCheck = if ($isFirstSample) { $null } else { $composition }
+            if ($isFirstSample) { $composition = $currentComposition }
+
+            $anomaly = Get-SampleAnomaly -Index $sampleNo -RootIds $rootIds -Composition $currentComposition -BaselineComposition $baselineForCheck -EnforceComposition:($Mode -eq "local")
+            if ($null -ne $anomaly) {
+                if ($anomaly.fatal) {
+                    Write-Output ("ERROR: " + $anomaly.reason)
+                    Write-Output "       这不是内存抖动，是采样对象变了；测量作废（退出码 2）。"
+                    exit 2
+                }
+                [void]$compositionSuspicious.Add([string]$sampleNo)
+                [void]$warnings.Add($anomaly.reason + "；$Mode 模式只记录、不判失败")
             }
+
+            $mainHandle = [IntPtr]::Zero
+            try { $mainHandle = (Get-Process -Id $rootIds[0] -ErrorAction Stop).MainWindowHandle }
+            catch { $mainHandle = [IntPtr]::Zero }
+            $windowState = Get-MainWindowState -Handle $mainHandle -RootIds $rootIds
+            $sampleReasons = New-Object System.Collections.ArrayList
+            if ($null -ne $anomaly -and -not $anomaly.fatal) { [void]$sampleReasons.Add($anomaly.reason) }
+            foreach ($reason in $windowState.reasons) { [void]$sampleReasons.Add($reason) }
+            if ($windowState.suspicious) { [void]$windowSuspicious.Add(("{0}[{1}]" -f $sampleNo, $windowState.status)) }
+
             $m = Measure-TreePrivateWorkingSetMb -Ids $treeIds
             [void]$samples.Add($m.SumMb)
             [void]$commitSamples.Add($m.CommitMb)
+            [void]$sampleDetails.Add([pscustomobject][ordered]@{
+                index                = $sampleNo
+                timestamp            = (Get-Date).ToString("o")
+                metricScope          = $metricScope
+                rootIds              = @($rootIds)
+                rootCount            = $rootIds.Count
+                treeIds              = @($treeIds)
+                treeCount            = $treeIds.Count
+                composition          = [ordered]@{ browser = $currentComposition.Browser; gpu = $currentComposition.Gpu; renderer = $currentComposition.Renderer; total = $currentComposition.Total }
+                workingSetPrivateMb  = $m.SumMb
+                commitPrivateBytesMb = $m.CommitMb
+                processCount         = $m.ProcessCount
+                windowState          = $windowState
+                suspicious           = ($sampleReasons.Count -gt 0)
+                reasons              = @($sampleReasons)
+            })
             $procCount = $m.ProcessCount
             $lastProcesses = $m.Processes
             if ($i -lt $plan - 1) { Start-Sleep -Seconds 1 }
@@ -390,17 +550,17 @@ try {
         if ($extraRounds -ge 1) {
             # 本地硬门禁不给可疑数字；CI/夜间本来就只防大幅回归，离散也照常出数（打 WARN）。
             if ($Mode -eq "local") {
-                Write-Output ("ERROR: 采样离散度 {0:P0}（{1}），补采后仍不稳定，不给结论" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "))
+                Write-Output ("ERROR: 采样离散度 {0:P0}（原始顺序: {1}），补采后仍不稳定，不给结论" -f $worstDeviation, (@($samples) -join " / "))
                 Write-Output "       工作集在这种状态下不是可比较的量：先确认没有别的程序在抢内存/渲染，再重测。"
                 exit 2
             }
-            Write-Output ("WARN: 采样离散度 {0:P0}（{1}），按中位出数（{2} 模式不判失败）" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "), $Mode)
+            Write-Output ("WARN: 采样离散度 {0:P0}（原始顺序: {1}），按中位出数（{2} 模式不判失败）" -f $worstDeviation, (@($samples) -join " / "), $Mode)
             break
         }
 
         $extraRounds++
         $plan = 3
-        Write-Output ("NOTE: 采样离散度 {0:P0}（{1}），补采 3 次" -f $worstDeviation, ((@($samples) | Sort-Object) -join " / "))
+        Write-Output ("NOTE: 采样离散度 {0:P0}（原始顺序: {1}），补采 3 次" -f $worstDeviation, (@($samples) -join " / "))
     }
 }
 finally {
@@ -410,9 +570,15 @@ finally {
 $idleMb = Get-Median $samples
 $commitMb = Get-Median $commitSamples
 
+if ($windowSuspicious.Count -gt 0) {
+    [void]$warnings.Add("窗口最小化/不可见/无句柄的采样共 $($windowSuspicious.Count) 次（序号与状态: $($windowSuspicious -join ', ')），WebView2 可能被节流，样本可疑")
+}
+if ($compositionSuspicious.Count -gt 0) {
+    [void]$warnings.Add("进程组成相对首采样变化的采样共 $($compositionSuspicious.Count) 次（序号: $($compositionSuspicious -join ', ')）")
+}
+
 # ---- 判定 ----
 $failures = New-Object System.Collections.ArrayList
-$warnings = New-Object System.Collections.ArrayList
 if ($null -ne $thresholds.IdleMb -and $idleMb -gt $thresholds.IdleMb) {
     [void]$failures.Add("空闲内存 ${idleMb}MB 超过阈值 $($thresholds.IdleMb)MB")
 }
@@ -537,6 +703,7 @@ $result = [ordered]@{
     commitPrivateBytesMb    = $commitMb
     samplesMb               = @($samples)
     samplesCommitMb         = @($commitSamples)
+    samples                 = @($sampleDetails)
     processCount            = $procCount
     processes               = @($lastProcesses)
     treeComposition         = $composition
@@ -552,9 +719,17 @@ Write-Output "===== BuddyX perf ($Mode / $scenarioName / $metricScope) ====="
 Write-Output ("图标              : {0}（口径 {1}）" -f $(if ($usesCoreScope) { "关闭" } else { "开启" }), $metricScope)
 Write-Output ("夹具              : {0}（{1} 项）" -f $fixture, $fixtureEntries)
 Write-Output ("冷启动            : {0} ms" -f $coldStartMs)
-Write-Output ("空闲专用工作集    : {0} MB  (采样: {1})" -f $idleMb, ($samples -join " / "))
+Write-Output ("空闲专用工作集    : {0} MB  (原始顺序采样: {1})" -f $idleMb, (@($samples) -join " / "))
 Write-Output ("提交内存          : {0} MB  (工作集被裁剪时它不会跟着掉，可用来判断真假)" -f $commitMb)
 Write-Output ("进程数            : {0}  (browser {1} / gpu {2} / renderer {3})" -f $procCount, $composition.Browser, $composition.Gpu, $composition.Renderer)
+# 逐采样明细按原顺序打印：双峰样本能当场看出第几次是 root=2 / 窗口最小化，不必靠猜。
+foreach ($s in $sampleDetails) {
+    $c = $s.composition
+    $w = $s.windowState
+    $flag = if ($s.suspicious) { " [可疑: $($s.reasons -join '；')]" } else { "" }
+    $line = "  采样 {0} {1} | {2} | root={3} tree={4} | browser/gpu/renderer={5}/{6}/{7} | {8}MB commit {9}MB | 窗口 {10}{11}"
+    Write-Output ($line -f $s.index, $s.timestamp, $s.metricScope, $s.rootCount, $s.treeCount, $c.browser, $c.gpu, $c.renderer, $s.workingSetPrivateMb, $s.commitPrivateBytesMb, $w.status, $flag)
+}
 if ($null -ne $thresholds.IdleMb) {
     $warnPart = if ($null -ne $thresholds.IdleWarnMb) { "（预警 $($thresholds.IdleWarnMb)MB）" } else { "" }
     Write-Output ("阈值              : 空闲 ≤{0}MB{1} / 冷启动 ≤{2}ms" -f $thresholds.IdleMb, $warnPart, $thresholds.ColdStartMs)

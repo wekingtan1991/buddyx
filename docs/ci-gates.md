@@ -92,6 +92,20 @@ pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲
   混进了别人的实例——两种情况下总和都不是「单窗口真实占用」。
 - **同时记录提交内存**（`PrivateBytes`）：工作集会被系统裁剪、提交内存不会。两者对不上时，
   说明数字是「被裁小的」，不是「真省了」。判据仍是工作集，提交内存只做交叉校验。
+- **逐采样留痕（#131）**：每次采样按**原始顺序**落一条到结果 JSON 的 `samples[]`，并同步打印到日志。
+  字段含 `index` / `timestamp` / `metricScope` / `rootIds` / `rootCount` / `treeIds` / `treeCount` /
+  `composition{browser,gpu,renderer,total}` / `workingSetPrivateMb` / `commitPrivateBytesMb` /
+  `windowState{status,isVisible,isMinimized,isForeground,suspicious,reasons}` / `suspicious` / `reasons`。
+  离散度提示与最终摘要也按原始顺序打印——排序会抹掉时序，双峰样本无法定位是哪一次出的问题。
+- **采样对象突变即失败（#131）**：任一采样 `rootCount != 1` 直接退出码 2，并指出「第 N 次采样 root=2，
+  疑似第二个 BuddyX 实例」，不再笼统报离散度；进程组成相对首采样变化时，local 也立即退出码 2
+  并给出前后组成，ci / nightly 因 runner 组成天然波动只记 WARN、标可疑并照常出数。
+- **窗口状态（#131）**：用 Win32 `IsWindowVisible` / `IsIconic` / `GetForegroundWindow` 判定主窗口的
+  `visible` / `minimized` / `hidden` / `no-window` / `unknown`，最小化或不可见的样本标可疑，
+  汇总 WARN 列出序号。被其他窗口遮挡无法可靠检测，只提示不判定；窗口状态不改任何阈值，
+  也不替代 ADR-0006 的锁屏守卫。
+- **自测**（不启应用、秒级）：`tools/perf/verify-sampling-observability.ps1` 验 root=0 / root=2 /
+  组成变化的判定，`tools/perf/verify-tree-composition.ps1` 守 #122 的 NOTE 不污染返回值回归。
 - **冷启动** = 进程启动到主窗口句柄出现的毫秒数，50ms 轮询。
 - 测量前确定性清理：杀本进程 + 按 `com.buddyx.app` 标识清孤儿 WebView2，避免上一次的残留污染下一次。
 - 多实例、窗口 20s 不出现 → 直接判测量失败（退出码 2），不给可疑数字。
@@ -114,7 +128,7 @@ pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲
 `tools/perf/clean-test-trash.ps1` 按 undo_perf 夹具白名单清理：默认 dry-run 只列出
 命中条目，加 `-Apply` 才真删（票 #98，本地工具，不进 CI）。
 
-退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败 / `3` 场景或夹具不可用。
+退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败（含采样对象突变：root≠1 / 组成变化）/ `3` 场景或夹具不可用。
 
 本机如果设了全局 `CARGO_TARGET_DIR`，脚本会自动跟随；手工指定用 `-ExePath`。
 结果落 JSON 用 `-ResultJsonPath perf-local.json`。
