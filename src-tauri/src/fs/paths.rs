@@ -76,6 +76,42 @@ pub fn verbose_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(verbose_path(path))
 }
 
+/// 元数据是否属于云盘占位文件（内容仍在云端、本地只有元数据，GLOSSARY）。
+///
+/// 三个属性任一命中即判为占位：`OFFLINE`（数据在远端）、`RECALL_ON_OPEN`
+/// （打开即召回）、`RECALL_ON_DATA_ACCESS`（读数据即召回）。保守判定优先于
+/// 取图成功——多降级一张图标零成本，误读占位文件则触发不可逆的云端下载。
+#[cfg(windows)]
+pub fn is_placeholder_metadata(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    metadata.file_attributes()
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_placeholder_metadata(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// 取图前的二次属性核验：只读元数据，绝不打开文件读取内容。
+///
+/// 先按跟随链接的属性判定（与 listing 口径一致），再以 `symlink_metadata`
+/// 检查链接自身兜底；任一命中占位属性就返回 `true`，调用方必须直接降级，
+/// 不得把路径送入 Shell 取图（避免触发云端召回）。
+pub fn is_placeholder(path: &Path) -> bool {
+    let verbose = verbose_path(path);
+    std::fs::metadata(&verbose).is_ok_and(|metadata| is_placeholder_metadata(&metadata))
+        || std::fs::symlink_metadata(&verbose)
+            .is_ok_and(|metadata| is_placeholder_metadata(&metadata))
+}
+
 /// 元数据是否属于 reparse point（junction / 符号链接，票 #132）。
 ///
 /// 只看 `lstat` 的元数据，绝不跟随链接——判断「这是不是一个链接」必须使用

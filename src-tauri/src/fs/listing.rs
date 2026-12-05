@@ -308,7 +308,7 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
             kind,
             size_bytes: (kind == EntryKind::File).then_some(display.len()),
             modified_at_ms: modified_ms(display),
-            is_placeholder: is_placeholder(display),
+            is_placeholder: paths::is_placeholder_metadata(display),
             is_symlink,
         });
     }
@@ -350,21 +350,6 @@ fn modified_ms(metadata: &std::fs::Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
     let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(since_epoch.as_millis()).ok()
-}
-
-/// 云盘占位文件：内容仍在云端、本地只有元数据（GLOSSARY）。
-#[cfg(windows)]
-fn is_placeholder(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-
-    /// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`：OneDrive 等按需读取的占位文件。
-    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-    metadata.file_attributes() & RECALL_ON_DATA_ACCESS != 0
-}
-
-#[cfg(not(windows))]
-fn is_placeholder(_metadata: &std::fs::Metadata) -> bool {
-    false
 }
 
 fn page_from<F>(
@@ -428,7 +413,9 @@ fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> E
             metadata.as_ref().map(|value| value.len())
         },
         modified_at_ms: metadata.as_ref().and_then(modified_ms),
-        is_placeholder: metadata.as_ref().is_some_and(is_placeholder),
+        is_placeholder: metadata
+            .as_ref()
+            .is_some_and(paths::is_placeholder_metadata),
         // 只对可见页多读一次 lstat（≤200 条），不把标记塞进 10 万条缓存索引。
         is_symlink: paths::is_symlink(&child),
     }
