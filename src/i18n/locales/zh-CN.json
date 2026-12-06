@@ -31,6 +31,9 @@
     "list": {
       "label": "目录内容"
     },
+    "view": {
+      "toggle": "切换列表 / 网格视图"
+    },
     "contextMenu": {
       "rowLabel": "文件操作菜单",
       "blankLabel": "目录操作菜单",

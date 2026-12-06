@@ -113,13 +113,14 @@ const COLUMNS: { key: SortKey; labelKey: string; alignRight?: boolean }[] = [
 ];
 
 /** 列表状态；六个状态码逐一给视觉，不再用同一张居中灰字糊过去。 */
-type ListStatus = "loading" | "bootFailed" | "noRoots" | "loadFailed" | "empty" | "noMatches";
+export type ListStatus =
+  "loading" | "bootFailed" | "noRoots" | "loadFailed" | "empty" | "noMatches";
 
 /**
  * 状态面板的前景色 / 背景色成对取自令牌；深浅两色由 App.css 的媒体查询统一覆盖。
  * 对比度逐对实测见 docs/reports/对比度实测-票13b.md。
  */
-const STATUS_PANEL: Record<ListStatus, string> = {
+export const STATUS_PANEL: Record<ListStatus, string> = {
   loading: "border-border bg-surface-2 text-text-muted",
   bootFailed: "border-danger bg-danger-soft text-danger",
   noRoots: "border-border-strong bg-surface-2 text-text-muted",
@@ -128,8 +129,12 @@ const STATUS_PANEL: Record<ListStatus, string> = {
   noMatches: "border-warning bg-warning-soft text-warning",
 };
 
-/** 观察容器内宽；jsdom 无 ResizeObserver 时返回 null，档位回落全显（既有测试形态）。 */
-function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
+/**
+ * 观察容器内宽；jsdom 无 ResizeObserver 时返回 null，档位回落全显（既有测试形态）。
+ * 与下列几个纯渲染辅助件一并导出给网格视图复用（票 128）：第二套虚拟化
+ * 与列表共用同一份状态码、字形与焦点守卫，避免两套口径漂移。
+ */
+export function useContainerWidth(ref: RefObject<HTMLElement | null>): number | null {
   const [width, setWidth] = useState<number | null>(null);
   useEffect(() => {
     const node = ref.current;
@@ -373,7 +378,11 @@ export function FileList({
   };
 
   return (
-    <section ref={sectionRef} className="density-comfortable flex min-h-0 flex-1 flex-col">
+    <section
+      ref={sectionRef}
+      data-view="list"
+      className="density-comfortable flex min-h-0 flex-1 flex-col"
+    >
       <div
         data-list-header="true"
         className={`${grid.className} shrink-0 border-b border-border bg-surface-raised px-3 py-1.5 text-meta text-text-muted`}
@@ -696,12 +705,12 @@ function EntryRow({
 }
 
 /**
- * 内联重命名输入。
+ * 内联重命名输入。与网格视图共用（票 128）。
  *
  * Enter 提交、Esc 取消、失焦提交（与 Explorer 一致）。`settled` 防止
  * 「Enter 提交后又触发 blur」把同一次改名提交两遍。
  */
-function RenameInput({
+export function RenameInput({
   initial,
   label,
   hint,
@@ -754,10 +763,15 @@ function RenameInput({
   );
 }
 
-function EntryGlyph({ kind }: { kind: EntryKind }) {
+/** 类型映射字形；取图降级 / 未启用时的兜底，与网格视图共用（票 128）。 */
+export function EntryGlyph({ kind, className }: { kind: EntryKind; className?: string }) {
   if (kind === "directory") {
     return (
-      <svg aria-hidden="true" viewBox="0 0 20 16" className="h-3.5 w-4 shrink-0 text-accent-strong">
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 20 16"
+        className={className ?? "h-3.5 w-4 shrink-0 text-accent-strong"}
+      >
         <path
           fill="currentColor"
           d="M1.5 3A1.5 1.5 0 0 1 3 1.5h4.1l1.6 2H17A1.5 1.5 0 0 1 18.5 5v8A1.5 1.5 0 0 1 17 14.5H3A1.5 1.5 0 0 1 1.5 13z"
@@ -767,7 +781,11 @@ function EntryGlyph({ kind }: { kind: EntryKind }) {
   }
 
   return (
-    <svg aria-hidden="true" viewBox="0 0 16 20" className="h-4 w-3.5 shrink-0 text-text-muted">
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 20"
+      className={className ?? "h-4 w-3.5 shrink-0 text-text-muted"}
+    >
       <path
         fill="currentColor"
         opacity="0.25"
@@ -783,12 +801,13 @@ function EntryGlyph({ kind }: { kind: EntryKind }) {
   );
 }
 
-function rowId(index: number): string {
+/** 条目行的 DOM id：aria-activedescendant 与网格视图共用同一套命名（票 128）。 */
+export function rowId(index: number): string {
   return `entry-row-${index}`;
 }
 
 /** 列表区域的状态码；返回 `null` 表示可以渲染行。 */
-function resolveStatus(state: BrowserState): ListStatus | null {
+export function resolveStatus(state: BrowserState): ListStatus | null {
   if (state.boot === "loading") {
     return "loading";
   }
@@ -812,7 +831,7 @@ function resolveStatus(state: BrowserState): ListStatus | null {
 }
 
 /** 可见行号覆盖的页里有没有失败页（票 #34）。 */
-function hasFailedPage(
+export function hasFailedPage(
   failedPages: ReadonlySet<number>,
   firstPage: number,
   lastPage: number,
@@ -829,14 +848,14 @@ function hasFailedPage(
 }
 
 /** 焦点是否已在模态对话框里；弹窗开着时列表刷新不得把焦点拉到遮罩背后。 */
-function isInDialog(target: Element | null): boolean {
+export function isInDialog(target: Element | null): boolean {
   return (
     target instanceof Element && target.closest('[role="dialog"], [role="alertdialog"]') !== null
   );
 }
 
 /** 焦点是否在文本控件里（过滤框、地址栏、重命名输入）。 */
-function isTextEntry(target: Element | null): boolean {
+export function isTextEntry(target: Element | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }

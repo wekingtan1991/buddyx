@@ -1,5 +1,6 @@
 {
   "rowHeight": 38,
+  "gridRowHeight": 112,
   "densities": {
     "compact": 36,
     "comfortable": 38,
@@ -53,7 +54,9 @@
     "--motion-base": "260ms",
     "--motion-slow": "420ms",
     "--ease": "cubic-bezier(0.16, 1, 0.3, 1)",
-    "--row-height": "38px"
+    "--row-height": "38px",
+    "--grid-row-height": "112px",
+    "--list-gutter": "12px"
   },
   "dark": {
     "--color-bg": "#141412",

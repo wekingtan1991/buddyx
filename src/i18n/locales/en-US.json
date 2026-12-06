@@ -31,6 +31,9 @@
     "list": {
       "label": "Folder contents"
     },
+    "view": {
+      "toggle": "Toggle list / grid view"
+    },
     "contextMenu": {
       "rowLabel": "File actions",
       "blankLabel": "Folder actions",

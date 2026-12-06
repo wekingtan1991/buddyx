@@ -74,6 +74,9 @@
   /* 行高唯一真相源：JS 只经 getComputedStyle 读取，不在 src/ 写死像素 */
   --row-height: 38px;
 
+  /* 网格行高令牌（票 #128）：大图区 + 名称行 + 徽标；同样只经 getComputedStyle 读取 */
+  --grid-row-height: 112px;
+
   /* 列表滚动条占位（票 #103）：listbox 常驻 gutter 与表头右补偿共用此宽度。 */
   --list-gutter: 12px;
 }
