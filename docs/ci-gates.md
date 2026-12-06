@@ -47,6 +47,14 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 紧阈值只会制造假红，然后大家开始习惯性重跑。CI 只负责"别把房子烧了"，
 真实的 ≤130MB / ≤1.5s 判定在本地固定环境做（下一节）。
 
+**为什么 vitest 的等待预算放宽到 5s/20s**（票 #181）：vitest 默认 `testTimeout: 5000`
+与 `@testing-library` 默认 `asyncUtilTimeout: 1000` 是按空载机器定的。`App.split.test.tsx`
+的 `tabUntil` 最多连按 60 次真实 `Tab`，慢机上实测 5083 / 5101 / 5284ms，直接撞 5s 被判红；
+`waitFor` 等异步分页则常卡在 1s。表现是「每次红的用例都不一样」的假红，2026-12-06 一天内
+让 4 次无关分支的 `test` job 全红。现在 `vite.config.ts` 设 `testTimeout: 20s` /
+`hookTimeout: 15s`，`src/test/setup.ts` 设 `asyncUtilTimeout: 5s`——**只放宽等待，不改断言、
+不加重试**。真回归照样红；重试与 flake 隔离归 #174 的 UI E2E 闭环，不要拿来骗绿。
+
 ## 3. 本地硬门禁（唯一算数的性能判定）
 
 ```bash

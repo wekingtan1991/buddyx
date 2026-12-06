@@ -269,6 +269,8 @@ export function FileList({
     sortKey: state.sort.key,
     sortDirection: state.sort.direction,
     filter: state.filter.applied,
+    rowHeight,
+    scrollNode: null as HTMLElement | null,
   });
   useEffect(() => {
     if (status !== null) {
@@ -291,7 +293,20 @@ export function FileList({
       sortKey: state.sort.key,
       sortDirection: state.sort.direction,
       filter: state.filter.applied,
+      rowHeight,
+      scrollNode: node,
     };
+    // 同目录刷新（票 #74 与 181 号票）：滚动容器还是同一个、位置从未丢过，这里再写
+    // 一次落位只会读到「尚未记录的最新 scrollTop」把位置清零；行高（密度）变了
+    // 仍要按新行高重算落位，容器被重建时也走落位。
+    if (
+      !switchedTab &&
+      !layoutChanged &&
+      previous.rowHeight === rowHeight &&
+      previous.scrollNode === node
+    ) {
+      return;
+    }
     // 读端换算后取整：DOM 的 scrollTop 本就是整数，避免行单位往返的浮点漂移。
     const offset =
       switchedTab || !layoutChanged ? Math.round(paneRef.current.readScroll() * rowHeight) : 0;
@@ -312,12 +327,15 @@ export function FileList({
   // 列表首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
   // 过滤框里正在打字时不能抢：每次击键都会重拉列表，抢焦点会打断输入。
   // 弹窗开着时后台监听触发的重挂也不能抢：焦点会掉进 aria-modal 背后（2026-12-02 评审）。
+  // 焦点已经落在别的控件上时也不能抢（181 号票）：异步加载完成比用户点按钮慢半拍时，
+  // 抢焦点会让「Tab 到开关 → Space」变成对着列表按空格，纯键盘路径直接断掉。
   useEffect(() => {
     if (
       status !== null ||
       !pane.active ||
       isTextEntry(document.activeElement) ||
-      isInDialog(document.activeElement)
+      isInDialog(document.activeElement) ||
+      (document.activeElement !== null && document.activeElement !== document.body)
     ) {
       return;
     }
