@@ -15,33 +15,33 @@
   --font-display: "Georgia", "Noto Serif SC", "Songti SC", serif;
   --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
 
-  /* 表面与文字 */
-  --color-bg: #f3ede3;
-  --color-surface: #fffaf2;
-  --color-surface-2: #f8f1e7;
-  --color-surface-3: #f2ebe0;
+  /* 表面与文字：light-dark() 的第一 / 第二个值分别是浅 / 深暖纸色。 */
+  --color-bg: light-dark(#f3ede3, #141412);
+  --color-surface: light-dark(#fffaf2, #1b1b19);
+  --color-surface-2: light-dark(#f8f1e7, #23231f);
+  --color-surface-3: light-dark(#f2ebe0, #2a2a25);
   --color-surface-raised: var(--color-surface-2);
   --color-surface-hover: var(--color-surface-3);
-  --color-sidebar: #f2e9dc;
-  --color-text: #2d2a26;
-  --color-text-muted: #6a6862;
-  --color-text-meta: #6a6862;
+  --color-sidebar: light-dark(#f2e9dc, #20201c);
+  --color-text: light-dark(#2d2a26, #f0eee8);
+  --color-text-muted: light-dark(#6a6862, #a3a098);
+  --color-text-meta: light-dark(#6a6862, #a3a098);
 
   /* 描边、强调与状态 */
-  --color-border: #ddd2c2;
-  --color-border-strong: #c8b9a5;
-  --color-accent: #b4532a;
-  --color-accent-strong: #8f3f1f;
-  --color-accent-soft: #f8e9e0;
-  --color-on-accent: #ffffff;
-  --color-danger: #a63d32;
-  --color-danger-soft: #fbe9e4;
-  --color-success: #2f6f62;
-  --color-success-soft: #e5f1ec;
-  --color-warning: #9a6200;
-  --color-warning-soft: #fdf3e2;
-  --color-selection: #f4e7dd;
-  --color-overlay: #5a5148;
+  --color-border: light-dark(#ddd2c2, #33322d);
+  --color-border-strong: light-dark(#c8b9a5, #4a4840);
+  --color-accent: light-dark(#b4532a, #e28a5c);
+  --color-accent-strong: light-dark(#8f3f1f, #f2bb9d);
+  --color-accent-soft: light-dark(#f8e9e0, #3a2b20);
+  --color-on-accent: light-dark(#ffffff, #1b1b19);
+  --color-danger: light-dark(#a63d32, #f0a294);
+  --color-danger-soft: light-dark(#fbe9e4, #2f1c19);
+  --color-success: light-dark(#2f6f62, #8fd0bb);
+  --color-success-soft: light-dark(#e5f1ec, #17302b);
+  --color-warning: light-dark(#9a6200, #e8bc6a);
+  --color-warning-soft: light-dark(#fdf3e2, #302715);
+  --color-selection: light-dark(#f4e7dd, #3c2a20);
+  --color-overlay: light-dark(#5a5148, #080807);
 
   /* 字号：正文 14px，元数据 12px（可读性红线 ≥12px） */
   --text-body: 14px;
@@ -81,39 +81,23 @@
   --list-gutter: 12px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --color-bg: #141412;
-    --color-surface: #1b1b19;
-    --color-surface-2: #23231f;
-    --color-surface-3: #2a2a25;
-    --color-sidebar: #20201c;
-    --color-text: #f0eee8;
-    --color-text-muted: #a3a098;
-    --color-text-meta: #a3a098;
-    --color-border: #33322d;
-    --color-border-strong: #4a4840;
-    --color-accent: #e28a5c;
-    --color-accent-strong: #f2bb9d;
-    --color-accent-soft: #3a2b20;
-    --color-on-accent: #1b1b19;
-    --color-danger: #f0a294;
-    --color-danger-soft: #2f1c19;
-    --color-success: #8fd0bb;
-    --color-success-soft: #17302b;
-    --color-warning: #e8bc6a;
-    --color-warning-soft: #302715;
-    --color-selection: #3c2a20;
-    --color-overlay: #080807;
-  }
+/*
+ * 主题三态（票 #60）：没有 data-theme 时 color-scheme 同时接受明暗，
+ * light-dark() 按系统偏好取值；显式 light / dark 覆盖系统偏好。
+ */
+:root {
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 @layer base {
-  :root {
-    color-scheme: light;
-  }
-
   html,
   body,
   #root {

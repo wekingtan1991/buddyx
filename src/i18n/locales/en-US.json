@@ -245,7 +245,48 @@
       "operation.needsPermanentConfirmation": "This location has no Recycle Bin. Deletion requires confirmation.",
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped.",
-      "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone."
+      "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone.",
+      "settingsSaveFailed": "Could not save settings. Try again later."
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "description": "Changes are saved immediately and kept after restart.",
+    "close": "Close",
+    "open": "Settings (Ctrl+,)",
+    "theme": {
+      "label": "Theme",
+      "system": "Follow system",
+      "light": "Light",
+      "dark": "Dark"
+    },
+    "density": {
+      "label": "Row density",
+      "compact": "Compact",
+      "comfortable": "Comfortable",
+      "spacious": "Spacious"
+    },
+    "defaultSort": {
+      "label": "Default sort",
+      "nameAsc": "Name (ascending)",
+      "nameDesc": "Name (descending)",
+      "modifiedDesc": "Modified (newest first)",
+      "modifiedAsc": "Modified (oldest first)",
+      "kindAsc": "Type (ascending)",
+      "kindDesc": "Type (descending)",
+      "sizeDesc": "Size (largest first)",
+      "sizeAsc": "Size (smallest first)"
+    },
+    "language": {
+      "label": "Interface language"
+    },
+    "sidebarVisible": {
+      "label": "Show navigation pane"
+    },
+    "defaultView": {
+      "label": "Default view",
+      "list": "List",
+      "grid": "Grid"
     }
   }
 }

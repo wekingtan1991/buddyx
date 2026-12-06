@@ -6,6 +6,7 @@ pub mod directory;
 pub mod icons;
 pub mod mutations;
 pub mod operations;
+pub mod settings;
 pub mod thumbnails;
 pub mod watch;
 

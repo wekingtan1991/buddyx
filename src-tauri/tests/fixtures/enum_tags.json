@@ -13,6 +13,24 @@
     "Asc": "asc",
     "Desc": "desc"
   },
+  "ThemePreference": {
+    "System": "system",
+    "Light": "light",
+    "Dark": "dark"
+  },
+  "DensityPreference": {
+    "Compact": "compact",
+    "Comfortable": "comfortable",
+    "Spacious": "spacious"
+  },
+  "AppLanguage": {
+    "ZhCn": "zh-CN",
+    "EnUs": "en-US"
+  },
+  "ViewModePreference": {
+    "List": "list",
+    "Grid": "grid"
+  },
   "EntryKind": {
     "Directory": "directory",
     "File": "file"

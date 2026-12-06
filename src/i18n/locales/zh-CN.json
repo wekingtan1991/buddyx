@@ -245,7 +245,48 @@
       "operation.needsPermanentConfirmation": "该位置不支持回收站，删除前需要确认。",
       "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
       "operation.ioError": "磁盘操作失败，跳过该项。",
-      "operation.stagingUnavailable": "暂存区不可用，本次覆盖无法撤销。"
+      "operation.stagingUnavailable": "暂存区不可用，本次覆盖无法撤销。",
+      "settingsSaveFailed": "设置保存失败，请稍后重试。"
+    }
+  },
+  "settings": {
+    "title": "设置",
+    "description": "改动立即保存，重启后保留。",
+    "close": "关闭",
+    "open": "设置（Ctrl+,）",
+    "theme": {
+      "label": "主题",
+      "system": "跟随系统",
+      "light": "浅色",
+      "dark": "深色"
+    },
+    "density": {
+      "label": "行高密度",
+      "compact": "紧凑",
+      "comfortable": "标准",
+      "spacious": "宽松"
+    },
+    "defaultSort": {
+      "label": "默认排序",
+      "nameAsc": "名称（升序）",
+      "nameDesc": "名称（降序）",
+      "modifiedDesc": "修改日期（最新在前）",
+      "modifiedAsc": "修改日期（最早在前）",
+      "kindAsc": "类型（升序）",
+      "kindDesc": "类型（降序）",
+      "sizeDesc": "大小（从大到小）",
+      "sizeAsc": "大小（从小到大）"
+    },
+    "language": {
+      "label": "界面语言"
+    },
+    "sidebarVisible": {
+      "label": "显示导航窗格"
+    },
+    "defaultView": {
+      "label": "默认视图",
+      "list": "列表",
+      "grid": "网格"
     }
   }
 }

@@ -41,6 +41,12 @@
 | `undo_last`                  | 撤销当前窗口最近一步，返回结果与新的栈状态                                                          |
 | `get_undo_state`             | 查询当前窗口撤销栈深度/容量，前端据此禁用 Ctrl+Z                                                    |
 | `set_watched_directories`    | 声明当前关心的目录（替换语义）；订阅与去抖在 Rust（票 #14）                                         |
+| `get_app_preferences`        | 读取六项应用级偏好；文件缺失 / 损坏时后端回默认值（票 #60）                                         |
+| `update_app_preferences`     | 整份写盘六项偏好，控件改动即存；失败回结构化 i18n 错误（票 #60）                                    |
+
+## 应用级偏好（票 #60）
+
+`AppPreferences` 只有主题（跟随系统 / 浅 / 深）、密度、默认排序（键 + 方向）、语言（zh-CN / en-US）、侧栏状态与默认视图（列表 / 网格）六项。存储走 Rust 侧 `tauri-plugin-store` 稳定版（ADR-0001 禁 alpha），文件位置与 JSON 形状不跨 IPC；读写只经上面两条契约命令。文件缺失或内容损坏时保留 `AppPreferences::default()`，应用照常启动。标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），结构里没有这些字段，两侧测试都锁死。
 
 ## 枚举语义（票 #6）
 

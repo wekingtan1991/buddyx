@@ -131,6 +131,8 @@ export type BrowserAction =
   | { type: "goForward" }
   | { type: "goUp" }
   | { type: "setSort"; key: SortKey }
+  /** 应用级默认排序：显式带上方向，启动时一次落到每个标签。 */
+  | { type: "setSortSpec"; sort: SortSpec }
   | { type: "pageLoaded"; generation: number; offset: number; page: DirListingPage }
   | { type: "pageFailed"; generation: number; pageIndex: number; error: IpcError }
   | { type: "retry" }
@@ -146,6 +148,9 @@ export type BrowserAction =
   /** 过滤状态迁移（草稿 / 提交 / 清空 / 换目录重置）。 */
   | { type: "filter"; action: FilterAction };
 
+/** 没有持久化偏好时的排序；与 Rust `AppPreferences::default()` 一致。 */
+export const DEFAULT_SORT: SortSpec = { key: "name", direction: "asc" };
+
 export const initialBrowserState: BrowserState = {
   boot: "loading",
   bootError: null,
@@ -155,7 +160,7 @@ export const initialBrowserState: BrowserState = {
   historyIndex: -1,
   addressText: "",
   addressFocusRequest: null,
-  sort: { key: "name", direction: "asc" },
+  sort: DEFAULT_SORT,
   generation: 0,
   total: 0,
   revision: null,
@@ -251,6 +256,9 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         sort: { key: action.key, direction },
       });
     }
+
+    case "setSortSpec":
+      return resetListing({ ...state, sort: action.sort });
 
     case "pageLoaded": {
       if (action.generation !== state.generation) {

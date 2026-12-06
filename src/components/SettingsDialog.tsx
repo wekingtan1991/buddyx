@@ -1,0 +1,197 @@
+import { useId, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+
+import type {
+  AppLanguage,
+  AppPreferences,
+  DensityPreference,
+  ThemePreference,
+  ViewModePreference,
+} from "../ipc/contract";
+import {
+  SORT_OPTIONS,
+  parseSortOption,
+  sortOptionValue,
+  withPreference,
+} from "../features/settings/preferences";
+import { Button } from "./primitives";
+import { Dialog } from "./primitives/Dialog";
+
+const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
+const DENSITIES: readonly DensityPreference[] = ["compact", "comfortable", "spacious"];
+const LANGUAGES: readonly AppLanguage[] = ["zh-CN", "en-US"];
+const VIEWS: readonly ViewModePreference[] = ["list", "grid"];
+
+const SELECT_CLASS =
+  "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
+
+/**
+ * 最小设置面板：六项应用级偏好，控件变化即刻交给调用方写盘。
+ * Esc / Tab 焦点循环由 `Dialog` 统一处理，全程无需鼠标。
+ */
+export function SettingsDialog({
+  open,
+  preferences,
+  onChange,
+  onClose,
+}: {
+  open: boolean;
+  preferences: AppPreferences;
+  onChange: (next: AppPreferences) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const fieldId = (name: string) => `${id}-${name}`;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={t("settings.title")}
+      description={t("settings.description")}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          {t("settings.close")}
+        </Button>
+      }
+    >
+      <div className="grid gap-3">
+        <Field label={t("settings.theme.label")} htmlFor={fieldId("theme")}>
+          <select
+            id={fieldId("theme")}
+            className={SELECT_CLASS}
+            value={preferences.theme}
+            onChange={(event) =>
+              onChange(
+                withPreference(preferences, "theme", event.currentTarget.value as ThemePreference),
+              )
+            }
+          >
+            {THEMES.map((theme) => (
+              <option key={theme} value={theme}>
+                {t(`settings.theme.${theme}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label={t("settings.density.label")} htmlFor={fieldId("density")}>
+          <select
+            id={fieldId("density")}
+            className={SELECT_CLASS}
+            value={preferences.density}
+            onChange={(event) =>
+              onChange(
+                withPreference(
+                  preferences,
+                  "density",
+                  event.currentTarget.value as DensityPreference,
+                ),
+              )
+            }
+          >
+            {DENSITIES.map((density) => (
+              <option key={density} value={density}>
+                {t(`settings.density.${density}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label={t("settings.defaultSort.label")} htmlFor={fieldId("sort")}>
+          <select
+            id={fieldId("sort")}
+            className={SELECT_CLASS}
+            value={sortOptionValue(preferences.defaultSort)}
+            onChange={(event) => {
+              const sort = parseSortOption(event.currentTarget.value);
+              if (sort) {
+                onChange(withPreference(preferences, "defaultSort", sort));
+              }
+            }}
+          >
+            {SORT_OPTIONS.map((option) => (
+              <option key={sortOptionValue(option.sort)} value={sortOptionValue(option.sort)}>
+                {t(option.labelKey)}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label={t("settings.language.label")} htmlFor={fieldId("language")}>
+          <select
+            id={fieldId("language")}
+            className={SELECT_CLASS}
+            value={preferences.language}
+            onChange={(event) =>
+              onChange(
+                withPreference(preferences, "language", event.currentTarget.value as AppLanguage),
+              )
+            }
+          >
+            {LANGUAGES.map((language) => (
+              <option key={language} value={language}>
+                {t(`language.${language === "zh-CN" ? "zhCN" : "enUS"}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <label className="flex min-h-8 items-center gap-2 text-body">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-[var(--color-accent-strong)]"
+            checked={preferences.sidebarVisible}
+            onChange={(event) =>
+              onChange(withPreference(preferences, "sidebarVisible", event.currentTarget.checked))
+            }
+          />
+          {t("settings.sidebarVisible.label")}
+        </label>
+
+        <Field label={t("settings.defaultView.label")} htmlFor={fieldId("view")}>
+          <select
+            id={fieldId("view")}
+            className={SELECT_CLASS}
+            value={preferences.defaultView}
+            onChange={(event) =>
+              onChange(
+                withPreference(
+                  preferences,
+                  "defaultView",
+                  event.currentTarget.value as ViewModePreference,
+                ),
+              )
+            }
+          >
+            {VIEWS.map((view) => (
+              <option key={view} value={view}>
+                {t(`settings.defaultView.${view}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid gap-1">
+      <label htmlFor={htmlFor} className="text-meta font-medium text-text-muted">
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}

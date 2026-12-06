@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { IPC_ARGS, IPC_COMMANDS, IPC_EVENTS } from "./surface";
 
 import type {
+  AppPreferences,
   BrowserHome,
   ConflictProbe,
   CreateFolderRequest,
@@ -89,6 +90,10 @@ export interface IpcClient {
   setWatchedDirectories(targets: DirTarget[]): Promise<void>;
   /** 订阅目录变化事件；返回退订函数。 */
   onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn>;
+  /** 读取应用级偏好；文件缺失 / 损坏由后端回默认值。 */
+  getAppPreferences(): Promise<AppPreferences>;
+  /** 整份写盘六项偏好；调用方在控件变化时立即调用。 */
+  updateAppPreferences(preferences: AppPreferences): Promise<void>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -214,6 +219,16 @@ export const ipcClient: IpcClient = {
   onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn> {
     return listen<DirectoryChange>(DIRECTORY_CHANGED_EVENT, (event) => {
       listener(event.payload);
+    });
+  },
+
+  getAppPreferences(): Promise<AppPreferences> {
+    return invoke<AppPreferences>(IPC_COMMANDS.getAppPreferences.name);
+  },
+
+  updateAppPreferences(preferences: AppPreferences): Promise<void> {
+    return invoke<void>(IPC_COMMANDS.updateAppPreferences.name, {
+      [IPC_ARGS.preferences]: preferences,
     });
   },
 };
