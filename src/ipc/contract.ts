@@ -47,6 +47,32 @@ export interface SortSpec {
   direction: SortDirection;
 }
 
+/** 应用级主题：默认跟随系统，用户可显式覆盖明暗（票 #60）。 */
+export type ThemePreference = "system" | "light" | "dark";
+
+/** 应用级行高密度档位。 */
+export type DensityPreference = "compact" | "comfortable" | "spacious";
+
+/** 应用级界面语言。 */
+export type AppLanguage = "zh-CN" | "en-US";
+
+/** 应用级默认视图；不约束会话内切换（票 #128）。 */
+export type ViewModePreference = "list" | "grid";
+
+/**
+ * 写盘的应用级偏好：只有六项。
+ *
+ * 标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），不在此结构里。
+ */
+export interface AppPreferences {
+  theme: ThemePreference;
+  density: DensityPreference;
+  defaultSort: SortSpec;
+  language: AppLanguage;
+  sidebarVisible: boolean;
+  defaultView: ViewModePreference;
+}
+
 export interface PageRequest {
   /** 从 0 开始的条目偏移。 */
   offset: number;

@@ -13,6 +13,7 @@ export const IPC_ARGS = {
   target: "target",
   operationId: "operationId",
   targets: "targets",
+  preferences: "preferences",
 } as const;
 
 /** 命令名 → 前端必须传的参数键（Tauri 注入的 State / Window / AppHandle 不计）。 */
@@ -34,6 +35,8 @@ export const IPC_COMMANDS = {
   createFolder: { name: "create_folder", args: [IPC_ARGS.request] },
   undoLast: { name: "undo_last", args: [] },
   getUndoState: { name: "get_undo_state", args: [] },
+  getAppPreferences: { name: "get_app_preferences", args: [] },
+  updateAppPreferences: { name: "update_app_preferences", args: [IPC_ARGS.preferences] },
 } as const satisfies Record<string, { name: string; args: readonly string[] }>;
 
 export type IpcCommandKey = keyof typeof IPC_COMMANDS;

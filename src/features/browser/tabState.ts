@@ -1,7 +1,8 @@
-import type { DirTarget } from "../../ipc/contract";
+import type { DirTarget, SortSpec } from "../../ipc/contract";
 import {
   browserReducer,
   currentTarget,
+  DEFAULT_SORT,
   initialBrowserState,
   type BrowserAction,
   type BrowserState,
@@ -25,9 +26,12 @@ export interface TabsState {
    * （活动栏驱动顶栏与工具栏），这是 reducer 维护的不变量。
    */
   panes: string[];
+  /** 应用级默认排序；新标签从这里起步，会话内表头排序仍可临时覆盖。 */
+  defaultSort: SortSpec;
 }
 
 export type TabsAction =
+  | { type: "applyDefaultSort"; sort: SortSpec }
   | { type: "browser"; action: BrowserAction }
   | { type: "browserAt"; tabId: string; action: BrowserAction }
   | { type: "tabOpened"; scrollTop: number }
@@ -43,12 +47,19 @@ export type TabsAction =
   | { type: "splitExited"; scrollTop: number };
 
 /** 会话从单一标签起步；启动信息随后由 `browser` action 落进这个标签。 */
-export function createTabsState(): TabsState {
+export function createTabsState(defaultSort: SortSpec = DEFAULT_SORT): TabsState {
   return {
-    tabs: [{ id: "tab-1", browser: initialBrowserState, scrollTop: 0 }],
+    tabs: [
+      {
+        id: "tab-1",
+        browser: { ...initialBrowserState, sort: defaultSort },
+        scrollTop: 0,
+      },
+    ],
     activeId: "tab-1",
     nextTabNumber: 2,
     panes: [],
+    defaultSort,
   };
 }
 
@@ -115,6 +126,16 @@ export function tabTitle(state: TabsState, id: string): string {
 
 export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
   switch (action.type) {
+    case "applyDefaultSort":
+      return {
+        ...state,
+        defaultSort: action.sort,
+        tabs: state.tabs.map((tab) => ({
+          ...tab,
+          browser: browserReducer(tab.browser, { type: "setSortSpec", sort: action.sort }),
+        })),
+      };
+
     case "browser":
       return {
         ...state,
@@ -145,7 +166,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       // 新标签从当前目录起步，但历史、选区、分页窗口各自独立。
       const tab: TabRecord = {
         id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser)),
+        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
         scrollTop: 0,
       };
       // 分屏下每个可见标签都必须在某一栏里：新标签顶进活动栏，
@@ -163,6 +184,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         activeId: id,
         nextTabNumber: state.nextTabNumber + 1,
         panes,
+        defaultSort: state.defaultSort,
       };
     }
 
@@ -179,13 +201,18 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
           tabs: [
             {
               id,
-              browser: freshBrowser(source.browser, source.browser.history[0] ?? null),
+              browser: freshBrowser(
+                source.browser,
+                source.browser.history[0] ?? null,
+                state.defaultSort,
+              ),
               scrollTop: 0,
             },
           ],
           activeId: id,
           nextTabNumber: state.nextTabNumber + 1,
           panes: [],
+          defaultSort: state.defaultSort,
         };
       }
 
@@ -240,7 +267,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const id = nextTabId(state);
       const companion: TabRecord = {
         id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser)),
+        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
         scrollTop: 0,
       };
       return {
@@ -253,6 +280,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         activeId: source.id,
         nextTabNumber: state.nextTabNumber + 1,
         panes: [source.id, id],
+        defaultSort: state.defaultSort,
       };
     }
 
@@ -264,7 +292,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const id = nextTabId(state);
       const pane: TabRecord = {
         id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser)),
+        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
         scrollTop: 0,
       };
       return {
@@ -272,6 +300,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         activeId: id,
         nextTabNumber: state.nextTabNumber + 1,
         panes: [...state.panes, id],
+        defaultSort: state.defaultSort,
       };
     }
 
@@ -330,13 +359,20 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
  * 新标签只继承根目录清单与起始目录意图，不继承历史、选区、分页窗口。
  * 通过 `homeLoaded` 走既有 reducer，保证 generation 等派生字段不重复实现。
  */
-function freshBrowser(source: BrowserState, initialTarget: DirTarget | null) {
-  return browserReducer(initialBrowserState, {
-    type: "homeLoaded",
-    home: {
-      roots: source.roots,
-      quickAccess: source.quickAccess,
-      initialTarget,
+function freshBrowser(
+  source: BrowserState,
+  initialTarget: DirTarget | null,
+  defaultSort: SortSpec,
+) {
+  return browserReducer(
+    { ...initialBrowserState, sort: defaultSort },
+    {
+      type: "homeLoaded",
+      home: {
+        roots: source.roots,
+        quickAccess: source.quickAccess,
+        initialTarget,
+      },
     },
-  });
+  );
 }

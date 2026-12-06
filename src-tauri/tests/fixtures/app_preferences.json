@@ -1,0 +1,11 @@
+{
+  "theme": "dark",
+  "density": "compact",
+  "defaultSort": {
+    "key": "modified",
+    "direction": "desc"
+  },
+  "language": "en-US",
+  "sidebarVisible": false,
+  "defaultView": "grid"
+}

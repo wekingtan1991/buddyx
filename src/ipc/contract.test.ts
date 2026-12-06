@@ -5,6 +5,7 @@ import rustContractSource from "../../src-tauri/src/contract/mod.rs?raw";
 import tsContractSource from "./contract.ts?raw";
 
 import limitsFixture from "../../src-tauri/tests/fixtures/contract_limits.json";
+import preferencesFixture from "../../src-tauri/tests/fixtures/app_preferences.json";
 import homeFixture from "../../src-tauri/tests/fixtures/browser_home.json";
 import conflictProbeFixture from "../../src-tauri/tests/fixtures/conflict_probe.json";
 import createFolderRequestFixture from "../../src-tauri/tests/fixtures/create_folder_request.json";
@@ -39,11 +40,14 @@ import {
   STAGING_MAX_ITEMS,
   UNDO_STEP_MAX_BYTES,
   UNDO_STEP_MAX_ITEMS,
+  type AppLanguage,
+  type AppPreferences,
   type BrowserHome,
   type ConflictProbe,
   type CreateFolderRequest,
   type DeleteProbe,
   type DeleteRequest,
+  type DensityPreference,
   type DirectoryChange,
   type DirListingPage,
   type DirListingRequest,
@@ -59,8 +63,10 @@ import {
   type OperationProgress,
   type RenameRequest,
   type RootKind,
+  type ThemePreference,
   type UndoOutcome,
   type UndoState,
+  type ViewModePreference,
 } from "./contract";
 
 const sampleRequest: DirListingRequest = {
@@ -71,6 +77,15 @@ const sampleRequest: DirListingRequest = {
   page: { offset: 0, limit: DEFAULT_PAGE_SIZE },
   sort: { key: "name", direction: "asc" },
   filter: "报告 😀",
+};
+
+const sampleAppPreferences: AppPreferences = {
+  theme: "dark",
+  density: "compact",
+  defaultSort: { key: "modified", direction: "desc" },
+  language: "en-US",
+  sidebarVisible: false,
+  defaultView: "grid",
 };
 
 const sampleDirectoryChange: DirectoryChange = {
@@ -317,6 +332,10 @@ const sampleIpcError: IpcError = {
 };
 
 describe("IPC 契约镜像", () => {
+  it("应用级偏好形状与 Rust 快照一致", () => {
+    expect(sampleAppPreferences).toEqual(preferencesFixture);
+  });
+
   it("请求形状与 Rust 快照一致", () => {
     expect(sampleRequest).toEqual(requestFixture);
   });
@@ -498,6 +517,21 @@ describe("IPC 传输表面（票 #71）", () => {
         true
       >,
       SortDirection: { asc: true, desc: true } satisfies Record<SortDirection, true>,
+      ThemePreference: {
+        system: true,
+        light: true,
+        dark: true,
+      } satisfies Record<ThemePreference, true>,
+      DensityPreference: {
+        compact: true,
+        comfortable: true,
+        spacious: true,
+      } satisfies Record<DensityPreference, true>,
+      AppLanguage: { "zh-CN": true, "en-US": true } satisfies Record<AppLanguage, true>,
+      ViewModePreference: {
+        list: true,
+        grid: true,
+      } satisfies Record<ViewModePreference, true>,
       EntryKind: { directory: true, file: true } satisfies Record<EntryKind, true>,
       IpcErrorCode: {
         CONTRACT_VIOLATION: true,

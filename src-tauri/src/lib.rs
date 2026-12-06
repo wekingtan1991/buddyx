@@ -9,6 +9,7 @@ pub mod cli;
 pub mod commands;
 pub mod contract;
 pub mod fs;
+pub mod settings;
 pub mod state;
 pub mod undo;
 
@@ -131,7 +132,17 @@ define_ipc_surface![
         ["request"]
     ),
     ("undo_last", commands::mutations::undo_last, []),
-    ("get_undo_state", commands::mutations::get_undo_state, [])
+    ("get_undo_state", commands::mutations::get_undo_state, []),
+    (
+        "get_app_preferences",
+        commands::settings::get_app_preferences,
+        []
+    ),
+    (
+        "update_app_preferences",
+        commands::settings::update_app_preferences,
+        ["preferences"]
+    )
 ];
 
 /// 解析启动参数 `--open <目录>` 为初始目标（票 #72）。
@@ -173,9 +184,21 @@ pub fn run() {
     // 缩略图服务要在 setup 里挂窗口事件，先在 move 进 `.manage` 前留一份 Arc。
     let thumbnails = Arc::clone(&app_state.thumbnails);
     tauri::Builder::default()
+        .plugin(tauri_plugin_store::Builder::default().build())
         .manage(app_state)
         .append_invoke_initialization_script(icon_bootstrap)
         .setup(move |app| {
+            // 插件自建的 store 文件缺失 / 损坏时保留下面注入的默认值；
+            // 默认偏好是可序列化的常量，失败只可能是程序错误（启动期不可恢复）。
+            let defaults = serde_json::to_value(contract::AppPreferences::default())
+                .expect("默认偏好必须可序列化");
+            let settings_store =
+                tauri_plugin_store::StoreBuilder::new(app.handle(), settings::STORE_PATH)
+                    .default(settings::PREFERENCES_KEY, defaults)
+                    .deserialize(settings::DESERIALIZE_STORE)
+                    .build()?;
+            app.manage(settings::SettingsService::new(settings_store));
+
             let handle = app.handle().clone();
             let sink_handle = handle.clone();
             let sink: fs::watch::DirectoryChangeSink = Arc::new(move |change| {

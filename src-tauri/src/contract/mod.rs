@@ -184,6 +184,78 @@ pub enum SortDirection {
     Desc,
 }
 
+/// 应用级主题选择：默认跟随系统，用户可显式覆盖明暗（票 #60 拍板）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    /// 跟随 `prefers-color-scheme`；不写 `data-theme`，由系统决定。
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// 应用级行高密度；档位对应 `App.css` 里的 `.density-*` 令牌覆盖。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DensityPreference {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+/// 应用级界面语言；标签就是 i18n 资源目录名。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppLanguage {
+    #[default]
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en-US")]
+    EnUs,
+}
+
+/// 应用级默认视图；只决定新启动时的初始视图，不约束会话内切换（票 #128）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewModePreference {
+    #[default]
+    List,
+    Grid,
+}
+
+/// 写盘的应用级偏好：只有这六项，per-tab 会话态一律不在其中（ADR-0003）。
+///
+/// 标签页 / 分屏 / 选区 / 撤销栈属于 Undo Scope 与浏览会话状态，重启即丢；
+/// 新增字段必须先过「不是会话态」这一关，并有测试锁死字段名集合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppPreferences {
+    pub theme: ThemePreference,
+    pub density: DensityPreference,
+    /// 新标签的初始排序；会话内表头排序仍可临时覆盖。
+    pub default_sort: SortSpec,
+    pub language: AppLanguage,
+    pub sidebar_visible: bool,
+    pub default_view: ViewModePreference,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            density: DensityPreference::Comfortable,
+            default_sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            language: AppLanguage::ZhCn,
+            sidebar_visible: true,
+            default_view: ViewModePreference::List,
+        }
+    }
+}
+
 /// 条目种类。junction / 符号链接按链接**指向的目标**归类（跟随链接），
 /// 独立标记见 [`EntrySummary::is_symlink`]（票 #132）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

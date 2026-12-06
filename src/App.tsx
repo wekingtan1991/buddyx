@@ -13,6 +13,7 @@ import { FileList } from "./components/FileList";
 import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SplitPanes } from "./components/SplitPanes";
@@ -25,15 +26,19 @@ import { isIndexSelected, requestEntryCount, selectedCount } from "./features/br
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
+import { DEFAULT_LANGUAGE } from "./i18n";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "./features/browser/viewMode";
+import { useAppPreferences } from "./features/settings/useAppPreferences";
 import { ipcClient, type IpcClient } from "./ipc/client";
-import type { IpcError } from "./ipc/contract";
+import type { AppPreferences, IpcError } from "./ipc/contract";
 import { fallbackMessageKey } from "./ipc/errors";
 import "./App.css";
 
 interface AppProps {
   /** 测试注入的内存实现；生产走 Tauri IPC。 */
   client?: IpcClient;
+  /** main 启动期读回的偏好；缺省用默认值（测试无需走启动 IPC）。 */
+  initialPreferences?: AppPreferences;
 }
 
 /** 提示条最多列出的条目数，避免一次撤销几十项把界面撑爆。 */
@@ -52,10 +57,54 @@ function findPaneRow(tabId: string, index: number): HTMLElement | null {
   return findPaneList(tabId)?.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? null;
 }
 
-function App({ client = ipcClient }: AppProps) {
-  const { t } = useTranslation();
-  const browser = useDirectoryBrowser(client);
+function App({ client = ipcClient, initialPreferences }: AppProps) {
+  const { t, i18n } = useTranslation();
+  const preferencesController = useAppPreferences(client, initialPreferences);
+  const preferences = preferencesController.preferences;
+  const browser = useDirectoryBrowser(client, preferences.defaultSort);
   const { onKeyDown } = browser;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 测试或宿主可在偏好读回前切语言；那次显式切换优先于磁盘默认值。 */
+  const languageTouchedRef = useRef(false);
+  const viewTouchedRef = useRef(false);
+
+  // 票 #60：偏好异步读回后逐项生效；主题三态只切明暗，不引入第二套风格。
+  useEffect(() => {
+    const root = document.documentElement;
+    if (preferences.theme === "system") {
+      root.removeAttribute("data-theme");
+    } else {
+      root.setAttribute("data-theme", preferences.theme);
+    }
+    return () => {
+      root.removeAttribute("data-theme");
+    };
+  }, [preferences.theme]);
+
+  useEffect(() => {
+    if (languageTouchedRef.current) {
+      return;
+    }
+    const changedBeforeLoad = (i18n.resolvedLanguage ?? DEFAULT_LANGUAGE) !== DEFAULT_LANGUAGE;
+    if (!changedBeforeLoad && i18n.resolvedLanguage !== preferences.language) {
+      void i18n.changeLanguage(preferences.language);
+    }
+  }, [i18n, preferences.language, preferencesController.preferences]);
+
+  /** Ctrl+, 是设置面板的键盘入口；按钮入口保证不记快捷键也能 Tab 到。 */
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === ",") {
+        event.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+    };
+  }, []);
+
   const [contextMenu, setContextMenu] = useState<ContextMenuRequest | null>(null);
   const menuActivationPendingRef = useRef(false);
   // 票 #14：前端只把不透明 id 交给后端，路径与 Shell 调用都不在渲染层。
@@ -64,7 +113,15 @@ function App({ client = ipcClient }: AppProps) {
   const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
   // 票 128：视图模式会话内两态，默认列表；「默认视图」偏好归票 #60。
   const [viewMode, setViewMode] = useState<ViewMode>(DEFAULT_VIEW_MODE);
+  // 默认视图是启动偏好；会话内切换（票 128）仍由 toggleViewMode 独立管理。
+  useEffect(() => {
+    if (viewTouchedRef.current) {
+      return;
+    }
+    setViewMode(preferences.defaultView);
+  }, [preferences.defaultView]);
   const toggleViewMode = useCallback(() => {
+    viewTouchedRef.current = true;
     setViewMode((mode) => (mode === "list" ? "grid" : "list"));
   }, []);
   /** 各栏网格列数的实时值：全局键盘命令按活动栏的列数做行列导航。 */
@@ -113,6 +170,21 @@ function App({ client = ipcClient }: AppProps) {
       unlisten?.();
     };
   }, [client]);
+
+  /** 任一控件改动：立即写盘，并把语言 / 默认视图的「用户已选」标记置位。 */
+  const updatePreferences = useCallback(
+    (next: typeof preferences) => {
+      if (next.language !== preferences.language) {
+        languageTouchedRef.current = true;
+        void i18n.changeLanguage(next.language);
+      }
+      if (next.defaultView !== preferences.defaultView) {
+        viewTouchedRef.current = false;
+      }
+      preferencesController.update(next);
+    },
+    [i18n, preferences, preferencesController],
+  );
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -163,7 +235,7 @@ function App({ client = ipcClient }: AppProps) {
     const handler = (event: KeyboardEvent) => {
       // 对话框与右键菜单各有键盘处理：暂停文件列表的全局快捷键，避免弹窗时
       // Delete 又触发一次删除、菜单打开时方向键又驱动列表（票 #68 评审提示）。
-      if (browser.conflictPrompt || browser.permanentDeletePrompt || contextMenu) {
+      if (settingsOpen || browser.conflictPrompt || browser.permanentDeletePrompt || contextMenu) {
         return;
       }
       if (browser.onContextMenuKeyDown(event)) {
@@ -181,7 +253,7 @@ function App({ client = ipcClient }: AppProps) {
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor, viewMode]);
+  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor, settingsOpen, viewMode]);
 
   // 切标签 / 切栏时收起菜单。右键非活动栏会先 activate，那一次不算「切走」。
   useEffect(() => {
@@ -301,7 +373,9 @@ function App({ client = ipcClient }: AppProps) {
   const operation = browser.operation;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface text-body text-text">
+    <div
+      className={`flex h-full min-h-0 flex-col bg-surface text-body text-text density-${preferences.density}`}
+    >
       <TabStrip
         tabs={browser.tabs}
         onActivate={browser.activateTab}
@@ -318,16 +392,28 @@ function App({ client = ipcClient }: AppProps) {
           onToggleThumbnails={
             entryIconsEnabled ? () => setThumbnailsEnabled((enabled) => !enabled) : undefined
           }
+          onOpenSettings={() => setSettingsOpen(true)}
         />
         <AddressBar controller={browser} />
         <FilterBox controller={browser} />
-        <LanguageSwitcher />
+        <LanguageSwitcher
+          value={preferences.language}
+          onChange={(language) => updatePreferences({ ...preferences, language })}
+        />
       </header>
 
       {error ? (
         <ErrorBanner
           error={error}
           onAction={browser.state.bootError ? browser.reload : browser.retry}
+        />
+      ) : null}
+
+      {preferencesController.error ? (
+        <ErrorBanner
+          error={preferencesController.error}
+          onAction={preferencesController.dismissError}
+          actionLabel={t("settings.close")}
         />
       ) : null}
 
@@ -354,7 +440,7 @@ function App({ client = ipcClient }: AppProps) {
       ) : null}
 
       <div className="flex min-h-0 flex-1">
-        <Sidebar controller={browser} />
+        {preferences.sidebarVisible ? <Sidebar controller={browser} /> : null}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {browser.isSplit ? (
             <SplitPanes
@@ -423,6 +509,13 @@ function App({ client = ipcClient }: AppProps) {
           onClose={closeContextMenu}
         />
       ) : null}
+
+      <SettingsDialog
+        open={settingsOpen}
+        preferences={preferences}
+        onChange={updatePreferences}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

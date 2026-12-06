@@ -23,6 +23,7 @@ import type {
   RestoreRename,
   RootDescriptor,
   SortKey,
+  SortSpec,
   UndoState,
   ViewRange,
 } from "../../ipc/contract";
@@ -42,6 +43,7 @@ import {
   canGoForward,
   canGoUp,
   currentTarget,
+  DEFAULT_SORT,
   entryAt,
   isTerminalTransactionState,
   PAGE_SIZE,
@@ -210,6 +212,8 @@ export interface BrowserController {
   canGoUp: boolean;
   /** 活动栏排序（表头按钮）。 */
   sortBy: (key: SortKey) => void;
+  /** 应用级默认排序变化时，重排全部标签并更新新标签的起点。 */
+  applyDefaultSort: (sort: SortSpec) => void;
   tabs: TabSummary[];
   activeTabId: string;
   /** 文件操作剪贴板是否有内容（Ctrl+C / Ctrl+X 后置位）。 */
@@ -482,9 +486,24 @@ function lastOperation(
  * 标签身份写回；活动标签始终是活动栏的标签，顶栏组件因此天然作用于
  * 活动栏。分页只按可见栏的可见范围请求，前端不持全量（ADR-0005）。
  */
-export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserController {
+export function useDirectoryBrowser(
+  client: IpcClient = ipcClient,
+  defaultSort: SortSpec = DEFAULT_SORT,
+): BrowserController {
   const { t } = useTranslation();
-  const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, createTabsState);
+  const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, () =>
+    createTabsState(defaultSort),
+  );
+  /** 偏好是异步读回来的：第一次变化才需要把默认排序灌进所有标签。 */
+  const appliedSortRef = useRef(defaultSort);
+  useEffect(() => {
+    const applied = appliedSortRef.current;
+    if (applied.key === defaultSort.key && applied.direction === defaultSort.direction) {
+      return;
+    }
+    appliedSortRef.current = defaultSort;
+    dispatchTabs({ type: "applyDefaultSort", sort: defaultSort });
+  }, [defaultSort]);
   const [bootNonce, setBootNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
   const [clipboard, setClipboard] = useState(initialClipboardState);
@@ -1363,6 +1382,11 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     },
     [dispatch],
   );
+
+  /** 设置面板改默认排序时：所有标签立刻重排，之后的新标签也用它起步。 */
+  const applyDefaultSort = useCallback((sort: SortSpec) => {
+    dispatchTabs({ type: "applyDefaultSort", sort });
+  }, []);
 
   const copySelection = useCallback(() => {
     // 从 ref 读最新状态：连续按键（如 Ctrl+X 紧跟 Ctrl+V）时闭包可能还是上一帧。
@@ -2296,6 +2320,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
     canGoForward: canGoForward(state),
     canGoUp: canGoUp(state),
     sortBy,
+    applyDefaultSort,
     tabs,
     activeTabId: activeId,
     hasClipboard: clipboard.payload !== null,

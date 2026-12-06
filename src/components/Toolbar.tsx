@@ -11,6 +11,7 @@ export function Toolbar({
   onToggleView,
   thumbnailsEnabled = false,
   onToggleThumbnails,
+  onOpenSettings,
 }: {
   controller: BrowserController;
   /** 票 128：列表 / 网格两态，会话内切换；持久化归票 #60。 */
@@ -19,6 +20,8 @@ export function Toolbar({
   /** 票 #59：列表可选缩略图列，默认关闭。 */
   thumbnailsEnabled?: boolean;
   onToggleThumbnails?: () => void;
+  /** 票 #60：键盘可达的设置入口。 */
+  onOpenSettings?: () => void;
 }) {
   const { t } = useTranslation();
   const busy = controller.busy !== null;
@@ -103,6 +106,11 @@ export function Toolbar({
             onClick={onToggleThumbnails}
           >
             ▦
+          </NavButton>
+        ) : null}
+        {onOpenSettings ? (
+          <NavButton label={t("settings.open")} onClick={onOpenSettings}>
+            ⚙
           </NavButton>
         ) : null}
       </div>

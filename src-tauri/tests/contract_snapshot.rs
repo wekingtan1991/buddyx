@@ -5,16 +5,17 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution, CreateFolderRequest,
-    DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DirListingPage, DirListingRequest, DirTarget,
-    DirectoryChange, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail,
-    EntryThumbnailRequest, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN,
-    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
-    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
-    PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
-    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
-    StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
-    UndoOutcome, UndoState, ViewRange,
+    AppLanguage, AppPreferences, BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution,
+    CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DensityPreference,
+    DirListingPage, DirListingRequest, DirTarget, DirectoryChange, EntryIcon, EntryIconRequest,
+    EntryKind, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
+    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
+    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
+    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
+    SortDirection, SortKey, SortSpec, StorageMedium, ThemePreference, TransactionState,
+    UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewModePreference,
+    ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -42,6 +43,7 @@ const CREATE_FOLDER_REQUEST_FIXTURE: &str = include_str!("fixtures/create_folder
 const IPC_ERROR_FIXTURE: &str = include_str!("fixtures/ipc_error.json");
 const CONFLICT_PROBE_FIXTURE: &str = include_str!("fixtures/conflict_probe.json");
 const DELETE_PROBE_FIXTURE: &str = include_str!("fixtures/delete_probe.json");
+const APP_PREFERENCES_FIXTURE: &str = include_str!("fixtures/app_preferences.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -175,6 +177,20 @@ fn sample_home() -> BrowserHome {
                 },
             },
         ],
+    }
+}
+
+fn sample_app_preferences() -> AppPreferences {
+    AppPreferences {
+        theme: ThemePreference::Dark,
+        density: DensityPreference::Compact,
+        default_sort: SortSpec {
+            key: SortKey::Modified,
+            direction: SortDirection::Desc,
+        },
+        language: AppLanguage::EnUs,
+        sidebar_visible: false,
+        default_view: ViewModePreference::Grid,
     }
 }
 
@@ -738,6 +754,16 @@ fn delete_probe_serialization_matches_snapshot() {
 }
 
 #[test]
+fn app_preferences_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_app_preferences()).expect("偏好必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        APP_PREFERENCES_FIXTURE,
+        "app_preferences.json",
+    );
+}
+
+#[test]
 fn mutation_requests_expose_no_path_field() {
     for (name, json) in [
         (
@@ -1024,6 +1050,22 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
         (
             "SortDirection".to_owned(),
             enum_tags!(SortDirection: Asc, Desc),
+        ),
+        (
+            "ThemePreference".to_owned(),
+            enum_tags!(ThemePreference: System, Light, Dark),
+        ),
+        (
+            "DensityPreference".to_owned(),
+            enum_tags!(DensityPreference: Compact, Comfortable, Spacious),
+        ),
+        (
+            "AppLanguage".to_owned(),
+            enum_tags!(AppLanguage: ZhCn, EnUs),
+        ),
+        (
+            "ViewModePreference".to_owned(),
+            enum_tags!(ViewModePreference: List, Grid),
         ),
         (
             "EntryKind".to_owned(),

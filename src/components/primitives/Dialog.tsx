@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, type KeyboardEventHandler, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEventHandler,
+  type ReactNode,
+} from "react";
 
 export interface DialogProps {
   open: boolean;
@@ -33,7 +40,8 @@ export function Dialog({
   const titleId = useId();
 
   // 打开即聚焦首个控件，关闭后把焦点还给触发前的元素（票 #67）。
-  useEffect(() => {
+  // 用 layout effect：异步查询看到对话框时焦点必须已经在面板里。
+  useLayoutEffect(() => {
     if (!open) {
       return;
     }

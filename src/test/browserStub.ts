@@ -1,6 +1,7 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
+  AppPreferences,
   BrowserHome,
   ConflictProbe,
   CreateFolderRequest,
@@ -92,6 +93,17 @@ export class StubIpcClient implements IpcClient {
   readonly watchRequests: DirTarget[][] = [];
   /** 合成大目录：逻辑目标键 → 总条目数。 */
   private readonly largeDirectories = new Map<string, number>();
+  /** 票 #60：启动读回的偏好；测试可直接预置来模拟「重启后保留」。 */
+  appPreferences: AppPreferences = {
+    theme: "system",
+    density: "comfortable",
+    defaultSort: { key: "name", direction: "asc" },
+    language: "zh-CN",
+    sidebarVisible: true,
+    defaultView: "list",
+  };
+  /** 每次控件变化写回的整份偏好，供断言「改动即存」。 */
+  readonly preferenceUpdates: AppPreferences[] = [];
 
   constructor(
     private readonly home: BrowserHome,
@@ -100,6 +112,16 @@ export class StubIpcClient implements IpcClient {
 
   getBrowserHome(): Promise<BrowserHome> {
     return Promise.resolve(this.home);
+  }
+
+  getAppPreferences(): Promise<AppPreferences> {
+    return Promise.resolve(this.appPreferences);
+  }
+
+  updateAppPreferences(preferences: AppPreferences): Promise<void> {
+    this.preferenceUpdates.push(preferences);
+    this.appPreferences = preferences;
+    return Promise.resolve();
   }
 
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage> {

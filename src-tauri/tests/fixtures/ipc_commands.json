@@ -16,7 +16,9 @@
     "rename_entry": ["request"],
     "create_folder": ["request"],
     "undo_last": [],
-    "get_undo_state": []
+    "get_undo_state": [],
+    "get_app_preferences": [],
+    "update_app_preferences": ["preferences"]
   },
   "events": {
     "OPERATION_PROGRESS_EVENT": "buddyx://operation-progress",
