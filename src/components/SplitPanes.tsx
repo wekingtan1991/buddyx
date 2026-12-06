@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
 import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
+import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import type { ContextMenuRequest } from "./ContextMenu";
+import { FileGrid } from "./FileGrid";
 import { FileList } from "./FileList";
 import { Badge, IconButton } from "./primitives";
 
@@ -16,6 +18,8 @@ import { Badge, IconButton } from "./primitives";
  */
 export function SplitPanes({
   controller,
+  viewMode = DEFAULT_VIEW_MODE,
+  onToggleColumns,
   onContextMenuRequest,
   getEntryIcon,
   getEntryThumbnail,
@@ -24,10 +28,14 @@ export function SplitPanes({
   thumbnailReloadNonce = 0,
 }: {
   controller: BrowserController;
+  /** 票 128：列表 / 网格两态，会话内切换，对每栏生效。 */
+  viewMode?: ViewMode;
+  /** 票 128：网格列数解析结果上抛，全局键盘命令按它做行列导航。 */
+  onToggleColumns?: (tabId: string, columns: number) => void;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
-  /** 票 #14：转交给每栏的 FileList，只传不透明 id。 */
+  /** 票 #14：转交给每栏的 FileList / FileGrid，只传不透明 id。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  /** 票 #59：缩略图取图与列开关，转交给每栏的 FileList。 */
+  /** 票 #59：缩略图取图与列开关，转交给每栏的 FileList / FileGrid。 */
   getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
   thumbnailsEnabled?: boolean;
   thumbnailClearNonce?: number;
@@ -68,15 +76,27 @@ export function SplitPanes({
           }`}
         >
           <PaneHeader pane={pane} index={index + 1} controller={controller} />
-          <FileList
-            pane={pane}
-            onContextMenuRequest={onContextMenuRequest}
-            getEntryIcon={getEntryIcon}
-            getEntryThumbnail={getEntryThumbnail}
-            thumbnailsEnabled={thumbnailsEnabled}
-            thumbnailClearNonce={thumbnailClearNonce}
-            thumbnailReloadNonce={thumbnailReloadNonce}
-          />
+          {viewMode === "grid" ? (
+            <FileGrid
+              pane={pane}
+              onContextMenuRequest={onContextMenuRequest}
+              getEntryIcon={getEntryIcon}
+              getEntryThumbnail={getEntryThumbnail}
+              thumbnailClearNonce={thumbnailClearNonce}
+              thumbnailReloadNonce={thumbnailReloadNonce}
+              onColumnsChange={onToggleColumns}
+            />
+          ) : (
+            <FileList
+              pane={pane}
+              onContextMenuRequest={onContextMenuRequest}
+              getEntryIcon={getEntryIcon}
+              getEntryThumbnail={getEntryThumbnail}
+              thumbnailsEnabled={thumbnailsEnabled}
+              thumbnailClearNonce={thumbnailClearNonce}
+              thumbnailReloadNonce={thumbnailReloadNonce}
+            />
+          )}
         </div>
       ))}
       <IconButton

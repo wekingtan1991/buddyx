@@ -63,6 +63,7 @@ import {
   tabsReducer,
   transferDestinationId,
 } from "./tabState";
+import type { KeyboardViewContext } from "./viewMode";
 
 /** PageUp/PageDown 的默认跳行数（M0 不按视口高度算）。 */
 const PAGE_JUMP = 10;
@@ -305,7 +306,11 @@ export interface BrowserController {
   newTab: () => void;
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
-  onKeyDown: (event: KeyboardCommandEvent) => void;
+  /**
+   * 全局键盘命令。`view` 描述当前视图形态（票 #128）：网格态下方向键按行列
+   * 移动（上下 = ±列数格、左右 = ±1 格），列表态与既有行为完全一致。
+   */
+  onKeyDown: (event: KeyboardCommandEvent, view?: KeyboardViewContext) => void;
   /**
    * Shift+F10 / Menu 键：焦点在列表里时返回 true，由 App 在光标行唤起右键菜单。
    * 新分支排在 isTextEntry 之后，输入框里的按键保持原生行为（票 #63）。
@@ -2000,7 +2005,10 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
   const operationViews = useMemo(() => [...operations.values()].map(toOperationView), [operations]);
 
   const onKeyDown = useCallback(
-    (event: KeyboardCommandEvent) => {
+    (event: KeyboardCommandEvent, view?: KeyboardViewContext) => {
+      // 网格态的方向键按行列移动：列数来自视图上抛的测量结果，至少 1 列兜底。
+      // 列表态恒为 1，下面所有 delta 与既有行为逐位一致。
+      const gridColumns = view?.mode === "grid" ? Math.max(1, Math.floor(view.gridColumns)) : 1;
       if (event.ctrlKey && !event.altKey) {
         const key = event.key.toLowerCase();
         if (key === "t") {
@@ -2153,17 +2161,41 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           break;
         case "ArrowDown":
           event.preventDefault();
-          dispatch({ type: "moveCursor", delta: 1, extend: event.shiftKey, reveal: true });
+          dispatch({
+            type: "moveCursor",
+            delta: gridColumns,
+            extend: event.shiftKey,
+            reveal: true,
+          });
           break;
         case "ArrowUp":
           event.preventDefault();
-          dispatch({ type: "moveCursor", delta: -1, extend: event.shiftKey, reveal: true });
+          dispatch({
+            type: "moveCursor",
+            delta: -gridColumns,
+            extend: event.shiftKey,
+            reveal: true,
+          });
+          break;
+        case "ArrowLeft":
+          // 左右键只在网格态按列移动；列表态不拦，保留原生横向滚动（既有行为）。
+          if (view?.mode === "grid") {
+            event.preventDefault();
+            dispatch({ type: "moveCursor", delta: -1, extend: event.shiftKey, reveal: true });
+          }
+          break;
+        case "ArrowRight":
+          if (view?.mode === "grid") {
+            event.preventDefault();
+            dispatch({ type: "moveCursor", delta: 1, extend: event.shiftKey, reveal: true });
+          }
           break;
         case "PageDown":
           event.preventDefault();
           dispatch({
             type: "moveCursor",
-            delta: PAGE_JUMP,
+            // 网格按行翻页：PAGE_JUMP 行 = 列数 × PAGE_JUMP 格；列表态即 10 行。
+            delta: PAGE_JUMP * gridColumns,
             extend: event.shiftKey,
             reveal: true,
           });
@@ -2172,7 +2204,7 @@ export function useDirectoryBrowser(client: IpcClient = ipcClient): BrowserContr
           event.preventDefault();
           dispatch({
             type: "moveCursor",
-            delta: -PAGE_JUMP,
+            delta: -PAGE_JUMP * gridColumns,
             extend: event.shiftKey,
             reveal: true,
           });

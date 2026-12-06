@@ -146,6 +146,12 @@ const appOnlyRows = [
     ["--text-body", appTheme["--text-body"], "同浅色", "正文 14px"],
     ["--text-meta", appTheme["--text-meta"], "同浅色", "元数据 12px（可读性下限）"],
     ["--spacing / --space-1..8", appTheme["--spacing"], "同浅色", "4px 基础节奏"],
+    [
+      "--grid-row-height",
+      appTheme["--grid-row-height"],
+      "同浅色",
+      "网格行高（票 #128：大图区 + 名称行 + 徽标）",
+    ],
   ].map(([key, light, dark, purpose]) => [`\`${key}\``, light, dark, purpose]),
 ];
 
@@ -213,6 +219,10 @@ const rowHeightMatch = appCss.match(/--row-height:\s*(\d+(?:\.\d+)?)px/);
 if (!rowHeightMatch?.[1]) {
   throw new Error("App.css 缺少 --row-height 令牌");
 }
+const gridRowHeightMatch = appCss.match(/--grid-row-height:\s*(\d+(?:\.\d+)?)px/);
+if (!gridRowHeightMatch?.[1]) {
+  throw new Error("App.css 缺少 --grid-row-height 令牌");
+}
 const densityValue = (name) => {
   const match = extractBlock(appCss, `.density-${name}`).match(/--row-height:\s*(\d+(?:\.\d+)?)px/);
   if (!match?.[1]) {
@@ -223,6 +233,7 @@ const densityValue = (name) => {
 const generatedJson = JSON.stringify(
   {
     rowHeight: Number(rowHeightMatch[1]),
+    gridRowHeight: Number(gridRowHeightMatch[1]),
     densities: {
       compact: densityValue("compact"),
       comfortable: densityValue("comfortable"),

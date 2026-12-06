@@ -8,6 +8,7 @@ import {
   type ContextMenuAction,
   type ContextMenuRequest,
 } from "./components/ContextMenu";
+import { FileGrid, DEFAULT_GRID_COLUMNS } from "./components/FileGrid";
 import { FileList } from "./components/FileList";
 import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
@@ -24,6 +25,7 @@ import { isIndexSelected, requestEntryCount, selectedCount } from "./features/br
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
+import { DEFAULT_VIEW_MODE, type ViewMode } from "./features/browser/viewMode";
 import { ipcClient, type IpcClient } from "./ipc/client";
 import type { IpcError } from "./ipc/contract";
 import { fallbackMessageKey } from "./ipc/errors";
@@ -60,11 +62,24 @@ function App({ client = ipcClient }: AppProps) {
   // 票 129：核心分页口径下启动脚本关掉取图；不传回调时列表保持类型映射字形。
   const entryIconsEnabled = areEntryIconsEnabled();
   const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
+  // 票 128：视图模式会话内两态，默认列表；「默认视图」偏好归票 #60。
+  const [viewMode, setViewMode] = useState<ViewMode>(DEFAULT_VIEW_MODE);
+  const toggleViewMode = useCallback(() => {
+    setViewMode((mode) => (mode === "list" ? "grid" : "list"));
+  }, []);
+  /** 各栏网格列数的实时值：全局键盘命令按活动栏的列数做行列导航。 */
+  const gridColumnsRef = useRef(new Map<string, number>());
+  const handleGridColumnsChange = useCallback((tabId: string, columns: number) => {
+    gridColumnsRef.current.set(tabId, columns);
+  }, []);
   // 票 #59：列表缩略图列默认关闭；核心分页口径（--no-entry-icons）下同样不取图。
   const [thumbnailsEnabled, setThumbnailsEnabled] = useState(false);
   const [thumbnailClearNonce, setThumbnailClearNonce] = useState(0);
   const [thumbnailReloadNonce, setThumbnailReloadNonce] = useState(0);
   const entryThumbnailsEnabled = entryIconsEnabled && thumbnailsEnabled;
+  // 票 128：网格是缩略图的承载面，网格态下取图跟随图标可用性（Shell 可用
+  // 即取，仍受核心口径开关约束），不依赖列表缩略图列的开关。
+  const gridThumbnailsEnabled = entryIconsEnabled && viewMode === "grid";
   const getEntryThumbnail = useCallback(
     (entryId: string) => client.getEntryThumbnail({ entryId }),
     [client],
@@ -155,13 +170,18 @@ function App({ client = ipcClient }: AppProps) {
         openContextMenuAtCursor();
         return;
       }
-      onKeyDown(event);
+      // 票 128：方向键的步长按当前视图形态解释；列数读各栏上抛的实时值，
+      // 测不到宽度时按网格回落列数兜底（列表态忽略列数）。
+      onKeyDown(event, {
+        mode: viewMode,
+        gridColumns: gridColumnsRef.current.get(browser.activeTabId) ?? DEFAULT_GRID_COLUMNS,
+      });
     };
     window.addEventListener("keydown", handler);
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor]);
+  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor, viewMode]);
 
   // 切标签 / 切栏时收起菜单。右键非活动栏会先 activate，那一次不算「切走」。
   useEffect(() => {
@@ -292,6 +312,8 @@ function App({ client = ipcClient }: AppProps) {
         <span className="shrink-0 text-body font-semibold tracking-tight">{t("app.name")}</span>
         <Toolbar
           controller={browser}
+          viewMode={viewMode}
+          onToggleView={toggleViewMode}
           thumbnailsEnabled={thumbnailsEnabled}
           onToggleThumbnails={
             entryIconsEnabled ? () => setThumbnailsEnabled((enabled) => !enabled) : undefined
@@ -337,12 +359,28 @@ function App({ client = ipcClient }: AppProps) {
           {browser.isSplit ? (
             <SplitPanes
               controller={browser}
+              viewMode={viewMode}
+              onToggleColumns={handleGridColumnsChange}
               onContextMenuRequest={openContextMenu}
               getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-              getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
+              getEntryThumbnail={
+                (viewMode === "grid" ? gridThumbnailsEnabled : entryThumbnailsEnabled)
+                  ? getEntryThumbnail
+                  : undefined
+              }
               thumbnailsEnabled={entryThumbnailsEnabled}
               thumbnailClearNonce={thumbnailClearNonce}
               thumbnailReloadNonce={thumbnailReloadNonce}
+            />
+          ) : viewMode === "grid" ? (
+            <FileGrid
+              pane={browser.panes[0]}
+              onContextMenuRequest={openContextMenu}
+              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+              getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
+              thumbnailClearNonce={thumbnailClearNonce}
+              thumbnailReloadNonce={thumbnailReloadNonce}
+              onColumnsChange={handleGridColumnsChange}
             />
           ) : (
             <FileList
