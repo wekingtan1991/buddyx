@@ -200,6 +200,8 @@ export function FileGrid({
     sortKey: state.sort.key,
     sortDirection: state.sort.direction,
     filter: state.filter.applied,
+    gridRowHeight,
+    scrollNode: null as HTMLElement | null,
   });
   useEffect(() => {
     if (status !== null) {
@@ -222,7 +224,19 @@ export function FileGrid({
       sortKey: state.sort.key,
       sortDirection: state.sort.direction,
       filter: state.filter.applied,
+      gridRowHeight,
+      scrollNode: node,
     };
+    // 同目录刷新（票 #74 与 181 号票）：容器没换、位置没丢，再写一次落位只会读到尚未
+    // 更新的 scrollTop 把位置清零；行高变化与容器重建仍要落位。
+    if (
+      !switchedTab &&
+      !layoutChanged &&
+      previous.gridRowHeight === gridRowHeight &&
+      previous.scrollNode === node
+    ) {
+      return;
+    }
     // 读端换算后取整：DOM 的 scrollTop 本就是整数，避免行单位往返的浮点漂移。
     const offset =
       switchedTab || !layoutChanged ? Math.round(paneRef.current.readScroll() * gridRowHeight) : 0;
@@ -241,13 +255,15 @@ export function FileGrid({
   ]);
 
   // 首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
-  // 过滤框里正在打字 / 弹窗开着时不能抢（与列表同一组守卫）。
+  // 过滤框里正在打字 / 弹窗开着 / 焦点已在别的控件上时不能抢（与列表同一组守卫，
+  // 「焦点在别的控件上」见 181 号票）。
   useEffect(() => {
     if (
       status !== null ||
       !pane.active ||
       isTextEntry(document.activeElement) ||
-      isInDialog(document.activeElement)
+      isInDialog(document.activeElement) ||
+      (document.activeElement !== null && document.activeElement !== document.body)
     ) {
       return;
     }
