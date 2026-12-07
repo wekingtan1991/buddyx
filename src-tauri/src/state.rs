@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::commands::operations::OperationRegistry;
 use crate::contract::DirTarget;
+use crate::fs::drag::DragPathRegistry;
 use crate::fs::icons::IconService;
 use crate::fs::listing::ListingService;
 use crate::fs::staging::StagingArea;
@@ -23,6 +24,8 @@ pub struct AppState {
     pub undo: Arc<UndoService>,
     /// 覆盖撤销暂存区：按进程隔离的会话根，启动时只清其它残留会话（票 #12 / #133）。
     pub staging: Arc<StagingArea>,
+    /// 拖拽路径句柄注册表：外部拖入 / 拖出的路径中转，按窗口隔离 + LRU（票 #206）。
+    pub drag: Arc<DragPathRegistry>,
     /// 启动参数 `--open` 指定的初始目录（票 #72）；`None` 时用默认首页。
     ///
     /// 由 `lib::startup_target` 通过地址栏同一条解析路径得到，已是可信目标。
@@ -82,6 +85,7 @@ impl AppState {
             operations: Arc::new(OperationRegistry::new()),
             undo,
             staging,
+            drag: Arc::new(DragPathRegistry::new()),
             startup_target,
             no_entry_icons: false,
         }

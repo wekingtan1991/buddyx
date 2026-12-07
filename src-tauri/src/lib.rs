@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
 pub mod cli;
 pub mod commands;
@@ -111,6 +111,7 @@ define_ipc_surface![
         commands::operations::get_operation_progress,
         ["operationId"]
     ),
+    ("drop_paths", commands::drag::drop_paths, ["request"]),
     (
         "probe_delete_target",
         commands::mutations::probe_delete_target,
@@ -183,6 +184,8 @@ pub fn run() {
     let icon_bootstrap = app_state.entry_icon_bootstrap_script();
     // 缩略图服务要在 setup 里挂窗口事件，先在 move 进 `.manage` 前留一份 Arc。
     let thumbnails = Arc::clone(&app_state.thumbnails);
+    // 拖入路径拦截同样挂在窗口事件上：路径只在 Rust 侧出现这一次（票 #206）。
+    let drag_registry = Arc::clone(&app_state.drag);
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(app_state)
@@ -216,12 +219,32 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let focus_thumbs = Arc::clone(&thumbnails);
                 let focus_handle = handle.clone();
+                let drag_handle = handle.clone();
+                let drag_window = Arc::clone(&drag_registry);
+                let drag_label = window.label().to_owned();
                 window.on_window_event(move |event| {
-                    if let WindowEvent::Focused(focused) = event {
-                        focus_thumbs.note_focus(*focused);
-                        if *focused {
-                            emit_thumbnails_invalidated(&focus_handle, "restored");
+                    match event {
+                        WindowEvent::Focused(focused) => {
+                            focus_thumbs.note_focus(*focused);
+                            if *focused {
+                                emit_thumbnails_invalidated(&focus_handle, "restored");
+                            }
                         }
+                        // 票 #206：拖入的真实路径只在 Rust 侧出现这一次——在这里
+                        // 立即句柄化并推送摘要，前端永远见不到路径字符串。
+                        WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
+                            commands::drag::emit_drag_in_summary(
+                                &drag_handle,
+                                &drag_window,
+                                &drag_label,
+                                paths.clone(),
+                                contract::DragDropPosition {
+                                    x: position.x,
+                                    y: position.y,
+                                },
+                            );
+                        }
+                        _ => {}
                     }
                 });
 

@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contract::{
-    ConflictProbe, FileOperationRequest, IpcError, OperationAccepted, OperationKind,
-    OperationProgress, TransactionState,
+    ConflictPolicy, ConflictProbe, FileOperationRequest, IpcError, OperationAccepted,
+    OperationKind, OperationProgress, TransactionState,
 };
 use crate::fs::listing::ListingService;
-use crate::fs::operations::{self, OverwriteBackup};
-use crate::undo::{MoveBackItem, OverwrittenItem, UndoStep};
+use crate::fs::operations::{self, OverwriteBackup, ResolvedEntry};
+use crate::fs::staging::StagingArea;
+use crate::undo::{MoveBackItem, OverwrittenItem, UndoService, UndoStep};
 
 use super::run_blocking;
 
@@ -235,112 +236,170 @@ pub async fn start_file_operation(
     })
     .await?;
 
-    let total = operations::total_of(&request);
-    let cancel = state
-        .operations
-        .begin(&request.operation_id, total, request.kind)?;
+    launch_operation(
+        app,
+        Arc::clone(&state.operations),
+        Arc::clone(&state.undo),
+        Arc::clone(&state.staging),
+        window.label().to_owned(),
+        request.operation_id.clone(),
+        request.kind,
+        entries,
+        request.conflict_policy.clone(),
+        backup_overwrites,
+    )
+}
 
-    let registry = Arc::clone(&state.operations);
-    let undo = Arc::clone(&state.undo);
-    let staging = Arc::clone(&state.staging);
-    let window_label = window.label().to_owned();
-    let operation_id = request.operation_id.clone();
-    let kind = request.kind;
-    let policy = request.conflict_policy.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut throttle = ProgressThrottle::default();
-        let outcome = operations::execute(
-            &operation_id,
-            kind,
-            &entries,
-            &cancel,
-            if backup_overwrites {
-                OverwriteBackup::staged(&staging)
-            } else {
-                OverwriteBackup::direct(&staging)
-            },
-            &policy,
-            |snapshot| {
-                registry.update(&operation_id, Arc::clone(&snapshot));
-                // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作；
-                // 但要留下诊断痕迹，不能静默吞错（§3.3）。
-                // 非终态走 50ms 节流；终态由下方收尾统一发一次（带 undo_degraded），
-                // 避免重复推送两份结束快照（票 #39 第 12 项）。
-                if !snapshot.state.is_terminal()
-                    && throttle.allow(snapshot.state)
-                    && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
-                {
-                    eprintln!("[buddyx][operation-progress] emit failed: {error}");
-                }
-            },
-        );
-        let mut final_progress = outcome.progress;
+/// 后台执行管线的本体：执行 → 撤销登记 → 终态推送 → 注销。
+///
+/// 拖入落盘（`drop_paths`，票 #206）与 `start_file_operation` 共用同一段执行
+/// 语义：进度节流、覆盖备份、撤销合成与终态推送行为完全一致，禁止出现第二份
+/// 执行器。`cancel` 由登记表发出的取消标志驱动。
+#[allow(clippy::too_many_arguments)]
+fn run_execute_pipeline(
+    app: AppHandle,
+    registry: Arc<OperationRegistry>,
+    undo: Arc<UndoService>,
+    staging: Arc<StagingArea>,
+    window_label: String,
+    operation_id: String,
+    kind: OperationKind,
+    entries: Vec<ResolvedEntry>,
+    policy: ConflictPolicy,
+    backup_overwrites: bool,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut throttle = ProgressThrottle::default();
+    let outcome = operations::execute(
+        &operation_id,
+        kind,
+        &entries,
+        &cancel,
+        if backup_overwrites {
+            OverwriteBackup::staged(&staging)
+        } else {
+            OverwriteBackup::direct(&staging)
+        },
+        &policy,
+        |snapshot| {
+            registry.update(&operation_id, Arc::clone(&snapshot));
+            // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作；
+            // 但要留下诊断痕迹，不能静默吞错（§3.3）。
+            // 非终态走 50ms 节流；终态由下方收尾统一发一次（带 undo_degraded），
+            // 避免重复推送两份结束快照（票 #39 第 12 项）。
+            if !snapshot.state.is_terminal()
+                && throttle.allow(snapshot.state)
+                && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
+            {
+                eprintln!("[buddyx][operation-progress] emit failed: {error}");
+            }
+        },
+    );
+    let mut final_progress = outcome.progress;
 
-        // 票 #69：暂存预算不足或暂存区不可用时，执行器已标记覆盖无备份。
-        if outcome.undo_degraded {
-            final_progress.undo_degraded = true;
-        }
+    // 票 #69：暂存预算不足或暂存区不可用时，执行器已标记覆盖无备份。
+    if outcome.undo_degraded {
+        final_progress.undo_degraded = true;
+    }
 
-        // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
-        let overwritten: Vec<OverwrittenItem> = outcome
+    // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
+    let overwritten: Vec<OverwrittenItem> = outcome
+        .completed_entries
+        .iter()
+        .filter_map(|completed| {
+            completed.staged.as_ref().map(|backup| OverwrittenItem {
+                staging_key: backup.key.clone(),
+                path: backup.original_path.clone(),
+                name: backup.name.clone(),
+                kind: backup.kind,
+            })
+        })
+        .collect();
+    let moved: Vec<MoveBackItem> = if kind == OperationKind::Move {
+        outcome
             .completed_entries
             .iter()
-            .filter_map(|completed| {
-                completed.staged.as_ref().map(|backup| OverwrittenItem {
-                    staging_key: backup.key.clone(),
-                    path: backup.original_path.clone(),
-                    name: backup.name.clone(),
-                    kind: backup.kind,
-                })
+            .map(|completed| MoveBackItem {
+                from: completed.destination.clone(),
+                to: match entries.iter().find(|entry| entry.id == completed.entry_id) {
+                    Some(entry) => entry.source.clone(),
+                    None => completed.destination.clone(),
+                },
+                name: completed.name.clone(),
+                kind: completed.kind,
             })
-            .collect();
-        let moved: Vec<MoveBackItem> = if kind == OperationKind::Move {
-            outcome
-                .completed_entries
-                .iter()
-                .map(|completed| MoveBackItem {
-                    from: completed.destination.clone(),
-                    to: match entries.iter().find(|entry| entry.id == completed.entry_id) {
-                        Some(entry) => entry.source.clone(),
-                        None => completed.destination.clone(),
-                    },
-                    name: completed.name.clone(),
-                    kind: completed.kind,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+            .collect()
+    } else {
+        Vec::new()
+    };
 
-        let rejected = match (overwritten.is_empty(), moved.is_empty()) {
-            (true, true) => None,
-            (false, true) => undo.push(&window_label, UndoStep::restore_overwritten(overwritten)),
-            (true, false) => undo.push(&window_label, UndoStep::move_back(moved)),
-            (false, false) => undo.push(
-                &window_label,
-                UndoStep::overwrite_and_move_back(overwritten, moved),
-            ),
-        };
-        if let Some(step) = rejected {
-            eprintln!(
-                "[buddyx][operation] undo step degraded: operation={operation_id} bytes={}",
-                step.estimated_bytes()
-            );
-            final_progress.undo_degraded = true;
-        }
+    let rejected = match (overwritten.is_empty(), moved.is_empty()) {
+        (true, true) => None,
+        (false, true) => undo.push(&window_label, UndoStep::restore_overwritten(overwritten)),
+        (true, false) => undo.push(&window_label, UndoStep::move_back(moved)),
+        (false, false) => undo.push(
+            &window_label,
+            UndoStep::overwrite_and_move_back(overwritten, moved),
+        ),
+    };
+    if let Some(step) = rejected {
+        eprintln!(
+            "[buddyx][operation] undo step degraded: operation={operation_id} bytes={}",
+            step.estimated_bytes()
+        );
+        final_progress.undo_degraded = true;
+    }
 
-        let final_snapshot = Arc::new(final_progress);
-        registry.update(&operation_id, Arc::clone(&final_snapshot));
-        // undo_degraded 在执行器终态之后才定下来，这条快照必须让前端看到；
-        // 终态无条件发送，不受节流影响（票 #39 第 12 项）。
-        if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
-            eprintln!("[buddyx][operation-progress] emit failed: {error}");
-        }
-        registry.forget(&operation_id);
+    let final_snapshot = Arc::new(final_progress);
+    registry.update(&operation_id, Arc::clone(&final_snapshot));
+    // undo_degraded 在执行器终态之后才定下来，这条快照必须让前端看到；
+    // 终态无条件发送，不受节流影响（票 #39 第 12 项）。
+    if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
+        eprintln!("[buddyx][operation-progress] emit failed: {error}");
+    }
+    registry.forget(&operation_id);
+}
+
+/// 提交后的公共尾段（票 #206 抽取）：登记 → 后台执行 → 立即返回回执。
+///
+/// `start_file_operation` 与拖入落盘 `drop_paths`（票 #206）共用这一条管线；
+/// 条目必须已由调用方解析为真实路径对，登记 / 执行 / 撤销 / 终态推送走上面
+/// 同一份 `run_execute_pipeline`。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn launch_operation(
+    app: AppHandle,
+    operations: Arc<OperationRegistry>,
+    undo: Arc<UndoService>,
+    staging: Arc<StagingArea>,
+    window_label: String,
+    operation_id: String,
+    kind: OperationKind,
+    entries: Vec<ResolvedEntry>,
+    policy: ConflictPolicy,
+    backup_overwrites: bool,
+) -> Result<OperationAccepted, IpcError> {
+    let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    let cancel = operations.begin(&operation_id, total, kind)?;
+
+    let pipeline_id = operation_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        run_execute_pipeline(
+            app,
+            operations,
+            undo,
+            staging,
+            window_label,
+            pipeline_id,
+            kind,
+            entries,
+            policy,
+            backup_overwrites,
+            cancel,
+        );
     });
 
     Ok(OperationAccepted {
-        operation_id: request.operation_id,
+        operation_id,
         total,
     })
 }

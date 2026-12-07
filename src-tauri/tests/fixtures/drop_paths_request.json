@@ -1,0 +1,15 @@
+{
+  "operationId": "op-drop-1",
+  "destination": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  },
+  "handles": [
+    "d0:1a2b3c4d"
+  ],
+  "effect": "move"
+}

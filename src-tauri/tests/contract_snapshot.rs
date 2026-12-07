@@ -6,9 +6,10 @@
 
 use buddyx_lib::contract::{
     AppLanguage, AppPreferences, BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution,
-    CreateFolderRequest, DEFAULT_PAGE_SIZE, DeleteProbe, DeleteRequest, DensityPreference,
-    DirListingPage, DirListingRequest, DirTarget, DirectoryChange, EntryIcon, EntryIconRequest,
-    EntryKind, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
+    CreateFolderRequest, DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY, DRAG_SUMMARY_NAME_LIMIT,
+    DeleteProbe, DeleteRequest, DensityPreference, DirListingPage, DirListingRequest, DirTarget,
+    DirectoryChange, DragDropPosition, DragEffect, DragInSummary, DropPathsRequest, EntryIcon,
+    EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
     FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
     MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
     OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
@@ -28,6 +29,8 @@ const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
 const DIRECTORY_CHANGE_FIXTURE: &str = include_str!("fixtures/directory_change.json");
+const DRAG_IN_SUMMARY_FIXTURE: &str = include_str!("fixtures/drag_in_summary.json");
+const DROP_PATHS_REQUEST_FIXTURE: &str = include_str!("fixtures/drop_paths_request.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
@@ -219,6 +222,27 @@ fn sample_directory_change() -> DirectoryChange {
     }
 }
 
+fn sample_drag_in_summary() -> DragInSummary {
+    DragInSummary {
+        handles: vec!["d0:1a2b3c4d".to_owned(), "d1:e5f60718".to_owned()],
+        count: 2,
+        names: vec!["项目资料".to_owned(), "report 😀 2026.pdf".to_owned()],
+        contains_directory: true,
+        cross_volume: false,
+        position: DragDropPosition { x: 512.0, y: 384.0 },
+        suggested_effect: DragEffect::Copy,
+    }
+}
+
+fn sample_drop_paths_request() -> DropPathsRequest {
+    DropPathsRequest {
+        operation_id: "op-drop-1".to_owned(),
+        destination: sample_target(),
+        handles: vec!["d0:1a2b3c4d".to_owned()],
+        effect: DragEffect::Move,
+    }
+}
+
 /// 快照按 JSON 语义比较，不把检出时的换行符差异算成契约变更。
 /// Windows 上 `core.autocrlf=true` 会把 fixture 检出成 CRLF，而 `serde_json::to_string_pretty`
 /// 只会产出 LF——不归一化的话，同一份代码在本机能过、在另一个 checkout 就红。
@@ -380,6 +404,55 @@ fn directory_change_exposes_no_path_field() {
         !text.contains("c:\\\\") && !text.contains("c:/"),
         "红线：目录变化事件不得夹带盘符路径"
     );
+}
+
+#[test]
+fn drag_in_summary_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_drag_in_summary()).expect("摘要必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DRAG_IN_SUMMARY_FIXTURE,
+        "drag_in_summary.json",
+    );
+}
+
+#[test]
+fn drop_paths_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_drop_paths_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        DROP_PATHS_REQUEST_FIXTURE,
+        "drop_paths_request.json",
+    );
+}
+
+#[test]
+fn drag_payloads_expose_no_path_field() {
+    // 票 #206 红线：拖入摘要与落盘请求只有句柄 + 逻辑目标，真实路径绝不过 IPC。
+    // 名字里带 handles 的字段也不含路径片段——句柄是 d<序号>:<8 位十六进制> 令牌。
+    for json in [
+        serde_json::to_value(sample_drag_in_summary()).expect("摘要可序列化"),
+        serde_json::to_value(sample_drop_paths_request()).expect("请求可序列化"),
+    ] {
+        let text = json.to_string();
+        assert!(
+            !text.to_lowercase().contains("path"),
+            "红线：拖拽载荷不得出现路径字段"
+        );
+        assert!(
+            !text.contains("c:\\\\") && !text.contains("c:/"),
+            "红线：拖拽载荷不得夹带盘符路径"
+        );
+    }
+    let summary = serde_json::to_value(sample_drag_in_summary()).expect("摘要可序列化");
+    for name in summary["names"].as_array().expect("names 必须是数组") {
+        let name = name.as_str().expect("名称必须是字符串");
+        assert!(
+            !name.contains('\\') && !name.contains('/') && !name.contains(':'),
+            "红线：摘要名必须是名称片段，不得含路径分隔符：{name}"
+        );
+    }
 }
 
 fn sample_operation_request() -> FileOperationRequest {
@@ -876,6 +949,8 @@ fn paging_limits_match_snapshot() {
     let json = serde_json::json!({
         "maxPageSize": MAX_PAGE_SIZE,
         "defaultPageSize": DEFAULT_PAGE_SIZE,
+        "dragRegistryCapacity": DRAG_REGISTRY_CAPACITY,
+        "dragSummaryNameLimit": DRAG_SUMMARY_NAME_LIMIT,
         "maxSegmentDepth": MAX_SEGMENT_DEPTH,
         "maxFilterLen": MAX_FILTER_LEN,
         "stagingMaxItems": STAGING_MAX_ITEMS,
@@ -927,6 +1002,7 @@ fn request_exposes_no_path_field() {
 
 use std::collections::BTreeMap;
 
+use buddyx_lib::commands::drag::DRAG_IN_SUMMARY_EVENT;
 use buddyx_lib::commands::operations::OPERATION_PROGRESS_EVENT;
 use buddyx_lib::contract::IpcErrorCode;
 use buddyx_lib::{
@@ -1024,6 +1100,10 @@ fn ipc_event_names_match_snapshot() {
         events["THUMBNAILS_INVALIDATED_EVENT"].as_str(),
         Some(THUMBNAILS_INVALIDATED_EVENT)
     );
+    assert_eq!(
+        events["DRAG_IN_SUMMARY_EVENT"].as_str(),
+        Some(DRAG_IN_SUMMARY_EVENT)
+    );
 }
 
 /// 对每个变体做穷举 match 并序列化，得到「变体名 → serde tag」。
@@ -1079,6 +1159,7 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
             "OperationKind".to_owned(),
             enum_tags!(OperationKind: Copy, Move, Delete),
         ),
+        ("DragEffect".to_owned(), enum_tags!(DragEffect: Copy, Move)),
         (
             "ConflictResolution".to_owned(),
             enum_tags!(ConflictResolution: Skip, Overwrite, KeepBoth),

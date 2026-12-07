@@ -11,6 +11,7 @@
     "start_file_operation": ["request"],
     "cancel_file_operation": ["operationId"],
     "get_operation_progress": ["operationId"],
+    "drop_paths": ["request"],
     "probe_delete_target": ["target"],
     "delete_entries": ["request"],
     "rename_entry": ["request"],
@@ -23,6 +24,7 @@
   "events": {
     "OPERATION_PROGRESS_EVENT": "buddyx://operation-progress",
     "DIRECTORY_CHANGED_EVENT": "buddyx://directory-changed",
-    "THUMBNAILS_INVALIDATED_EVENT": "buddyx://thumbnails-invalidated"
+    "THUMBNAILS_INVALIDATED_EVENT": "buddyx://thumbnails-invalidated",
+    "DRAG_IN_SUMMARY_EVENT": "buddyx://drag-in-summary"
   }
 }

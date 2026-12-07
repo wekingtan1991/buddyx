@@ -34,6 +34,7 @@
 | `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执                                           |
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效                                                     |
 | `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`                                                       |
+| `drop_paths`                 | 拖入落盘（票 #206）：句柄清单在 Rust 反查回真实路径后走既有复制/移动管线，立即回执                  |
 | `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                                                            |
 | `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）                                                |
 | `rename_entry`               | 重命名单个条目（单名称片段）                                                                        |
@@ -128,6 +129,14 @@
 - **前端页的同源性**：同一 generation 内首个到达的页决定 `revision`，此后不同源的页一律丢弃（监听事件触发的刷新收口；监听已 `degraded` 时前端直接 dispatch refresh）。
 - **红线未变**：`ViewRange` 只有行号、排序、过滤词与指纹，没有路径字段；解析在 Rust 侧用 `fs::listing` 的完整排序快照完成（`ListingService::resolve_range`），整目录清单不过 IPC。`contract_snapshot.rs` 有专门测试守「区间请求不带 path 字段」。
 - **i18n**：新增 `ipc.error.selectionExpired`、`ipc.error.rangeInvalid`，前端提示 `browser.notice.selectionExpired`。
+
+## 拖拽句柄（票 #206）
+
+- **路径只在 Rust 出现一次**：外部拖入由 `WindowEvent::DragDrop` 在 Rust 侧接住（lib.rs 挂窗口事件），`fs::drag::DragPathRegistry` 把路径立即换成不透明句柄 `d<序号>:<8 位十六进制>`；前端只见 `buddyx://drag-in-summary` 摘要事件（句柄清单 + 数量 + 展示名 + 含目录 / 跨卷 + 落点 + 建议效果）。展示名由 Rust 取 `file_name` 生成（上限 `DRAG_SUMMARY_NAME_LIMIT`），前端不做字符串切割——这是 §7 的既有口径（同 `NavigationTargetView.displayPath`），不需要规范豁免（票 #201 决策点 3）。
+- **注册表语义**：按窗口标签隔离（句柄不得跨窗口使用）；单窗口容量 `DRAG_REGISTRY_CAPACITY`（4096），LRU 淘汰最久未用；每个句柄带注册时的种类 / 大小 / 修改时间指纹。反查时逐条复核指纹：路径被改名 / 替换 / 删除的旧句柄判 `NOT_FOUND` / `ipc.error.dragHandleExpired`，绝不指向错误文件；形状非法（路径样式字符串混进清单）在契约层判 `CONTRACT_VIOLATION` / `ipc.error.dragHandleInvalid`。
+- **落盘管线**：`DropPathsRequest { operationId, destination, handles, effect }`；反查在阻塞线程池逐个 stat，落点必须是真实目录（否则 `ipc.error.dropTargetInvalid`）。反查成功后走与 F5 完全相同的 `launch_operation` 共用管线——进度 / 取消 / 撤销行为与复制/移动一致。冲突策略按 #207 拍板固定「跳过并汇总」，没有逐项对话框，也因此没有冲突策略与网络强确认字段。
+- **整单拒绝的两种防线**：落点落在任一拖入目录之内（含相等；junction 物理包含也算）判 `ipc.error.operationDestinationInsideSource`（同复制管线的子树防线）；拖到来源目录本身（Explorer → 同一目录）按拍板**静默忽略**——回执 `total: 0`，不产生任何 Step。
+- **语义口径**（票 #207 拍板）：拖入默认复制、`Ctrl` 反转为移动；跨卷时 `Ctrl`+移动仍按复制处理；`DragEffect` 只有 `copy` / `move` 两个变体。对外拖出的 `start_drag`（OLE `CF_HDROP`，只声明 COPY）属于票 #205，将复用同一注册表。
 
 ## 改契约的流程
 

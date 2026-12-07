@@ -13,6 +13,8 @@ import deleteProbeFixture from "../../src-tauri/tests/fixtures/delete_probe.json
 import deleteRequestFixture from "../../src-tauri/tests/fixtures/delete_request.json";
 import deleteRequestRangeFixture from "../../src-tauri/tests/fixtures/delete_request_range.json";
 import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_change.json";
+import dragInSummaryFixture from "../../src-tauri/tests/fixtures/drag_in_summary.json";
+import dropPathsRequestFixture from "../../src-tauri/tests/fixtures/drop_paths_request.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
@@ -32,6 +34,8 @@ import undoStateFixture from "../../src-tauri/tests/fixtures/undo_state.json";
 
 import {
   DEFAULT_PAGE_SIZE,
+  DRAG_REGISTRY_CAPACITY,
+  DRAG_SUMMARY_NAME_LIMIT,
   MAX_FILTER_LEN,
   MAX_PAGE_SIZE,
   MAX_SEGMENT_DEPTH,
@@ -51,6 +55,10 @@ import {
   type DirectoryChange,
   type DirListingPage,
   type DirListingRequest,
+  type DragDropPosition,
+  type DragEffect,
+  type DragInSummary,
+  type DropPathsRequest,
   type EntryIcon,
   type EntryIconRequest,
   type EntryThumbnail,
@@ -96,6 +104,23 @@ const sampleDirectoryChange: DirectoryChange = {
     },
   ],
   degraded: [{ rootId: "drive-z", segments: ["备份"] }],
+};
+
+const sampleDragInSummary: DragInSummary = {
+  handles: ["d0:1a2b3c4d", "d1:e5f60718"],
+  count: 2,
+  names: ["项目资料", "report 😀 2026.pdf"],
+  containsDirectory: true,
+  crossVolume: false,
+  position: { x: 512.0, y: 384.0 } satisfies DragDropPosition,
+  suggestedEffect: "copy" satisfies DragEffect,
+};
+
+const sampleDropPathsRequest: DropPathsRequest = {
+  operationId: "op-drop-1",
+  destination: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  handles: ["d0:1a2b3c4d"],
+  effect: "move" satisfies DragEffect,
 };
 
 const samplePage: DirListingPage = {
@@ -372,6 +397,14 @@ describe("IPC 契约镜像", () => {
     expect(sampleDirectoryChange).toEqual(directoryChangeFixture);
   });
 
+  it("拖入摘要形状与 Rust 快照一致", () => {
+    expect(sampleDragInSummary).toEqual(dragInSummaryFixture);
+  });
+
+  it("拖入落盘请求形状与 Rust 快照一致", () => {
+    expect(sampleDropPathsRequest).toEqual(dropPathsRequestFixture);
+  });
+
   it("文件操作请求形状与 Rust 快照一致", () => {
     expect(sampleOperationRequest).toEqual(operationRequestFixture);
   });
@@ -432,6 +465,8 @@ describe("IPC 契约镜像", () => {
     expect({
       maxPageSize: MAX_PAGE_SIZE,
       defaultPageSize: DEFAULT_PAGE_SIZE,
+      dragRegistryCapacity: DRAG_REGISTRY_CAPACITY,
+      dragSummaryNameLimit: DRAG_SUMMARY_NAME_LIMIT,
       maxSegmentDepth: MAX_SEGMENT_DEPTH,
       maxFilterLen: MAX_FILTER_LEN,
       stagingMaxAgeDays: STAGING_MAX_AGE_DAYS,
@@ -499,6 +534,7 @@ describe("IPC 传输表面（票 #71）", () => {
     expect(IPC_EVENTS.thumbnailsInvalidated).toBe(
       commandsFixture.events.THUMBNAILS_INVALIDATED_EVENT,
     );
+    expect(IPC_EVENTS.dragInSummary).toBe(commandsFixture.events.DRAG_IN_SUMMARY_EVENT);
   });
 
   it("参数键常量表与命令表面一致", () => {
@@ -541,6 +577,7 @@ describe("IPC 传输表面（票 #71）", () => {
         IO_ERROR: true,
       } satisfies Record<IpcErrorCode, true>,
       OperationKind: { copy: true, move: true, delete: true } satisfies Record<OperationKind, true>,
+      DragEffect: { copy: true, move: true } satisfies Record<DragEffect, true>,
       ConflictResolution: {
         skip: true,
         overwrite: true,

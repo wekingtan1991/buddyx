@@ -3,6 +3,7 @@
 //! 路径拼装只允许出现在本模块（coding-standards §7）；命令层与前端都只谈
 //! 「根标识 + 相对片段」。
 
+pub mod drag;
 pub mod failures;
 pub mod icons;
 pub mod image_support;

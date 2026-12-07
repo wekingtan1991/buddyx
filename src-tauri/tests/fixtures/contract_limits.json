@@ -1,5 +1,7 @@
 {
   "defaultPageSize": 200,
+  "dragRegistryCapacity": 4096,
+  "dragSummaryNameLimit": 5,
   "maxFilterLen": 256,
   "maxPageSize": 500,
   "maxSegmentDepth": 64,

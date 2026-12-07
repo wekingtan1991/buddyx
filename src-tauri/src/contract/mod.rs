@@ -385,6 +385,121 @@ pub const THUMBNAIL_CACHE_MAX_PIXELS: usize = 262_144;
 /// 可见页登记表的容量：只登记真正下发过的条目，不是整目录的全量句柄表。
 pub const ICON_REGISTRY_CAPACITY: usize = 2048;
 
+/// 拖拽句柄注册表的单窗口容量上限（票 #206）。
+///
+/// 长会话里反复拖拽也不允许注册表无界增长：超过容量按 LRU 淘汰最久未用的
+/// 句柄。句柄只在「拖入摘要 → 用户确认落盘」的短窗口内有效，正常流程远够用。
+pub const DRAG_REGISTRY_CAPACITY: usize = 4096;
+
+/// 拖入摘要事件携带的展示名条数上限（票 #206）。
+///
+/// 摘要只帮用户确认「拖进来的是什么」；完整清单在看板里。展示名由 Rust 从
+/// 真实路径取 `file_name` 生成，前端不做字符串切割（coding-standards §7）。
+pub const DRAG_SUMMARY_NAME_LIMIT: usize = 5;
+
+/// 拖拽效果（票 #207 拍板）：拖入默认复制、`Ctrl` 反转为移动；对外拖出恒为复制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DragEffect {
+    Copy,
+    Move,
+}
+
+/// 拖放落点坐标（物理像素，`WindowEvent::DragDrop` 原样转发）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DragDropPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// 外部拖入的摘要事件载荷（票 #206）。
+///
+/// 真实路径在 Rust 侧接住（`WindowEvent::DragDrop`）后立即换成不透明句柄：
+/// 前端拿不到、也伪造不出任意路径。摘要字段（数量 / 展示名 / 含目录 / 跨卷）
+/// 全部由 Rust 生成，前端只展示。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DragInSummary {
+    /// 本次拖入条目的句柄清单；落盘时原样回传给 `drop_paths`。
+    pub handles: Vec<String>,
+    /// 拖入条目总数（等于 `handles` 长度）。
+    pub count: u32,
+    /// 前 [`DRAG_SUMMARY_NAME_LIMIT`] 个展示名（只有名称片段，绝无路径）。
+    pub names: Vec<String>,
+    /// 是否含有目录条目；前端据此提示「将整目录复制」。
+    pub contains_directory: bool,
+    /// 条目是否来自多个不同的卷。
+    pub cross_volume: bool,
+    /// 落点坐标（物理像素）。
+    pub position: DragDropPosition,
+    /// 建议效果：拖入基线恒为复制（票 #207），修饰键反转由前端判定。
+    pub suggested_effect: DragEffect,
+}
+
+/// 拖入落盘请求：句柄在 Rust 侧反查回真实路径后走既有复制/移动管线。
+///
+/// 同名冲突按拍板口径「跳过并汇总」（票 #207），所以没有冲突策略字段；
+/// 请求里只有句柄与逻辑目标，路径不出 fs 层（coding-standards §7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DropPathsRequest {
+    /// 本次落盘 Transaction 的标识；与复制/移动共用进度与取消队列（票 #44）。
+    pub operation_id: String,
+    /// 落点目录；前端只传自己正在浏览的逻辑目标。
+    pub destination: DirTarget,
+    /// 拖入摘要事件下发的句柄清单，原样回传。
+    pub handles: Vec<String>,
+    /// 落盘效果：复制或移动。
+    pub effect: DragEffect,
+}
+
+impl DropPathsRequest {
+    /// 校验请求只含逻辑目标与合法句柄；形状非法的句柄在契约层直接拒绝。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.destination)?;
+
+        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
+            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
+        }
+
+        if self.handles.is_empty() {
+            return Err(IpcError::contract_violation("ipc.error.dropEmpty"));
+        }
+
+        for (index, handle) in self.handles.iter().enumerate() {
+            validate_drag_handle_shape(handle)
+                .map_err(|err| err.with_param("index", index.to_string()))?;
+        }
+
+        Ok(())
+    }
+}
+
+/// 拖拽句柄形状校验：`d<纯数字序号>:<8 位十六进制>`。
+///
+/// 句柄是不透明能力令牌，真正的防线是「不在注册表内即拒绝」；形状检查是
+/// 第一道闸——路径样式字符串混进句柄清单时在契约层就拒绝，不进反查。
+pub fn validate_drag_handle_shape(handle: &str) -> Result<(), IpcError> {
+    let shape_ok = match handle.split_once(':') {
+        Some((seq, tag)) => {
+            let digits = seq.strip_prefix('d').unwrap_or("");
+            !digits.is_empty()
+                && digits.len() <= 10
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+                && tag.len() == 8
+                && tag.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        None => false,
+    };
+
+    if !shape_ok || handle.len() > 64 {
+        return Err(IpcError::contract_violation("ipc.error.dragHandleInvalid"));
+    }
+
+    Ok(())
+}
+
 /// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1492,5 +1607,67 @@ mod tests {
             entry_id: "abc".to_owned(),
         };
         assert!(wrong_length.validate().is_err());
+    }
+
+    #[test]
+    fn drag_handle_shape_only_accepts_registry_tokens() {
+        assert_eq!(validate_drag_handle_shape("d0:1a2b3c4d"), Ok(()));
+        assert_eq!(validate_drag_handle_shape("d12:ABCDEF01"), Ok(()));
+
+        for smuggled in [
+            "C:\\Users\\示例.txt",
+            "..\\secret.png",
+            "Users/report.png",
+            "",
+            "d0",
+            "d0:",
+            "d0:1234",
+            "d0:zzzzzzzz",
+            "dx:1a2b3c4d",
+        ] {
+            assert_eq!(
+                validate_drag_handle_shape(smuggled)
+                    .map_err(|err| err.message_key)
+                    .map_err(|key| format!("{key}<{smuggled}>")),
+                Err(format!("ipc.error.dragHandleInvalid<{smuggled}>")),
+                "路径样式字符串混进句柄清单必须在契约层就拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn drop_paths_request_validates_target_and_handles() {
+        let valid = DropPathsRequest {
+            operation_id: "op-drop-1".to_owned(),
+            destination: sample_target(),
+            handles: vec!["d0:1a2b3c4d".to_owned(), "d1:e5f60718".to_owned()],
+            effect: DragEffect::Copy,
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        let empty = DropPathsRequest {
+            handles: Vec::new(),
+            ..valid.clone()
+        };
+        assert_eq!(
+            empty.validate().map_err(|err| err.message_key),
+            Err("ipc.error.dropEmpty".to_owned()),
+            "空句柄清单没有可落盘的条目，必须拒绝"
+        );
+
+        let mut smuggled = valid.clone();
+        smuggled.handles = vec!["d0:1a2b3c4d".to_owned(), "C:\\Users\\示例.txt".to_owned()];
+        assert_eq!(
+            smuggled.validate().map_err(|err| err.message_key),
+            Err("ipc.error.dragHandleInvalid".to_owned()),
+            "路径样式句柄整单拒绝"
+        );
+
+        let mut expired_target = valid;
+        expired_target.destination.segments = vec!["..".to_owned()];
+        assert!(
+            expired_target.validate().is_err(),
+            "落点目标走 DirTarget 校验"
+        );
     }
 }

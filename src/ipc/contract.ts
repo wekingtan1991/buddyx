@@ -36,6 +36,20 @@ export const UNDO_STEP_MAX_BYTES = 4194304;
 /** 单步撤销的条目数上限，对应 Rust `contract::UNDO_STEP_MAX_ITEMS`（票 #44）。 */
 export const UNDO_STEP_MAX_ITEMS = 20000;
 
+/**
+ * 拖拽句柄注册表的单窗口容量上限，对应 Rust `contract::DRAG_REGISTRY_CAPACITY`（票 #206）。
+ *
+ * 超过容量由后端按 LRU 淘汰；句柄只在「拖入摘要 → 确认落盘」的短窗口内有效。
+ */
+export const DRAG_REGISTRY_CAPACITY = 4096;
+
+/**
+ * 拖入摘要事件携带的展示名条数上限，对应 Rust `contract::DRAG_SUMMARY_NAME_LIMIT`（票 #206）。
+ *
+ * 展示名由后端从真实路径取名称片段生成，前端不做字符串切割（coding-standards §7）。
+ */
+export const DRAG_SUMMARY_NAME_LIMIT = 5;
+
 export type EntryKind = "directory" | "file";
 
 export type SortKey = "name" | "modified" | "kind" | "size";
@@ -230,6 +244,55 @@ export interface DirListingPage {
 export interface DirectoryChange {
   changed: DirTarget[];
   degraded: DirTarget[];
+}
+
+/** 拖拽效果（票 #207 拍板）：拖入默认复制、Ctrl 反转为移动；对外拖出恒为复制。 */
+export type DragEffect = "copy" | "move";
+
+/** 拖放落点坐标（物理像素，`WindowEvent::DragDrop` 原样转发）。 */
+export interface DragDropPosition {
+  x: number;
+  y: number;
+}
+
+/**
+ * 外部拖入的摘要事件载荷（票 #206）。
+ *
+ * 真实路径在 Rust 侧接住后立即换成不透明句柄：前端拿不到、也伪造不出任意
+ * 路径。摘要字段（数量 / 展示名 / 含目录 / 跨卷）全部由 Rust 生成，前端只展示。
+ */
+export interface DragInSummary {
+  /** 本次拖入条目的句柄清单；落盘时原样回传给 `drop_paths`。 */
+  handles: string[];
+  /** 拖入条目总数（等于 `handles` 长度）。 */
+  count: number;
+  /** 前 `DRAG_SUMMARY_NAME_LIMIT` 个展示名（只有名称片段，绝无路径）。 */
+  names: string[];
+  /** 是否含有目录条目；前端据此提示「将整目录复制」。 */
+  containsDirectory: boolean;
+  /** 条目是否来自多个不同的卷。 */
+  crossVolume: boolean;
+  /** 落点坐标（物理像素）。 */
+  position: DragDropPosition;
+  /** 建议效果：拖入基线恒为复制（票 #207），修饰键反转由前端判定。 */
+  suggestedEffect: DragEffect;
+}
+
+/**
+ * 拖入落盘请求：句柄在后端反查回真实路径后走既有复制/移动管线（票 #206）。
+ *
+ * 同名冲突按拍板口径「跳过并汇总」（票 #207），所以没有冲突策略字段；
+ * 请求里只有句柄与逻辑目标，路径不出 fs 层（coding-standards §7）。
+ */
+export interface DropPathsRequest {
+  /** 本次落盘 Transaction 的标识；与复制/移动共用进度与取消队列（票 #44）。 */
+  operationId: string;
+  /** 落点目录；前端只传自己正在浏览的逻辑目标。 */
+  destination: DirTarget;
+  /** 拖入摘要事件下发的句柄清单，原样回传。 */
+  handles: string[];
+  /** 落盘效果：复制或移动。 */
+  effect: DragEffect;
 }
 
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`（票 #44 加入 delete）。 */
