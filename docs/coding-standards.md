@@ -111,7 +111,7 @@
 | ESLint 9 flat config | TS/React 代码规则、react-hooks、React Compiler 规则（`eslint-plugin-react-hooks` v7 内置；`eslint-plugin-react-compiler` 仍是 RC，按 ADR-0001 不引入） | pre-commit（staged）+ PR CI lint job              |
 | Prettier             | TS/TSX/JS/JSON/CSS/MD 排版                                                                                                                             | pre-commit（staged，自动写回）+ CI `format:check` |
 | `tsc --noEmit`       | 类型错误                                                                                                                                               | pre-push + PR CI lint job                         |
-| `perf-check.ps1`     | 空闲内存 ≤110MB / 冷启动 ≤1.5s（ADR-0005 口径）                                                                                                        | 本地 `pnpm perf:check`；CI 只跑宽松冒烟           |
+| `perf-check.ps1`     | 空闲内存 ≤130MB（预警 120MB，ADR-0006）/ 冷启动 ≤1.5s（ADR-0005 口径）                                                                                 | 本地 `pnpm perf:check`；CI 只跑宽松冒烟           |
 
 - 上表覆盖项由票 #5（0d，lint/CI 基线）统一维护；**表中条目即人工免审边界**，§3.2 / §4.2 的格式条款只是对同一规则的意图说明，不构成第二套标准。
 - **警告即错误**：clippy 用 `-D warnings`，ESLint 用 `--max-warnings=0`，且未使用的 `eslint-disable` 指令直接报错。警告债不滚雪球。
