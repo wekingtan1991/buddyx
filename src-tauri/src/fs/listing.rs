@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::contract::{
     DirListingPage, DirListingRequest, DirTarget, EntryKind, EntrySummary, IpcError,
-    OperationEntry, PageRequest, SortSpec, ViewRange,
+    OperationEntry, PageRequest, SortKey, SortSpec, ViewRange,
 };
 use crate::fs::{order, paths, roots};
 
@@ -153,12 +153,12 @@ impl ListingService {
         key: CacheKey,
         modified: Option<SystemTime>,
     ) -> Result<Arc<ListingSnapshot>, IpcError> {
-        let mut entries = scan_directory(target, path)?;
+        let mut entries = scan_directory(path, key.sort)?;
         order::sort_entries(&mut entries, key.sort);
-        // 指纹在完整摘要上算，保持与旧缓存一致的语义；随后只保留索引需要的
-        // 名称与种类。size / mtime / 占位标记只参与排序，不该为 10 万条目
-        // 常驻内存（#101）。
-        let revision = revision_of(&entries);
+        // 指纹在排序后的中间行上算；随后只保留索引需要的名称与种类。
+        // 中间行不带 id 与展示字段：10 万条时它们只该存在于「可见页」这一层
+        // （#101 / #191）。
+        let revision = revision_of(target, &entries);
         let indexed = entries
             .into_iter()
             .map(|entry| IndexedEntry {
@@ -278,9 +278,44 @@ fn inspect_target(target: &DirTarget) -> Result<(PathBuf, Option<SystemTime>), I
     Ok((path, metadata.modified().ok()))
 }
 
-fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, IpcError> {
+/// 扫描中间行（#191）。
+///
+/// 只为排序保留主键：名称、种类，以及当前排序键需要的大小 / 修改时间。
+/// 旧实现让每条目录项都构造完整 `EntrySummary`（id 字符串 + 展示字段），
+/// 10 万条时中间向量峰值近 20MB；映射成索引后这些堆页仍以「已释放但未归还」
+/// 的形式留在提交内存里，正好吃掉 150MB 硬上限的余量。
+struct ScanEntry {
+    name: String,
+    kind: EntryKind,
+    size_bytes: Option<u64>,
+    modified_at_ms: Option<i64>,
+}
+
+impl order::SortEntry for ScanEntry {
+    fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
+    }
+
+    fn modified_at_ms(&self) -> Option<i64> {
+        self.modified_at_ms
+    }
+}
+
+fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcError> {
     let reader = std::fs::read_dir(paths::verbose_path(path)).map_err(map_io_error)?;
     let mut entries = Vec::new();
+    // 只有按大小 / 时间排序才需要为 10 万条保留这些键；名称与类型排序时
+    // 不保留，扫描期的属性读取语义不变（仍会读展示属性，避免行为分叉）。
+    let needs_size = matches!(sort.key, SortKey::Size);
+    let needs_modified = matches!(sort.key, SortKey::Modified);
 
     for item in reader {
         // 枚举与读取属性之间条目可能被外部进程删改：跳过这一条，不该让整页失败。
@@ -292,7 +327,7 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
         let Ok(link_metadata) = paths::verbose_metadata(&item.path()) else {
             continue;
         };
-        let Some((kind, is_symlink)) = paths::kind_and_symlink(&item.path()) else {
+        let Some((kind, _is_symlink)) = paths::kind_and_symlink(&item.path()) else {
             continue;
         };
         // 展示字段跟随目标；悬空链接退回链接自身的属性，这样它仍出现在列表里
@@ -300,20 +335,36 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
         let display_metadata = std::fs::metadata(paths::verbose_path(&item.path())).ok();
         let display = display_metadata.as_ref().unwrap_or(&link_metadata);
 
-        let name = item.file_name().to_string_lossy().into_owned();
-        let id = mint_entry_id(target, &name, kind);
-        entries.push(EntrySummary {
-            id,
-            name,
+        entries.push(ScanEntry {
+            name: item.file_name().to_string_lossy().into_owned(),
             kind,
-            size_bytes: (kind == EntryKind::File).then_some(display.len()),
-            modified_at_ms: modified_ms(display),
-            is_placeholder: paths::is_placeholder_metadata(display),
-            is_symlink,
+            size_bytes: if needs_size && kind == EntryKind::File {
+                Some(display.len())
+            } else {
+                None
+            },
+            modified_at_ms: if needs_modified {
+                modified_ms(display)
+            } else {
+                None
+            },
         });
     }
 
     Ok(entries)
+}
+
+/// 条目的稳定 64 位哈希（根 + 片段 + 名称 + 种类）。
+///
+/// `mint_entry_id` 与扫描期指纹共用它：id 的十六进制字符串只是这个数的展示
+/// 形式，算指纹时不必先把它格式化成 `String` 再哈希（#191）。
+fn entry_hash(target: &DirTarget, name: &str, kind: EntryKind) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    target.root_id.hash(&mut hasher);
+    target.segments.hash(&mut hasher);
+    name.hash(&mut hasher);
+    (kind == EntryKind::Directory).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// 目录内唯一的不透明条目 id。
@@ -324,23 +375,18 @@ fn scan_directory(target: &DirTarget, path: &Path) -> Result<Vec<EntrySummary>, 
 /// 前段条目的操作会永远失败）。用哈希而不是名称本身，避免前端把 id 当路径
 /// 片段使用。
 pub fn mint_entry_id(target: &DirTarget, name: &str, kind: EntryKind) -> String {
-    let mut hasher = DefaultHasher::new();
-    target.root_id.hash(&mut hasher);
-    target.segments.hash(&mut hasher);
-    name.hash(&mut hasher);
-    (kind == EntryKind::Directory).hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    format!("{:016x}", entry_hash(target, name, kind))
 }
 
-/// 排序快照的内容指纹（票 #70）：按序的「条目 id + 种类」的 64 位哈希。
+/// 排序快照的内容指纹（票 #70）：按序的「条目哈希 + 种类」的 64 位哈希。
 ///
-/// id 本身是「根 + 片段 + 名称 + 种类」的稳定哈希，所以指纹对同一目录的
+/// 条目哈希本身是「根 + 片段 + 名称 + 种类」的稳定哈希，所以指纹对同一目录的
 /// 内容变化敏感、对缓存淘汰不敏感——这正是只比条目数缺的那一维。用十六进制
 /// 字符串下发：u64 过 JS number 会丢精度，原样回传就比不上了。
-fn revision_of(entries: &[EntrySummary]) -> String {
+fn revision_of(target: &DirTarget, entries: &[ScanEntry]) -> String {
     let mut hasher = DefaultHasher::new();
     for entry in entries {
-        entry.id.hash(&mut hasher);
+        entry_hash(target, &entry.name, entry.kind).hash(&mut hasher);
         (entry.kind == EntryKind::Directory).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
@@ -664,6 +710,38 @@ mod tests {
         assert_eq!(page.total, 0);
         assert!(page.entries.is_empty());
         assert_eq!(page.next_offset, None);
+    }
+
+    #[test]
+    fn name_sort_keeps_only_sort_keys_in_scan_rows() {
+        // #191：默认按名称排序时，扫描中间行不能为 10 万条保留大小 / 时间，
+        // 否则超大目录的中间峰值会重新吃掉 150MB 硬上限的余量。
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(paths::verbose_path(&dir.path().join("a.txt")), b"x").expect("写入夹具");
+        std::fs::write(paths::verbose_path(&dir.path().join("b.txt")), b"yyy").expect("写入夹具");
+
+        let rows = scan_directory(
+            dir.path(),
+            SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+        )
+        .expect("扫描临时目录");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.size_bytes.is_none()));
+        assert!(rows.iter().all(|row| row.modified_at_ms.is_none()));
+
+        let by_size = scan_directory(
+            dir.path(),
+            SortSpec {
+                key: SortKey::Size,
+                direction: SortDirection::Asc,
+            },
+        )
+        .expect("按大小扫描临时目录");
+        assert!(by_size.iter().all(|row| row.size_bytes.is_some()));
+        assert!(by_size.iter().all(|row| row.modified_at_ms.is_none()));
     }
 
     #[test]

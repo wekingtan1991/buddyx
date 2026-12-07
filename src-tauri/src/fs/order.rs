@@ -10,38 +10,69 @@ use std::cmp::Ordering;
 
 use crate::contract::{EntryKind, EntrySummary, SortDirection, SortKey, SortSpec};
 
+/// 参与排序的最小字段集（#191）。
+///
+/// 完整摘要（`EntrySummary`）与扫描中间行都只靠这几项排序；排序器因此不必
+/// 要求调用方为 10 万条常驻 id 与展示字段，扫描期可以只保留主键列。
+pub trait SortEntry {
+    fn kind(&self) -> EntryKind;
+    fn name(&self) -> &str;
+    fn size_bytes(&self) -> Option<u64>;
+    fn modified_at_ms(&self) -> Option<i64>;
+}
+
+impl SortEntry for EntrySummary {
+    fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
+    }
+
+    fn modified_at_ms(&self) -> Option<i64> {
+        self.modified_at_ms
+    }
+}
+
 /// 按请求的排序意图就地排序。
-pub fn sort_entries(entries: &mut [EntrySummary], spec: SortSpec) {
+pub fn sort_entries<T: SortEntry>(entries: &mut [T], spec: SortSpec) {
     entries.sort_unstable_by(|left, right| compare(left, right, spec));
 }
 
-fn compare(left: &EntrySummary, right: &EntrySummary, spec: SortSpec) -> Ordering {
+fn compare<T: SortEntry>(left: &T, right: &T, spec: SortSpec) -> Ordering {
     group_rank(left)
         .cmp(&group_rank(right))
         .then_with(|| primary_cmp(left, right, spec))
         // 主键相等时按名称收敛，保证同一目录的页序稳定、分页不重不漏。
-        .then_with(|| natural_cmp_ci(&left.name, &right.name))
-        .then_with(|| left.name.cmp(&right.name))
+        .then_with(|| natural_cmp_ci(left.name(), right.name()))
+        .then_with(|| left.name().cmp(right.name()))
 }
 
-fn group_rank(entry: &EntrySummary) -> u8 {
-    match entry.kind {
+fn group_rank<T: SortEntry>(entry: &T) -> u8 {
+    match entry.kind() {
         EntryKind::Directory => 0,
         EntryKind::File => 1,
     }
 }
 
-fn primary_cmp(left: &EntrySummary, right: &EntrySummary, spec: SortSpec) -> Ordering {
+fn primary_cmp<T: SortEntry>(left: &T, right: &T, spec: SortSpec) -> Ordering {
     match spec.key {
-        SortKey::Name => apply_direction(natural_cmp_ci(&left.name, &right.name), spec.direction),
-        SortKey::Modified => {
-            optional_cmp(left.modified_at_ms, right.modified_at_ms, spec.direction)
-        }
-        SortKey::Kind => apply_direction(
-            natural_cmp_ci(extension_of(&left.name), extension_of(&right.name)),
+        SortKey::Name => apply_direction(natural_cmp_ci(left.name(), right.name()), spec.direction),
+        SortKey::Modified => optional_cmp(
+            left.modified_at_ms(),
+            right.modified_at_ms(),
             spec.direction,
         ),
-        SortKey::Size => optional_cmp(left.size_bytes, right.size_bytes, spec.direction),
+        SortKey::Kind => apply_direction(
+            natural_cmp_ci(extension_of(left.name()), extension_of(right.name())),
+            spec.direction,
+        ),
+        SortKey::Size => optional_cmp(left.size_bytes(), right.size_bytes(), spec.direction),
     }
 }
 
