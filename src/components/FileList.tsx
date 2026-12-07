@@ -4,8 +4,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type DragEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,12 +17,11 @@ import {
   entryAt,
   isIndexSelected,
   PAGE_SIZE,
-  selectionIntent,
-  selectionRange,
   targetKey,
   type BrowserState,
 } from "../features/browser/browserState";
-import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
+import { paneDragSelection } from "../features/browser/paneDrag";
+import { usePaneDrag } from "../features/browser/paneDragContext";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 import { useRowHeight } from "../lib/useRowHeight";
@@ -195,6 +194,7 @@ export function FileList({
   const floorName = containerWidth === null || containerWidth >= NAME_FLOOR_MIN_PX;
   const grid = gridTracks(tier, floorName, thumbnailsEnabled);
   const { state, tabId, trackScroll } = pane;
+  const drag = usePaneDrag();
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
   // 依赖数组只留真正触发还原的稳定值。
   const paneRef = useRef(pane);
@@ -352,26 +352,23 @@ export function FileList({
     scrollRef.current?.focus();
   }, [exitNonce, pane.active, status]);
 
-  /** 拖出行：拖选中行带走整个选区，拖未选中的行只带该行。 */
-  const handleDragStart = (index: number, entry: EntrySummary, event: DragEvent) => {
-    if (!pane.target || pane.renaming) {
+  /** 指针拖拽起手（票 203 D 路线）：拖选中行带走整个选区，拖未选中的行只带该行。 */
+  const handlePressStart = (index: number, entry: EntrySummary, event: ReactPointerEvent) => {
+    // 单栏（无拖拽 provider）、非主键（右键/中键）与编辑态不起手；
+    // 点击选区由行自身的 onClick 处理。
+    if (!drag || !pane.target || pane.renaming || event.button !== 0) {
       return;
     }
-    const range = selectionRange(state);
-    // 选区跨过未加载页时只能带视图行号（票 #33）：那些行没有 id 可传。
-    const dragSelection =
-      range !== null && index >= range.start && index <= range.end
-        ? selectionIntent(state)
-        : { entries: [{ id: entry.id, name: entry.name }], range: null };
-    if (dragSelection === null) {
+    const payload = paneDragSelection(state, index, entry, tabId, pane.target);
+    if (!payload) {
       return;
     }
-    event.dataTransfer.setData(
-      PANE_DRAG_TYPE,
-      encodePaneDragPayload({ sourceTabId: tabId, source: pane.target, ...dragSelection }),
+    drag.press(
+      event.pointerId,
+      payload,
+      { x: event.clientX, y: event.clientY },
+      { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey },
     );
-    // 拖拽默认移动、按住 Ctrl 复制：允许两种效果由放下端的修饰键决定。
-    event.dataTransfer.effectAllowed = "copyMove";
   };
 
   /** 右键只挂在列表容器上：未渲染的行没有监听，也不触发分页加载。 */
@@ -523,7 +520,7 @@ export function FileList({
                         renaming={pane.renaming}
                         onRenameCommit={pane.commitRename}
                         onRenameCancel={pane.cancelRename}
-                        onDragStartRow={(event) => handleDragStart(item.index, entry, event)}
+                        onPressRow={(event) => handlePressStart(item.index, entry, event)}
                         onSelect={(extend) => {
                           pane.selectIndex(item.index, extend);
                           scrollRef.current?.focus();
@@ -581,7 +578,7 @@ function EntryRow({
   renaming,
   onRenameCommit,
   onRenameCancel,
-  onDragStartRow,
+  onPressRow,
   onSelect,
   onOpen,
 }: {
@@ -601,7 +598,7 @@ function EntryRow({
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
-  onDragStartRow: (event: DragEvent) => void;
+  onPressRow: (event: ReactPointerEvent) => void;
   onSelect: (extend: boolean) => void;
   onOpen: () => void;
 }) {
@@ -625,8 +622,12 @@ function EntryRow({
       aria-setsize={total}
       data-entry-index={index}
       tabIndex={-1}
-      draggable={!editing}
-      onDragStart={onDragStartRow}
+      onPointerDown={(event) => {
+        // 编辑态里的按下属于输入框：不起手拖拽、也不抢焦点。
+        if (!editing) {
+          onPressRow(event);
+        }
+      }}
       onClick={(event) => {
         // 编辑态里的点击属于输入框：不抢焦点、也不改选区。
         if (editing) {

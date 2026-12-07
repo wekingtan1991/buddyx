@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 
 import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
-import { parsePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
+import { resolvePaneDragEffect, type PaneDragEffect } from "../features/browser/paneDrag";
+import { PaneDragProvider, usePaneDragStrict } from "../features/browser/paneDragContext";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -15,6 +16,12 @@ import { Badge, IconButton } from "./primitives";
  * 每栏一个被钉标签：栏头显示后端格式化的路径与活动标记，✕ 隐藏该栏；
  * 点击任意处激活该栏，活动栏驱动顶部的地址栏/工具栏/侧栏。跨栏拖拽
  * 默认移动、按住 Ctrl 复制，与 F5/F6 一致。
+ *
+ * 跨栏拖拽（票 203，票 208 拍板 D 路线）：内部拖拽走前端指针（状态机在
+ * paneDrag.ts，装配在 PaneDragProvider），不再用 HTML5 dataTransfer——
+ * Windows 上 `dragDropEnabled` 时 wry 会换掉 WebView2 的 drop target，
+ * 页面的 dragover/drop 根本收不到（票 203 根因）。落点高亮与禁止/复制/
+ * 移动光标在本组件自绘，效果判定只走 `resolvePaneDragEffect` 一处。
  */
 export function SplitPanes({
   controller,
@@ -41,7 +48,47 @@ export function SplitPanes({
   thumbnailClearNonce?: number;
   thumbnailReloadNonce?: number;
 }) {
+  return (
+    <PaneDragProvider controller={controller}>
+      <SplitPanesBody
+        controller={controller}
+        viewMode={viewMode}
+        onToggleColumns={onToggleColumns}
+        onContextMenuRequest={onContextMenuRequest}
+        getEntryIcon={getEntryIcon}
+        getEntryThumbnail={getEntryThumbnail}
+        thumbnailsEnabled={thumbnailsEnabled}
+        thumbnailClearNonce={thumbnailClearNonce}
+        thumbnailReloadNonce={thumbnailReloadNonce}
+      />
+    </PaneDragProvider>
+  );
+}
+
+function SplitPanesBody({
+  controller,
+  viewMode,
+  onToggleColumns,
+  onContextMenuRequest,
+  getEntryIcon,
+  getEntryThumbnail,
+  thumbnailsEnabled,
+  thumbnailClearNonce,
+  thumbnailReloadNonce,
+}: {
+  controller: BrowserController;
+  viewMode: ViewMode;
+  onToggleColumns?: (tabId: string, columns: number) => void;
+  onContextMenuRequest?: (request: ContextMenuRequest) => void;
+  getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
+  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
+  thumbnailsEnabled: boolean;
+  thumbnailClearNonce: number;
+  thumbnailReloadNonce: number;
+}) {
   const { t } = useTranslation();
+  const drag = usePaneDragStrict();
+  const dragging = drag.state.phase === "dragging";
 
   return (
     <div
@@ -50,54 +97,21 @@ export function SplitPanes({
       className="flex min-h-0 flex-1 items-stretch gap-1 px-1 pt-1"
     >
       {controller.panes.map((pane, index) => (
-        <div
+        <PaneSurface
           key={pane.tabId}
-          onMouseDown={() => pane.activate()}
-          // Tab 进栏时走同一激活路径；onFocus 冒泡覆盖列表与栏头控件（票 137）。
-          onFocus={() => pane.activate()}
-          onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes(PANE_DRAG_TYPE)) {
-              return;
-            }
-            event.preventDefault();
-            // Ctrl+拖拽 = 复制，默认移动（与 F5/F6 语义一致）。
-            event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
-          }}
-          onDrop={(event) => {
-            const payload = parsePaneDragPayload(event.dataTransfer.getData(PANE_DRAG_TYPE));
-            if (!payload) {
-              return;
-            }
-            event.preventDefault();
-            controller.dropIntoPane(pane.tabId, payload, event.ctrlKey);
-          }}
-          className={`flex min-h-0 min-w-0 flex-1 flex-col rounded-md border ${
-            pane.active ? "border-accent" : "border-border"
-          }`}
-        >
-          <PaneHeader pane={pane} index={index + 1} controller={controller} />
-          {viewMode === "grid" ? (
-            <FileGrid
-              pane={pane}
-              onContextMenuRequest={onContextMenuRequest}
-              getEntryIcon={getEntryIcon}
-              getEntryThumbnail={getEntryThumbnail}
-              thumbnailClearNonce={thumbnailClearNonce}
-              thumbnailReloadNonce={thumbnailReloadNonce}
-              onColumnsChange={onToggleColumns}
-            />
-          ) : (
-            <FileList
-              pane={pane}
-              onContextMenuRequest={onContextMenuRequest}
-              getEntryIcon={getEntryIcon}
-              getEntryThumbnail={getEntryThumbnail}
-              thumbnailsEnabled={thumbnailsEnabled}
-              thumbnailClearNonce={thumbnailClearNonce}
-              thumbnailReloadNonce={thumbnailReloadNonce}
-            />
-          )}
-        </div>
+          pane={pane}
+          index={index + 1}
+          controller={controller}
+          dragging={dragging}
+          viewMode={viewMode}
+          onToggleColumns={onToggleColumns}
+          onContextMenuRequest={onContextMenuRequest}
+          getEntryIcon={getEntryIcon}
+          getEntryThumbnail={getEntryThumbnail}
+          thumbnailsEnabled={thumbnailsEnabled}
+          thumbnailClearNonce={thumbnailClearNonce}
+          thumbnailReloadNonce={thumbnailReloadNonce}
+        />
       ))}
       <IconButton
         label={t("browser.panes.addAtEnd")}
@@ -106,6 +120,97 @@ export function SplitPanes({
       >
         +
       </IconButton>
+    </div>
+  );
+}
+
+/** 单栏容器：落点记账 + 拖拽态的自绘反馈（高亮与光标，票 208 自绘范围）。 */
+function PaneSurface({
+  pane,
+  index,
+  controller,
+  dragging,
+  viewMode,
+  onToggleColumns,
+  onContextMenuRequest,
+  getEntryIcon,
+  getEntryThumbnail,
+  thumbnailsEnabled,
+  thumbnailClearNonce,
+  thumbnailReloadNonce,
+}: {
+  pane: PaneController;
+  index: number;
+  controller: BrowserController;
+  dragging: boolean;
+  viewMode: ViewMode;
+  onToggleColumns?: (tabId: string, columns: number) => void;
+  onContextMenuRequest?: (request: ContextMenuRequest) => void;
+  getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
+  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
+  thumbnailsEnabled: boolean;
+  thumbnailClearNonce: number;
+  thumbnailReloadNonce: number;
+}) {
+  const drag = usePaneDragStrict();
+  const payload = dragging ? drag.state.payload : null;
+  const isSource = dragging && payload?.sourceTabId === pane.tabId;
+  const isHovered = dragging && drag.state.hoveredPaneTabId === pane.tabId;
+  // 不可达栏（列表失败态没有 target）不作为落点：显示禁止光标、不进落盘流程。
+  const destTarget = isHovered && !isSource ? pane.target : null;
+  let effect: PaneDragEffect | null = null;
+  if (destTarget !== null && payload !== null && drag.state.modifiers !== null) {
+    effect = resolvePaneDragEffect({
+      sourceRootId: payload.source.rootId,
+      destRootId: destTarget.rootId,
+      ctrlKey: drag.state.modifiers.ctrlKey,
+      shiftKey: drag.state.modifiers.shiftKey,
+    });
+  }
+  const canDrop = destTarget !== null && effect !== null;
+  const dropCursor = canDrop
+    ? effect === "copy"
+      ? "cursor-copy"
+      : "cursor-move"
+    : isHovered
+      ? "cursor-not-allowed"
+      : "";
+
+  return (
+    <div
+      onMouseDown={() => pane.activate()}
+      // Tab 进栏时走同一激活路径；onFocus 冒泡覆盖列表与栏头控件（票 137）。
+      onFocus={() => pane.activate()}
+      // 拖拽落点记账：栏容器命中即整栏（栏头与列表都在容器内，票 207 拖到
+      // 文件上落到其所在目录 = 该栏当前目录，高亮落栏不落行）。
+      onPointerEnter={() => drag.hoverPane(pane.tabId)}
+      onPointerLeave={() => drag.hoverPane(null)}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col rounded-md border ${
+        pane.active ? "border-accent" : "border-border"
+      } ${canDrop ? "ring-1 ring-accent" : ""} ${dropCursor}`}
+    >
+      <PaneHeader pane={pane} index={index} controller={controller} />
+      {viewMode === "grid" ? (
+        <FileGrid
+          pane={pane}
+          onContextMenuRequest={onContextMenuRequest}
+          getEntryIcon={getEntryIcon}
+          getEntryThumbnail={getEntryThumbnail}
+          thumbnailClearNonce={thumbnailClearNonce}
+          thumbnailReloadNonce={thumbnailReloadNonce}
+          onColumnsChange={onToggleColumns}
+        />
+      ) : (
+        <FileList
+          pane={pane}
+          onContextMenuRequest={onContextMenuRequest}
+          getEntryIcon={getEntryIcon}
+          getEntryThumbnail={getEntryThumbnail}
+          thumbnailsEnabled={thumbnailsEnabled}
+          thumbnailClearNonce={thumbnailClearNonce}
+          thumbnailReloadNonce={thumbnailReloadNonce}
+        />
+      )}
     </div>
   );
 }

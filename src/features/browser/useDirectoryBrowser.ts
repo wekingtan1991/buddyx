@@ -56,6 +56,7 @@ import {
   targetKey,
 } from "./browserState";
 import { type FilterState, normalizeFilter } from "./filterState";
+import { destinationInsideDraggedEntries, type PaneDragEffect } from "./paneDrag";
 import {
   activeTab,
   createTabsState,
@@ -311,7 +312,7 @@ export interface BrowserController {
   /** F6：把活动栏选区移动到对栏。 */
   moveSelectionToOtherPane: () => Promise<void>;
   /** 拖放跨栏：copy=true 为复制（Ctrl+拖拽），否则移动。 */
-  dropIntoPane: (destTabId: string, payload: PaneDropPayload, copy: boolean) => void;
+  dropIntoPane: (destTabId: string, payload: PaneDropPayload, effect: PaneDragEffect) => void;
   newTab: () => void;
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
@@ -1939,25 +1940,37 @@ export function useDirectoryBrowser(
    * 拖放跨栏：激活目的栏后提交搬运。
    *
    * 两栏的刷新由终态收尾统一兜住（票 #34 第 7 项起复制/移动也会刷新），
-   * 不再只有「监听事件到达」这一条路。
+   * 不再只有「监听事件到达」这一条路。效果由拖拽层的唯一判定点
+   * `resolvePaneDragEffect` 解析后传入（票 207/208），这里不再有第二份判定。
+   *
+   * 拖进自身子目录：前端用逻辑标识即时预检给可见错误（票 207 条款），物理
+   * 防线（junction 规范化）仍由后端 `is_destination_inside_source` 兜底。
    */
   const dropIntoPane = useCallback(
-    (destTabId: string, payload: PaneDropPayload, copy: boolean) => {
+    (destTabId: string, payload: PaneDropPayload, effect: PaneDragEffect) => {
       const destTab = tabsState.tabs.find((candidate) => candidate.id === destTabId);
       const destTarget = destTab ? currentTarget(destTab.browser) : null;
       if (!destTarget || destTabId === payload.sourceTabId) {
         return;
       }
+      if (destinationInsideDraggedEntries(destTarget, payload)) {
+        reportError({
+          code: "CONTRACT_VIOLATION",
+          messageKey: "ipc.error.operationDestinationInsideSource",
+          params: {},
+        });
+        return;
+      }
       activateTab(destTabId);
       void submitTransfer(
-        copy ? "copy" : "move",
+        effect,
         payload.source,
         destTarget,
         { entries: payload.entries, range: payload.range ?? null },
         false,
       );
     },
-    [activateTab, submitTransfer, tabsState],
+    [activateTab, reportError, submitTransfer, tabsState],
   );
 
   const tabs = useMemo<TabSummary[]>(

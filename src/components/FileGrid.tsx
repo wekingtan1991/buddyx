@@ -3,24 +3,18 @@ import {
   useEffect,
   useRef,
   useState,
-  type DragEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { EntryIcon, EntrySummary, EntryThumbnail } from "../ipc/contract";
-import {
-  entryAt,
-  isIndexSelected,
-  PAGE_SIZE,
-  selectionIntent,
-  selectionRange,
-  targetKey,
-} from "../features/browser/browserState";
+import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
 import { useEntryIcons } from "../features/browser/useEntryIcons";
 import { useEntryThumbnails } from "../features/browser/useEntryThumbnails";
-import { encodePaneDragPayload, PANE_DRAG_TYPE } from "../features/browser/paneTransfer";
+import { paneDragSelection } from "../features/browser/paneDrag";
+import { usePaneDrag } from "../features/browser/paneDragContext";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { CSS_GRID_ROW_HEIGHT, readGridRowHeight } from "../lib/rowHeight";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -108,6 +102,7 @@ export function FileGrid({
   const gridRowHeight = useGridRowHeight(sectionRef);
   const columns = containerWidth === null ? DEFAULT_GRID_COLUMNS : columnsForWidth(containerWidth);
   const { state, tabId, trackScroll } = pane;
+  const drag = usePaneDrag();
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调（与列表同机制）。
   const paneRef = useRef(pane);
   paneRef.current = pane;
@@ -279,26 +274,23 @@ export function FileGrid({
     scrollRef.current?.focus();
   }, [exitNonce, pane.active, status]);
 
-  /** 拖出格：拖选中格带走整个选区，拖未选中的格只带该格（与列表同口径）。 */
-  const handleDragStart = (index: number, entry: EntrySummary, event: DragEvent) => {
-    if (!pane.target || pane.renaming) {
+  /** 指针拖拽起手（票 203 D 路线）：拖选中格带走整个选区，拖未选中的格只带该格。 */
+  const handlePressStart = (index: number, entry: EntrySummary, event: ReactPointerEvent) => {
+    // 单栏（无拖拽 provider）、非主键（右键/中键）与编辑态不起手；
+    // 点击选区由格自身的 onClick 处理。
+    if (!drag || !pane.target || pane.renaming || event.button !== 0) {
       return;
     }
-    const range = selectionRange(state);
-    // 选区跨过未加载页时只能带视图序号（票 #33）：那些格没有 id 可传。
-    const dragSelection =
-      range !== null && index >= range.start && index <= range.end
-        ? selectionIntent(state)
-        : { entries: [{ id: entry.id, name: entry.name }], range: null };
-    if (dragSelection === null) {
+    const payload = paneDragSelection(state, index, entry, tabId, pane.target);
+    if (!payload) {
       return;
     }
-    event.dataTransfer.setData(
-      PANE_DRAG_TYPE,
-      encodePaneDragPayload({ sourceTabId: tabId, source: pane.target, ...dragSelection }),
+    drag.press(
+      event.pointerId,
+      payload,
+      { x: event.clientX, y: event.clientY },
+      { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey },
     );
-    // 拖拽默认移动、按住 Ctrl 复制：允许两种效果由放下端的修饰键决定。
-    event.dataTransfer.effectAllowed = "copyMove";
   };
 
   /** 右键只挂在网格容器上：未渲染的格没有监听，也不触发分页加载。 */
@@ -421,7 +413,7 @@ export function FileGrid({
                           renaming={pane.renaming}
                           onRenameCommit={pane.commitRename}
                           onRenameCancel={pane.cancelRename}
-                          onDragStartCell={(event) => handleDragStart(index, entry, event)}
+                          onPressCell={(event) => handlePressStart(index, entry, event)}
                           onSelect={(extend) => {
                             pane.selectIndex(index, extend);
                             scrollRef.current?.focus();
@@ -457,7 +449,7 @@ function EntryCell({
   renaming,
   onRenameCommit,
   onRenameCancel,
-  onDragStartCell,
+  onPressCell,
   onSelect,
   onOpen,
 }: {
@@ -472,7 +464,7 @@ function EntryCell({
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
-  onDragStartCell: (event: DragEvent) => void;
+  onPressCell: (event: ReactPointerEvent) => void;
   onSelect: (extend: boolean) => void;
   onOpen: () => void;
 }) {
@@ -488,8 +480,12 @@ function EntryCell({
       aria-setsize={total}
       data-entry-index={index}
       tabIndex={-1}
-      draggable={!editing}
-      onDragStart={onDragStartCell}
+      onPointerDown={(event) => {
+        // 编辑态里的按下属于输入框：不起手拖拽、也不抢焦点。
+        if (!editing) {
+          onPressCell(event);
+        }
+      }}
       onClick={(event) => {
         // 编辑态里的点击属于输入框：不抢焦点、也不改选区。
         if (editing) {

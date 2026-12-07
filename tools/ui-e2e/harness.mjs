@@ -2,7 +2,15 @@
 // 票 #171：把一次性 CDP 探针升格为常驻 harness —— 真 WebView2 + 真 Rust 后端 + 真输入。
 // 会话前置（锁屏守卫、孤儿清理、调试口激活）在 session.ps1；本文件只做连接与断言。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
@@ -45,6 +53,10 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = argv[index + 1];
+    if (flag === "--") {
+      // pnpm 12 会把 `pnpm test:ui -- --build` 里的 `--` 原样透传给脚本，跳过它。
+      continue;
+    }
     if (flag === "--help") {
       process.stdout.write(`${HELP}\n`);
       process.exit(0);
@@ -213,10 +225,187 @@ async function smokeKeyboard(page) {
   }
 }
 
+async function smokePaneDrag(page, sessionInfo) {
+  // 票 203 AC5：真机跨栏移动一条。全程 CDP Input 域合成输入，锁定
+  // 「pointerdown → 阈值 → 拖拽态 → 落点栏记账 → pointerup → 移动落盘」的
+  // 前端指针链路（票 208 拍板 D 路线：不经 OLE/dataTransfer，票 203 根因）。
+  // 目标目录用夹具同卷的兄弟目录：同 rootId 默认效果即移动（票 207 规则 1），
+  // 不与夹具自身目录形成同位置静默。断言完成后把拖走的文件搬回夹具（finally，
+  // 尽力而为），smoke 可重复跑而不漂移夹具。
+  const zh = JSON.parse(readFileSync(join(REPO_ROOT, "src/i18n/locales/zh-CN.json"), "utf8"));
+  const en = JSON.parse(readFileSync(join(REPO_ROOT, "src/i18n/locales/en-US.json"), "utf8"));
+  const labels = (key) => {
+    const values = [zh, en]
+      .map((bundle) =>
+        key.split(".").reduce((node, part) => (node == null ? node : node[part]), bundle),
+      )
+      .filter((value) => typeof value === "string" && value.length > 0);
+    if (values.length === 0) {
+      throw new Error(`i18n key 缺失：${key}`);
+    }
+    return values;
+  };
+  const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const nameOr = (values) => new RegExp(`^(${values.map(escapeRegex).join("|")})$`);
+
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const targetDir = resolve(fixtureDir, "..", "ui-e2e-drag-target");
+  const restoreFixture = () => {
+    try {
+      if (existsSync(targetDir)) {
+        for (const name of readdirSync(targetDir)) {
+          copyFileSync(join(targetDir, name), join(fixtureDir, name));
+        }
+        rmSync(targetDir, { recursive: true, force: true });
+      }
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  rmSync(targetDir, { recursive: true, force: true });
+  mkdirSync(targetDir, { recursive: true });
+
+  const session = await page.context().newCDPSession(page);
+  const rawMouse = (type, point, extra = {}) =>
+    session.send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, ...extra });
+  const centerOf = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  const click = async (box) => {
+    const point = centerOf(box);
+    await rawMouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 });
+    await rawMouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 });
+  };
+  const key = async (keyDef) => {
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...keyDef });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyDef });
+  };
+  const ctrlKey = (keyDef) => key({ ...keyDef, modifiers: 2 });
+
+  try {
+    // 目录列表按 aria-label 定位，避免命中侧栏等其他 listbox。
+    const fileLists = () =>
+      page.getByRole("listbox", { name: nameOr(labels("browser.list.label")) });
+    const pane1 = fileLists().nth(0);
+    const pane2 = fileLists().nth(1);
+    const pane2Header = pane2.locator("xpath=preceding-sibling::div[1]");
+
+    await expect
+      .poll(() => pane1.locator('[role="option"][data-entry-index]').count(), {
+        timeout: 15000,
+        message: "拖拽前夹具列表未渲染出行",
+      })
+      .toBeGreaterThan(0);
+
+    // 单栏 → 分屏走 Ctrl+\（全局键，无 locale 依赖）；持久化残留已分屏则跳过。
+    if ((await fileLists().count()) === 1) {
+      await ctrlKey({
+        key: "\\",
+        code: "Backslash",
+        windowsVirtualKeyCode: 220,
+        nativeVirtualKeyCode: 220,
+      });
+    }
+    await expect
+      .poll(() => fileLists().count(), { timeout: 15000, message: "分屏后应出现两栏目录列表" })
+      .toBeGreaterThanOrEqual(2);
+
+    // 点击第 2 栏任意处激活（栏容器 onMouseDown/onFocus 都走 pane.activate）。
+    const pane2Box = await pane2.boundingBox();
+    if (!pane2Box) {
+      throw new Error("第 2 栏没有可命中区域");
+    }
+    await click(pane2Box);
+    await expect
+      .poll(() => pane2Header.textContent(), {
+        timeout: 15000,
+        message: "点击后第 2 栏未成为活动栏",
+      })
+      .toMatch(new RegExp(labels("browser.panes.active").map(escapeRegex).join("|")));
+
+    // 第 2 栏经地址栏跳到空目标目录：Ctrl+L → 编辑态 → 全选被 insertText 覆盖 → Enter。
+    await ctrlKey({ key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 });
+    const addressInput = page.getByRole("textbox", {
+      name: nameOr(labels("browser.address.edit")),
+    });
+    await expect(addressInput).toBeVisible({ timeout: 15000 });
+    await session.send("Input.insertText", { text: targetDir });
+    await key({ key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    await expect
+      .poll(() => pane2Header.textContent(), { timeout: 15000, message: "第 2 栏未跳到目标目录" })
+      .toContain("ui-e2e-drag-target");
+    await expect
+      .poll(() => pane2.locator('[role="option"]').count(), {
+        timeout: 15000,
+        message: "目标目录应为空列表",
+      })
+      .toBe(0);
+
+    // 起手：真机鼠标按下第 1 栏首行；行文本作为后续断言的凭据。
+    const sourceRow = pane1.locator('[role="option"][data-entry-index]').first();
+    const rowText = (await sourceRow.textContent())?.trim() ?? "";
+    if (!rowText) {
+      throw new Error("源行没有可断言的文本");
+    }
+    const rowBox = await sourceRow.boundingBox();
+    if (!rowBox) {
+      throw new Error("源行没有可命中区域");
+    }
+
+    // 按下 → 分段移动过阈值（拖拽态生效，自绘拖影可见）→ 松手落第 2 栏。
+    const from = centerOf(rowBox);
+    const to = centerOf(pane2Box);
+    await rawMouse("mousePressed", from, { button: "left", buttons: 1, clickCount: 1 });
+    const steps = 6;
+    for (let index = 1; index <= steps; index += 1) {
+      await rawMouse(
+        "mouseMoved",
+        {
+          x: from.x + ((to.x - from.x) * index) / steps,
+          y: from.y + ((to.y - from.y) * index) / steps,
+        },
+        { buttons: 1 },
+      );
+    }
+    // 拖拽位移过阈值后自绘拖影应出现；不出现即 D 路线拖拽态未生效，直接红。
+    await expect(page.locator('[data-pane-drag-ghost="true"]')).toBeVisible({ timeout: 10000 });
+    await rawMouse("mouseReleased", to, { button: "left", buttons: 0, clickCount: 1 });
+
+    // 落盘结果以文件系统为真相：目标目录恰好多出被拖的一项，再核对 UI 反映。
+    await expect
+      .poll(() => readdirSync(targetDir).length, {
+        timeout: 20000,
+        message: "跨栏移动未在目标目录落盘",
+      })
+      .toBe(1);
+    const movedName = readdirSync(targetDir)[0];
+    await expect
+      .poll(() => pane2.locator('[role="option"]', { hasText: movedName }).count(), {
+        timeout: 15000,
+        message: "第 2 栏列表未反映移入的文件",
+      })
+      .toBe(1);
+    // 移动而非复制：源栏不再有该文件（首行留在视口内，缺席可观测）。
+    await expect
+      .poll(() => pane1.locator('[role="option"]', { hasText: movedName }).count(), {
+        timeout: 15000,
+        message: "源栏仍保留该文件——同卷默认效果应是移动而非复制",
+      })
+      .toBe(0);
+  } finally {
+    const restoreError = restoreFixture();
+    if (restoreError) {
+      // 恢复失败不改变 smoke 结论，只留痕给排障。
+      process.stdout.write(`[ui-e2e] WARN 夹具搬回失败：${restoreError}\n`);
+    }
+    await session.detach().catch(() => {});
+  }
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
+  { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
 ];
 
 async function runChecks(options, sessionInfo, result) {
@@ -244,7 +433,7 @@ async function runChecks(options, sessionInfo, result) {
     for (const smoke of SMOKES) {
       const startedAt = Date.now();
       try {
-        await smoke.run(page);
+        await smoke.run(page, sessionInfo);
         result.checks.push({
           name: smoke.name,
           status: "pass",
