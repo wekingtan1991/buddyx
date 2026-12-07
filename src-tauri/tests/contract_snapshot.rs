@@ -12,12 +12,12 @@ use buddyx_lib::contract::{
     DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail,
     EntryThumbnailRequest, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN,
     MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
-    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
-    PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
-    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
-    SourceSelectionRequest, StartDragAccepted, StorageMedium, ThemePreference, TransactionState,
-    UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewModePreference,
-    ViewRange,
+    OpenEntryRequest, OpenOutcome, OpenOutcomeKind, OperationAccepted, OperationEntry,
+    OperationFailure, OperationKind, OperationProgress, PageRequest, QuickAccessEntry,
+    RenameRequest, RestoreRename, RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS,
+    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, SourceSelectionRequest,
+    StartDragAccepted, StorageMedium, ThemePreference, TransactionState, UNDO_STEP_MAX_BYTES,
+    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -38,6 +38,10 @@ const SOURCE_SELECTION_REQUEST_RANGE_FIXTURE: &str =
     include_str!("fixtures/source_selection_request_range.json");
 const START_DRAG_ACCEPTED_FIXTURE: &str = include_str!("fixtures/start_drag_accepted.json");
 const CLIPBOARD_COPY_OUTCOME_FIXTURE: &str = include_str!("fixtures/clipboard_copy_outcome.json");
+const OPEN_ENTRY_REQUEST_FIXTURE: &str = include_str!("fixtures/open_entry_request.json");
+const OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE: &str =
+    include_str!("fixtures/open_entry_request_external.json");
+const OPEN_OUTCOME_FIXTURE: &str = include_str!("fixtures/open_outcome.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
@@ -286,6 +290,37 @@ fn sample_clipboard_copy_outcome() -> ClipboardCopyOutcome {
     ClipboardCopyOutcome {
         total: 2,
         os_clipboard: true,
+    }
+}
+
+/// 文件打开请求的默认形态（票 #188）：`.url` 第一跳还没确认。
+fn sample_open_entry_request() -> OpenEntryRequest {
+    OpenEntryRequest {
+        target: sample_target(),
+        entry: OperationEntry {
+            id: "a1b2c3d4e5f60718".to_owned(),
+            name: "季度汇报.docx".to_owned(),
+        },
+        allow_external: false,
+    }
+}
+
+/// 二次确认形态：前端确认 `.url` 外链后带 `allowExternal` 重发。
+fn sample_open_entry_request_external() -> OpenEntryRequest {
+    OpenEntryRequest {
+        target: sample_target(),
+        entry: OperationEntry {
+            id: "f0e1d2c3b4a59687".to_owned(),
+            name: "收藏导航.url".to_owned(),
+        },
+        allow_external: true,
+    }
+}
+
+fn sample_open_outcome() -> OpenOutcome {
+    OpenOutcome {
+        result: OpenOutcomeKind::NeedsExternalConfirm,
+        url: Some("https://example.com/handbook".to_owned()),
     }
 }
 
@@ -554,6 +589,87 @@ fn source_selection_without_range_omits_the_key() {
         json.get("range").is_none(),
         "红线：源选择的清单形态不得新增 range 键：{json}"
     );
+}
+
+#[test]
+fn open_entry_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_open_entry_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPEN_ENTRY_REQUEST_FIXTURE,
+        "open_entry_request.json",
+    );
+}
+
+#[test]
+fn open_entry_request_external_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_open_entry_request_external())
+        .expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE,
+        "open_entry_request_external.json",
+    );
+}
+
+#[test]
+fn open_outcome_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_open_outcome()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        OPEN_OUTCOME_FIXTURE,
+        "open_outcome.json",
+    );
+}
+
+#[test]
+fn open_outcome_without_url_omits_the_key() {
+    // 红线：`url` 只在 needsExternalConfirm 时出现在线上，其余分类不带空键。
+    let json = serde_json::to_value(OpenOutcome {
+        result: OpenOutcomeKind::Opened,
+        url: None,
+    })
+    .expect("回执可序列化");
+    assert!(
+        json.get("url").is_none(),
+        "红线：打开回执无预览地址时不得出现 url 键：{json}"
+    );
+}
+
+#[test]
+fn open_entry_request_exposes_no_path_field() {
+    // 票 #188 红线：请求只有逻辑目标 + 条目标识，路径拼装全在后端（coding-standards §7）。
+    for request in [
+        sample_open_entry_request(),
+        sample_open_entry_request_external(),
+    ] {
+        let text = serde_json::to_value(&request)
+            .expect("请求可序列化")
+            .to_string()
+            .to_lowercase();
+        assert!(!text.contains("path"), "红线：打开请求不得出现路径字段");
+        assert!(
+            !text.contains("c:\\\\") && !text.contains("c:/"),
+            "红线：打开请求不得夹带盘符路径"
+        );
+    }
+    assert_eq!(sample_open_entry_request().validate(), Ok(()));
+    assert_eq!(sample_open_entry_request_external().validate(), Ok(()));
+    for smuggled in ["C:\\Users\\a.txt", "..\\secret.txt", "folder\\a.txt"] {
+        let request = OpenEntryRequest {
+            target: sample_target(),
+            entry: OperationEntry {
+                id: "a1b2c3d4e5f60718".to_owned(),
+                name: smuggled.to_owned(),
+            },
+            allow_external: false,
+        };
+        assert!(
+            request.validate().is_err(),
+            "路径样式名称不得伪装成条目名：{smuggled}"
+        );
+    }
 }
 
 fn sample_operation_request() -> FileOperationRequest {
@@ -1261,6 +1377,12 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
             enum_tags!(OperationKind: Copy, Move, Delete),
         ),
         ("DragEffect".to_owned(), enum_tags!(DragEffect: Copy, Move)),
+        (
+            "OpenOutcomeKind".to_owned(),
+            enum_tags!(
+                OpenOutcomeKind: Opened, NoAssociation, NeedsDownload, NeedsExternalConfirm
+            ),
+        ),
         (
             "ConflictResolution".to_owned(),
             enum_tags!(ConflictResolution: Skip, Overwrite, KeepBoth),

@@ -51,6 +51,12 @@
     "Copy": "copy",
     "Move": "move"
   },
+  "OpenOutcomeKind": {
+    "Opened": "opened",
+    "NoAssociation": "noAssociation",
+    "NeedsDownload": "needsDownload",
+    "NeedsExternalConfirm": "needsExternalConfirm"
+  },
   "ConflictResolution": {
     "Skip": "skip",
     "Overwrite": "overwrite",

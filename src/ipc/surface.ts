@@ -34,6 +34,8 @@ export const IPC_COMMANDS = {
   startDrag: { name: "start_drag", args: [IPC_ARGS.request] },
   /** 票 #205：源选择写 OS 剪贴板（Ctrl+C 的键盘等价拖出入口）。 */
   copyEntriesToClipboard: { name: "copy_entries_to_clipboard", args: [IPC_ARGS.request] },
+  /** 票 #188：文件打开——双击 / Enter / 右键「打开」共用，目录不走本命令。 */
+  openEntry: { name: "open_entry", args: [IPC_ARGS.request] },
   probeDeleteTarget: { name: "probe_delete_target", args: [IPC_ARGS.target] },
   deleteEntries: { name: "delete_entries", args: [IPC_ARGS.request] },
   renameEntry: { name: "rename_entry", args: [IPC_ARGS.request] },

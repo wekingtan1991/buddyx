@@ -35,6 +35,9 @@
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效                                                     |
 | `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`                                                       |
 | `drop_paths`                 | 拖入落盘（票 #206）：句柄清单在 Rust 反查回真实路径后走既有复制/移动管线，立即回执                  |
+| `start_drag`                 | 对外拖出（票 #205）：源选择交给 Rust 的 OLE 拖出（独立 STA 线程，恒声明 COPY），立即回执            |
+| `copy_entries_to_clipboard`  | 源选择写 OS 剪贴板（票 #205，Ctrl+C 键盘等价）；`osClipboard=false` 表示系统剪贴板写入失败          |
+| `open_entry`                 | 打开文件（票 #188）：双击/Enter/右键共用；`.url` 走两阶段确认，占位回需下载，目录不走本命令         |
 | `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                                                            |
 | `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）                                                |
 | `rename_entry`               | 重命名单个条目（单名称片段）                                                                        |

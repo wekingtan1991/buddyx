@@ -1,0 +1,15 @@
+{
+  "target": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  },
+  "entry": {
+    "id": "f0e1d2c3b4a59687",
+    "name": "收藏导航.url"
+  },
+  "allowExternal": true
+}

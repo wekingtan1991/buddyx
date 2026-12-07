@@ -207,6 +207,11 @@
     }
   },
   "ipc": {
+    "open": {
+      "noAssociation": "系统没有关联程序，无法打开此文件。",
+      "needsDownload": "这是云占位文件，先下载后才能打开。",
+      "externalConfirm": "这个快捷方式将打开外部链接：\n{{url}}\n\n确定要继续吗？"
+    },
     "error": {
       "contractViolation": "请求格式不合法，已被拒绝。",
       "notImplemented": "该操作尚未实现。",
@@ -242,6 +247,8 @@
       "dropEmpty": "没有可落盘的项目。",
       "dragStartFailed": "对外拖出未能启动，请重试。",
       "clipboardCopyFailed": "应用内复制已生效，但写系统剪贴板失败。",
+      "openTargetRejected": "已拒绝打开该目标：仅允许 http/https 链接。",
+      "openFailed": "打开失败（系统返回码 {{code}}）。",
       "undoEmpty": "没有可撤销的操作。",
       "operation.fileLocked": "文件被占用，跳过该项。",
       "operation.accessDenied": "没有权限，跳过该项。",

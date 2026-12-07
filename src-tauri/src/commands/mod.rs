@@ -7,6 +7,7 @@ pub mod directory;
 pub mod drag;
 pub mod icons;
 pub mod mutations;
+pub mod open;
 pub mod operations;
 pub mod settings;
 pub mod thumbnails;
