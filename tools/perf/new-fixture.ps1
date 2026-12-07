@@ -6,7 +6,7 @@
 .DESCRIPTION
     两档夹具，夹具不入库，路径由参数给：
 
-      typical —— 1000 项，模拟「典型目录」，供 idle 场景的 ≤110MB 判定
+      typical —— 1000 项，模拟「典型目录」，供 idle 场景的 ≤130MB 判定（预警 120MB）
       large   —— 10 万项，供「10 万项 ≤150MB」硬上限判定
 
     -Images / -Executables 从总条目数里划出一部分，换成真实 PNG（System.Drawing
