@@ -69,6 +69,9 @@ export function Toolbar({
         >
           ◫
         </NavButton>
+        <NavButton label={t("browser.panes.add")} onClick={controller.addPane}>
+          ◫+
+        </NavButton>
         <NavButton
           label={t("browser.actions.newFolder")}
           disabled={!hasTarget || busy}

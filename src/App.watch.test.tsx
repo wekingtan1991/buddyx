@@ -172,4 +172,29 @@ describe("目录监听刷新（票 #14）", () => {
     });
     expect(lastCall(stub)?.target).toEqual(USERS);
   });
+
+  it("三栏同目录只声明一次监听；换目录后按去重清单重发", async () => {
+    const stub = createBrowserStub();
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    // 两栏同起点（Users）再加一栏：三栏都指向同一目录。
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByRole("listbox")).toHaveLength(2));
+    fireEvent.keyDown(window, {
+      key: "|",
+      code: "Backslash",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() => expect(screen.getAllByRole("listbox")).toHaveLength(3));
+
+    // 同一个目录只声明一次；第三栏是活动栏。
+    await waitFor(() => expect(lastWatchRequest(stub)).toEqual([USERS]));
+
+    // 第三栏进 docs：清单按显示顺序去重后重发（jsdom 无布局，用键盘导航）。
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => expect(lastWatchRequest(stub)).toEqual([USERS, DOCS]));
+  });
 });

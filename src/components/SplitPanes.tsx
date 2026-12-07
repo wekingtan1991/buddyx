@@ -100,7 +100,7 @@ export function SplitPanes({
         </div>
       ))}
       <IconButton
-        label={t("browser.panes.add")}
+        label={t("browser.panes.addAtEnd")}
         onClick={controller.addPane}
         className="self-start"
       >

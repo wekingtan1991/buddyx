@@ -23,7 +23,8 @@
     "panes": {
       "group": "Split panes",
       "toggle": "Toggle split pane: pin current tab (Ctrl+\\)",
-      "add": "Add split pane (F5/F6 target the other pane)",
+      "add": "Add split pane (Ctrl+Shift+\\)",
+      "addAtEnd": "Add a pane at the end (F5/F6 target the next pane)",
       "hide": "Hide this pane (its tab returns to the tab strip)",
       "active": "Active pane",
       "ordinal": "Pane {{index}}"
