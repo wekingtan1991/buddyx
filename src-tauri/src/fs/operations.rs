@@ -720,15 +720,11 @@ fn physically_inside_source(request: &FileOperationRequest) -> bool {
 
 /// Windows 大小写不敏感，`canonicalize` 又统一返回 verbatim 形态；先归一大小写
 /// 再按组件比前缀，避免 `C:\\src2` 误命中 `C:\\src`。
-fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+/// 大小写不敏感的组件前缀比较；`fs::drag` 的物理子树防线复用（票 #206）。
+pub(crate) fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     let path = PathBuf::from(path.to_string_lossy().to_lowercase());
     let prefix = PathBuf::from(prefix.to_string_lossy().to_lowercase());
     path.starts_with(prefix)
-}
-
-/// 返回本次 Transaction 的条目总数，用于提交回执与进度分母。
-pub fn total_of(request: &FileOperationRequest) -> u32 {
-    u32::try_from(request.entries.len()).unwrap_or(u32::MAX)
 }
 
 /// 复制一个条目；目录递归复制。`on_child` 在每个子条目边界上报活动名，

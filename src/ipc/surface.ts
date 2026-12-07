@@ -29,6 +29,7 @@ export const IPC_COMMANDS = {
   startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },
   cancelOperation: { name: "cancel_file_operation", args: [IPC_ARGS.operationId] },
   getOperationProgress: { name: "get_operation_progress", args: [IPC_ARGS.operationId] },
+  dropPaths: { name: "drop_paths", args: [IPC_ARGS.request] },
   probeDeleteTarget: { name: "probe_delete_target", args: [IPC_ARGS.target] },
   deleteEntries: { name: "delete_entries", args: [IPC_ARGS.request] },
   renameEntry: { name: "rename_entry", args: [IPC_ARGS.request] },
@@ -49,4 +50,6 @@ export const IPC_EVENTS = {
   directoryChanged: "buddyx://directory-changed",
   /** 票 #59：缩略图像素缓存被清空 / 窗口回到前台，前端按可见窗口重新取图。 */
   thumbnailsInvalidated: "buddyx://thumbnails-invalidated",
+  /** 票 #206：外部拖入摘要——句柄清单 + 汇总要素，真实路径不出 Rust。 */
+  dragInSummary: "buddyx://drag-in-summary",
 } as const;

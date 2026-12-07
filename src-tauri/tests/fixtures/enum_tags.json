@@ -47,6 +47,10 @@
     "Move": "move",
     "Delete": "delete"
   },
+  "DragEffect": {
+    "Copy": "copy",
+    "Move": "move"
+  },
   "ConflictResolution": {
     "Skip": "skip",
     "Overwrite": "overwrite",
