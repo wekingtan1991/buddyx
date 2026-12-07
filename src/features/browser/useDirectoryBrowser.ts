@@ -313,6 +313,11 @@ export interface BrowserController {
   moveSelectionToOtherPane: () => Promise<void>;
   /** 拖放跨栏：copy=true 为复制（Ctrl+拖拽），否则移动。 */
   dropIntoPane: (destTabId: string, payload: PaneDropPayload, effect: PaneDragEffect) => void;
+  /**
+   * 对外拖出（票 205）：拖拽中指针越出窗口边界即把源选择交给 Rust 的 OLE
+   * 拖出（独立 STA 线程、恒声明 COPY）；失败给可见错误，不进撤销栈、不改选中态。
+   */
+  startExternalDrag: (payload: PaneDropPayload) => void;
   newTab: () => void;
   closeTab: (id?: string) => void;
   activateTab: (id: string) => void;
@@ -1413,7 +1418,26 @@ export function useDirectoryBrowser(
       return;
     }
     dispatchClipboard({ type: "copy", source: currentTarget, selection });
-  }, [dispatchClipboard]);
+    // 票 205 AC8：应用内复制的同时尽力写 OS 剪贴板（CF_HDROP），无鼠标用户
+    // Ctrl+C 后也能在 Explorer / 微信等任意落点粘贴。写失败不致命——应用内
+    // 复制已生效，提示「系统剪贴板不可用」即可；选区解析失败走统一错误出口。
+    void client
+      .copyEntriesToClipboard({
+        source: currentTarget,
+        entries: selection.entries,
+        range: selection.range,
+      })
+      .then((outcome) => {
+        if (!outcome.osClipboard) {
+          reportError({
+            code: "IO_ERROR",
+            messageKey: "ipc.error.clipboardCopyFailed",
+            params: {},
+          });
+        }
+      })
+      .catch(reportError);
+  }, [client, dispatchClipboard, reportError]);
 
   const cutSelection = useCallback(() => {
     const currentTarget = targetRef.current;
@@ -1973,6 +1997,25 @@ export function useDirectoryBrowser(
     [activateTab, reportError, submitTransfer, tabsState],
   );
 
+  /**
+   * 对外拖出（票 205）：把源选择交给 Rust 的 OLE 拖出，条目只带逻辑标识
+   * （coding-standards §7）。恒声明 COPY（拖到 Explorer 是复制，永不移动源
+   * 文件）；失败走统一错误出口（`entryHandleExpired` 会顺带刷新列表），
+   * 不进撤销栈、不改选中态。
+   */
+  const startExternalDrag = useCallback(
+    (payload: PaneDropPayload) => {
+      void client
+        .startDrag({
+          source: payload.source,
+          entries: payload.entries,
+          range: payload.range ?? null,
+        })
+        .catch(reportError);
+    },
+    [client, reportError],
+  );
+
   const tabs = useMemo<TabSummary[]>(
     () =>
       tabsState.tabs
@@ -2396,6 +2439,7 @@ export function useDirectoryBrowser(
     copySelectionToOtherPane,
     moveSelectionToOtherPane,
     dropIntoPane,
+    startExternalDrag,
     newTab,
     closeTab,
     activateTab,

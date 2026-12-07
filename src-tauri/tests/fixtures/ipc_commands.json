@@ -12,6 +12,8 @@
     "cancel_file_operation": ["operationId"],
     "get_operation_progress": ["operationId"],
     "drop_paths": ["request"],
+    "start_drag": ["request"],
+    "copy_entries_to_clipboard": ["request"],
     "probe_delete_target": ["target"],
     "delete_entries": ["request"],
     "rename_entry": ["request"],

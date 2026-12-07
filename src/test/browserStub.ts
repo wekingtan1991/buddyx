@@ -25,6 +25,9 @@ import type {
   PageRequest,
   RenameRequest,
   RootDescriptor,
+  SourceSelectionRequest,
+  StartDragAccepted,
+  ClipboardCopyOutcome,
   UndoOutcome,
   UndoState,
 } from "../ipc/contract";
@@ -407,6 +410,39 @@ export class StubIpcClient implements IpcClient {
     return Promise.resolve(this.undoState);
   }
 
+  /** 票 205：对外拖出与 OS 剪贴板请求记录，供断言只传逻辑标识、条目表达与契约一致。 */
+  readonly dragRequests: SourceSelectionRequest[] = [];
+  readonly clipboardRequests: SourceSelectionRequest[] = [];
+  /** 设为非空时 start_drag 一律失败，用于验证错误可见性。 */
+  failDragStart: IpcError | null = null;
+  /** 设为非空时 copy_entries_to_clipboard 一律失败。 */
+  failClipboard: IpcError | null = null;
+  /** 设为 false 时模拟系统剪贴板写入失败（回执 osClipboard=false，不抛错）。 */
+  osClipboardSucceeds = true;
+
+  startDrag(request: SourceSelectionRequest): Promise<StartDragAccepted> {
+    this.dragRequests.push(request);
+    if (this.failDragStart) {
+      return Promise.reject(
+        Object.assign(new Error(this.failDragStart.messageKey), this.failDragStart),
+      );
+    }
+    return Promise.resolve({ total: selectionSize(request) });
+  }
+
+  copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
+    this.clipboardRequests.push(request);
+    if (this.failClipboard) {
+      return Promise.reject(
+        Object.assign(new Error(this.failClipboard.messageKey), this.failClipboard),
+      );
+    }
+    return Promise.resolve({
+      total: selectionSize(request),
+      osClipboard: this.osClipboardSucceeds,
+    });
+  }
+
   private mutationResult(
     kind: MutationOutcome["kind"],
     completed: number,
@@ -432,6 +468,13 @@ export class StubIpcClient implements IpcClient {
 
 function noopUnlisten(): void {
   // 测试替身没有真实事件源，退订是空操作。
+}
+
+/** 选区条数（票 205）：显式清单按条数，区间按行数（与后端解析口径一致）。 */
+function selectionSize(request: SourceSelectionRequest): number {
+  return request.range !== null && request.range !== undefined
+    ? request.range.end - request.range.start + 1
+    : request.entries.length;
 }
 
 /** 与后端同语义的过滤：空白分词、全部命中、大小写不敏感。 */

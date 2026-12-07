@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
 import { resolvePaneDragEffect, type PaneDragEffect } from "../features/browser/paneDrag";
-import { PaneDragProvider, usePaneDragStrict } from "../features/browser/paneDragContext";
+import { usePaneDragStrict } from "../features/browser/paneDragContext";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -18,10 +18,11 @@ import { Badge, IconButton } from "./primitives";
  * 默认移动、按住 Ctrl 复制，与 F5/F6 一致。
  *
  * 跨栏拖拽（票 203，票 208 拍板 D 路线）：内部拖拽走前端指针（状态机在
- * paneDrag.ts，装配在 PaneDragProvider），不再用 HTML5 dataTransfer——
- * Windows 上 `dragDropEnabled` 时 wry 会换掉 WebView2 的 drop target，
- * 页面的 dragover/drop 根本收不到（票 203 根因）。落点高亮与禁止/复制/
- * 移动光标在本组件自绘，效果判定只走 `resolvePaneDragEffect` 一处。
+ * paneDrag.ts；provider 自票 205 起提升到 App 主区，单栏也能起手拖出），
+ * 不再用 HTML5 dataTransfer——Windows 上 `dragDropEnabled` 时 wry 会换掉
+ * WebView2 的 drop target，页面的 dragover/drop 根本收不到（票 203 根因）。
+ * 落点高亮与禁止/复制/移动光标在本组件自绘，效果判定只走
+ * `resolvePaneDragEffect` 一处。
  */
 export function SplitPanes({
   controller,
@@ -47,44 +48,6 @@ export function SplitPanes({
   thumbnailsEnabled?: boolean;
   thumbnailClearNonce?: number;
   thumbnailReloadNonce?: number;
-}) {
-  return (
-    <PaneDragProvider controller={controller}>
-      <SplitPanesBody
-        controller={controller}
-        viewMode={viewMode}
-        onToggleColumns={onToggleColumns}
-        onContextMenuRequest={onContextMenuRequest}
-        getEntryIcon={getEntryIcon}
-        getEntryThumbnail={getEntryThumbnail}
-        thumbnailsEnabled={thumbnailsEnabled}
-        thumbnailClearNonce={thumbnailClearNonce}
-        thumbnailReloadNonce={thumbnailReloadNonce}
-      />
-    </PaneDragProvider>
-  );
-}
-
-function SplitPanesBody({
-  controller,
-  viewMode,
-  onToggleColumns,
-  onContextMenuRequest,
-  getEntryIcon,
-  getEntryThumbnail,
-  thumbnailsEnabled,
-  thumbnailClearNonce,
-  thumbnailReloadNonce,
-}: {
-  controller: BrowserController;
-  viewMode: ViewMode;
-  onToggleColumns?: (tabId: string, columns: number) => void;
-  onContextMenuRequest?: (request: ContextMenuRequest) => void;
-  getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
-  thumbnailsEnabled: boolean;
-  thumbnailClearNonce: number;
-  thumbnailReloadNonce: number;
 }) {
   const { t } = useTranslation();
   const drag = usePaneDragStrict();

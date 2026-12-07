@@ -240,6 +240,8 @@
       "dragHandleExpired": "拖拽内容已过期，请重新拖入文件。",
       "dropTargetInvalid": "目标位置不是有效的文件夹。",
       "dropEmpty": "没有可落盘的项目。",
+      "dragStartFailed": "对外拖出未能启动，请重试。",
+      "clipboardCopyFailed": "应用内复制已生效，但写系统剪贴板失败。",
       "undoEmpty": "没有可撤销的操作。",
       "operation.fileLocked": "文件被占用，跳过该项。",
       "operation.accessDenied": "没有权限，跳过该项。",

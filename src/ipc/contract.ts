@@ -295,6 +295,38 @@ export interface DropPathsRequest {
   effect: DragEffect;
 }
 
+/**
+ * 对外拖出 / OS 剪贴板共用的源选择描述（票 #205）。
+ *
+ * 前端只给逻辑标识（逻辑目标 + 条目清单或视图区间），真实路径由后端解析，
+ * 路径不出 fs 层（coding-standards §7）；显式清单与区间二选一，规则与文件
+ * 操作一致。两条命令共用：`start_drag` 把选择交给 OLE 对外拖出（独立 STA
+ * 线程，恒声明 COPY），`copy_entries_to_clipboard` 同步写 OS 剪贴板
+ * （Ctrl+C 的键盘等价入口，票 #205 AC8）。
+ */
+export interface SourceSelectionRequest {
+  /** 拖出 / 复制的来源目录。 */
+  source: DirTarget;
+  /** 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。 */
+  entries: OperationEntry[];
+  /** 按 `source` 视图行号的选区意图；与 `entries` 二选一，为空时不出现在线上。 */
+  range?: ViewRange | null;
+}
+
+/** `start_drag` 回执：OLE 拖出已在独立 STA 线程启动，`total` 是交给系统的路径数。 */
+export interface StartDragAccepted {
+  total: number;
+}
+
+/**
+ * OS 剪贴板复制回执。`osClipboard = false` 表示系统剪贴板写入失败
+ * （应用内复制不受影响，前端据此提示）；`total` 是解析出的条目数。
+ */
+export interface ClipboardCopyOutcome {
+  total: number;
+  osClipboard: boolean;
+}
+
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`（票 #44 加入 delete）。 */
 export type OperationKind = "copy" | "move" | "delete";
 

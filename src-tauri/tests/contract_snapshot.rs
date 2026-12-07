@@ -5,16 +5,17 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    AppLanguage, AppPreferences, BrowserHome, ConflictEntry, ConflictProbe, ConflictResolution,
-    CreateFolderRequest, DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY, DRAG_SUMMARY_NAME_LIMIT,
-    DeleteProbe, DeleteRequest, DensityPreference, DirListingPage, DirListingRequest, DirTarget,
-    DirectoryChange, DragDropPosition, DragEffect, DragInSummary, DropPathsRequest, EntryIcon,
-    EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
-    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
-    MutationOutcome, NavigationTargetView, OperationAccepted, OperationEntry, OperationFailure,
-    OperationKind, OperationProgress, PageRequest, QuickAccessEntry, RenameRequest, RestoreRename,
-    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
-    SortDirection, SortKey, SortSpec, StorageMedium, ThemePreference, TransactionState,
+    AppLanguage, AppPreferences, BrowserHome, ClipboardCopyOutcome, ConflictEntry, ConflictProbe,
+    ConflictResolution, CreateFolderRequest, DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY,
+    DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest, DensityPreference, DirListingPage,
+    DirListingRequest, DirTarget, DirectoryChange, DragDropPosition, DragEffect, DragInSummary,
+    DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail,
+    EntryThumbnailRequest, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN,
+    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
+    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
+    PageRequest, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
+    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
+    SourceSelectionRequest, StartDragAccepted, StorageMedium, ThemePreference, TransactionState,
     UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewModePreference,
     ViewRange,
 };
@@ -31,6 +32,12 @@ const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
 const DIRECTORY_CHANGE_FIXTURE: &str = include_str!("fixtures/directory_change.json");
 const DRAG_IN_SUMMARY_FIXTURE: &str = include_str!("fixtures/drag_in_summary.json");
 const DROP_PATHS_REQUEST_FIXTURE: &str = include_str!("fixtures/drop_paths_request.json");
+const SOURCE_SELECTION_REQUEST_FIXTURE: &str =
+    include_str!("fixtures/source_selection_request.json");
+const SOURCE_SELECTION_REQUEST_RANGE_FIXTURE: &str =
+    include_str!("fixtures/source_selection_request_range.json");
+const START_DRAG_ACCEPTED_FIXTURE: &str = include_str!("fixtures/start_drag_accepted.json");
+const CLIPBOARD_COPY_OUTCOME_FIXTURE: &str = include_str!("fixtures/clipboard_copy_outcome.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
@@ -243,6 +250,45 @@ fn sample_drop_paths_request() -> DropPathsRequest {
     }
 }
 
+/// 对外拖出 / OS 剪贴板共用同一份源选择描述（票 #205）。
+fn sample_source_selection() -> SourceSelectionRequest {
+    SourceSelectionRequest {
+        source: sample_target(),
+        entries: sample_operation_request().entries,
+        range: None,
+    }
+}
+
+/// 区间形态的源选择（票 #33 同口径）：无过滤词的视图，单行选区。
+fn sample_source_selection_range() -> SourceSelectionRequest {
+    SourceSelectionRequest {
+        source: sample_target(),
+        entries: Vec::new(),
+        range: Some(ViewRange {
+            start: 40,
+            end: 40,
+            expected_total: 137,
+            expected_revision: "9f2c1a7b4e6d8035".to_owned(),
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        }),
+    }
+}
+
+fn sample_start_drag_accepted() -> StartDragAccepted {
+    StartDragAccepted { total: 2 }
+}
+
+fn sample_clipboard_copy_outcome() -> ClipboardCopyOutcome {
+    ClipboardCopyOutcome {
+        total: 2,
+        os_clipboard: true,
+    }
+}
+
 /// 快照按 JSON 语义比较，不把检出时的换行符差异算成契约变更。
 /// Windows 上 `core.autocrlf=true` 会把 fixture 检出成 CRLF，而 `serde_json::to_string_pretty`
 /// 只会产出 LF——不归一化的话，同一份代码在本机能过、在另一个 checkout 就红。
@@ -434,6 +480,8 @@ fn drag_payloads_expose_no_path_field() {
     for json in [
         serde_json::to_value(sample_drag_in_summary()).expect("摘要可序列化"),
         serde_json::to_value(sample_drop_paths_request()).expect("请求可序列化"),
+        serde_json::to_value(sample_source_selection()).expect("请求可序列化"),
+        serde_json::to_value(sample_source_selection_range()).expect("请求可序列化"),
     ] {
         let text = json.to_string();
         assert!(
@@ -453,6 +501,59 @@ fn drag_payloads_expose_no_path_field() {
             "红线：摘要名必须是名称片段，不得含路径分隔符：{name}"
         );
     }
+}
+
+#[test]
+fn source_selection_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_source_selection()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        SOURCE_SELECTION_REQUEST_FIXTURE,
+        "source_selection_request.json",
+    );
+}
+
+#[test]
+fn source_selection_request_range_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_source_selection_range()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        SOURCE_SELECTION_REQUEST_RANGE_FIXTURE,
+        "source_selection_request_range.json",
+    );
+}
+
+#[test]
+fn start_drag_accepted_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_start_drag_accepted()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        START_DRAG_ACCEPTED_FIXTURE,
+        "start_drag_accepted.json",
+    );
+}
+
+#[test]
+fn clipboard_copy_outcome_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_clipboard_copy_outcome()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        CLIPBOARD_COPY_OUTCOME_FIXTURE,
+        "clipboard_copy_outcome.json",
+    );
+}
+
+#[test]
+fn source_selection_without_range_omits_the_key() {
+    // 红线：`range` 为 None 时不出现在线上（票 #33 同口径）。
+    let json = serde_json::to_value(sample_source_selection()).expect("请求可序列化");
+    assert!(
+        json.get("range").is_none(),
+        "红线：源选择的清单形态不得新增 range 键：{json}"
+    );
 }
 
 fn sample_operation_request() -> FileOperationRequest {

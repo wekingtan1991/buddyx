@@ -31,8 +31,9 @@ interface PaneDragController {
 const PaneDragContext = createContext<PaneDragController | null>(null);
 
 /**
- * 单栏形态（App 直挂 FileList/FileGrid，无 provider）返回 null：跨栏拖拽
- * 是分屏特性，单栏的行按下不起手。SplitPanes 内部用 `usePaneDragStrict`。
+ * provider 自票 205 起提升到 App 主区（单栏也能起手、越界即对外拖出），
+ * 应用内正常都非 null；保留可空出口给无 provider 的独立挂载场景。分屏
+ * 内部（SplitPanes / PaneSurface）用 `usePaneDragStrict`。
  */
 export function usePaneDrag(): PaneDragController | null {
   return useContext(PaneDragContext);
@@ -70,6 +71,25 @@ export function PaneDragProvider({
       return;
     }
     const onPointerMove = (event: PointerEvent) => {
+      const current = stateRef.current;
+      // 票 205：拖拽中指针越出窗口边界 = 对外拖出。按住左键期间窗口隐式捕获
+      // 鼠标，出界后仍会收到 pointermove（坐标落在视口外）；落点栏都在窗口内，
+      // 越界只可能是把条目拖去外部应用。结束内部拖拽态并交给 Rust 的 OLE 拖出。
+      if (
+        current.phase === "dragging" &&
+        current.pointerId === event.pointerId &&
+        (event.clientX < 0 ||
+          event.clientY < 0 ||
+          event.clientX >= window.innerWidth ||
+          event.clientY >= window.innerHeight)
+      ) {
+        const payload = current.payload;
+        dispatch({ type: "end" });
+        if (payload) {
+          controllerRef.current.startExternalDrag(payload);
+        }
+        return;
+      }
       dispatch({
         type: "pointerMove",
         pointerId: event.pointerId,

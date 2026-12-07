@@ -27,6 +27,22 @@ serde_json = "1"
 notify = "8"
 tokio = { version = "1", features = ["sync", "time"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RestartManager", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com"] }
+# 票 #205：OLE 对外拖出（IDataObject / IDropSource / DoDragDrop）按官方
+# `windows` crate 接口写（票面备注拍板）；与 windows-sys 同为稳定版（ADR-0001）。
+# `implement` 宏（COM 类实现）由 windows::core 无条件再导出；其展开引用
+# `::windows_core`，所以 windows-core 必须是本 crate 的直接依赖。
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_SystemServices",
+  "Win32_UI_Shell",
+] }
+windows-core = "0.61"
 trash = "5.4.0"
 
 [dev-dependencies]

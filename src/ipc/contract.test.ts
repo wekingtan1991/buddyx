@@ -15,6 +15,10 @@ import deleteRequestRangeFixture from "../../src-tauri/tests/fixtures/delete_req
 import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_change.json";
 import dragInSummaryFixture from "../../src-tauri/tests/fixtures/drag_in_summary.json";
 import dropPathsRequestFixture from "../../src-tauri/tests/fixtures/drop_paths_request.json";
+import clipboardCopyOutcomeFixture from "../../src-tauri/tests/fixtures/clipboard_copy_outcome.json";
+import sourceSelectionRequestFixture from "../../src-tauri/tests/fixtures/source_selection_request.json";
+import sourceSelectionRequestRangeFixture from "../../src-tauri/tests/fixtures/source_selection_request_range.json";
+import startDragAcceptedFixture from "../../src-tauri/tests/fixtures/start_drag_accepted.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
@@ -47,6 +51,7 @@ import {
   type AppLanguage,
   type AppPreferences,
   type BrowserHome,
+  type ClipboardCopyOutcome,
   type ConflictProbe,
   type CreateFolderRequest,
   type DeleteProbe,
@@ -71,6 +76,8 @@ import {
   type OperationProgress,
   type RenameRequest,
   type RootKind,
+  type SourceSelectionRequest,
+  type StartDragAccepted,
   type ThemePreference,
   type UndoOutcome,
   type UndoState,
@@ -122,6 +129,32 @@ const sampleDropPathsRequest: DropPathsRequest = {
   handles: ["d0:1a2b3c4d"],
   effect: "move" satisfies DragEffect,
 };
+
+// 票 #205：对外拖出 / OS 剪贴板共用同一份源选择描述。
+const sampleSourceSelection: SourceSelectionRequest = {
+  source: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entries: [
+    { id: "a1b2c3d4e5f60718", name: "项目资料" },
+    { id: "f0e1d2c3b4a59687", name: "report 😀 2026.pdf" },
+  ],
+};
+
+const sampleSourceSelectionRange: SourceSelectionRequest = {
+  source: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entries: [],
+  range: {
+    start: 40,
+    end: 40,
+    expectedTotal: 137,
+    expectedRevision: "9f2c1a7b4e6d8035",
+    sort: { key: "name", direction: "asc" },
+    filter: null,
+  },
+};
+
+const sampleStartDragAccepted: StartDragAccepted = { total: 2 };
+
+const sampleClipboardCopyOutcome: ClipboardCopyOutcome = { total: 2, osClipboard: true };
 
 const samplePage: DirListingPage = {
   entries: [
@@ -403,6 +436,22 @@ describe("IPC 契约镜像", () => {
 
   it("拖入落盘请求形状与 Rust 快照一致", () => {
     expect(sampleDropPathsRequest).toEqual(dropPathsRequestFixture);
+  });
+
+  it("拖出源选择的清单形态与 Rust 快照一致", () => {
+    expect(sampleSourceSelection).toEqual(sourceSelectionRequestFixture);
+  });
+
+  it("拖出源选择的区间形态与 Rust 快照一致", () => {
+    expect(sampleSourceSelectionRange).toEqual(sourceSelectionRequestRangeFixture);
+  });
+
+  it("拖出回执形状与 Rust 快照一致", () => {
+    expect(sampleStartDragAccepted).toEqual(startDragAcceptedFixture);
+  });
+
+  it("剪贴板复制回执形状与 Rust 快照一致", () => {
+    expect(sampleClipboardCopyOutcome).toEqual(clipboardCopyOutcomeFixture);
   });
 
   it("文件操作请求形状与 Rust 快照一致", () => {

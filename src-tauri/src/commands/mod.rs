@@ -2,6 +2,7 @@
 
 use crate::contract::IpcError;
 
+pub mod clipboard;
 pub mod directory;
 pub mod drag;
 pub mod icons;
