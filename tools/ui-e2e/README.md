@@ -41,12 +41,17 @@ pnpm test:ui:verify                # 契约自检：不启应用，任意环境�
 其他选项：`--artifacts <dir>`、`--result-json <path>`、`--help`。
 端口由构建期烘焙，运行时不接受 `--port` 覆盖（避免连错实例）。
 
-## 三条 smoke
+## 四条 smoke
 
 1. `typical-1000-rows`：面包屑指向 `typical-1000`，虚拟列表渲染出 `[role="option"]`。
 2. `wheel-scroll-viewport`：真实滚轮滚动后，视口首行的 `data-entry-index` 更新。
 3. `cdp-key-navigation`：`Input.dispatchKeyEvent` 发真 ArrowDown，
    `[role="listbox"]` 的 `aria-activedescendant` 跟随变化。
+4. `pane-drag-move-cross-pane`（票 203）：Ctrl+\ 进分屏 → 第 2 栏经地址栏跳到夹具
+   同卷的空目标目录（`perf-fixtures/ui-e2e-drag-target`，同 rootId 默认移动）→
+   CDP 合成鼠标按下第 1 栏首行、分段移动过阈值（断言自绘拖影在场）→ 松手落第 2 栏，
+   以文件系统为真相核对移动落盘 + 两栏 UI 反映。断言后自动把文件搬回夹具并删目标
+   目录，可重复跑不留夹具漂移；恢复失败仅 WARN 不改判。
 
 等待一律 `locator` / `expect.poll`，harness 内没有 sleep 式等待；session.ps1 中的
 `Start-Sleep` 只出现在带上限注释的孤儿清理与 CDP 就绪轮询里（perf-check 同口径）。

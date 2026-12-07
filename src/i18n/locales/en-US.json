@@ -27,7 +27,8 @@
       "addAtEnd": "Add a pane at the end (F5/F6 target the next pane)",
       "hide": "Hide this pane (its tab returns to the tab strip)",
       "active": "Active pane",
-      "ordinal": "Pane {{index}}"
+      "ordinal": "Pane {{index}}",
+      "dragItems": "{{items}} item(s)"
     },
     "list": {
       "label": "Folder contents"

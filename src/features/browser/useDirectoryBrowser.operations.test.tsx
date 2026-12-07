@@ -272,10 +272,10 @@ describe("浏览控制器的文件操作", () => {
       range: null,
     };
     act(() => {
-      result.current.dropIntoPane(tabs[1] ?? "", payload, false);
+      result.current.dropIntoPane(tabs[1] ?? "", payload, "move");
     });
     act(() => {
-      result.current.dropIntoPane(tabs[1] ?? "", payload, false);
+      result.current.dropIntoPane(tabs[1] ?? "", payload, "move");
     });
 
     await waitFor(() => {

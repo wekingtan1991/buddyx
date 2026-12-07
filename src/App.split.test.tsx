@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
-import { encodePaneDragPayload, PANE_DRAG_TYPE } from "./features/browser/paneTransfer";
 import { createBrowserStub, targetKey } from "./test/browserStub";
 
 /**
@@ -74,6 +73,46 @@ function paneContainer(index: number) {
     throw new Error("找不到分屏栏容器");
   }
   return container;
+}
+
+/** 指定栏里的行元素：行文本 → 最近的 [role="option"]（虚拟列表替身全量渲染）。 */
+function row(name: string, paneIndex = 0) {
+  // 同名文本会出现在面包屑/侧栏快捷入口里：只认行内的，再按栏序取。
+  const rows = screen
+    .getAllByText(name)
+    .map((text) => text.closest('[role="option"]'))
+    .filter((candidate): candidate is HTMLElement => candidate !== null);
+  const target = rows[paneIndex];
+  if (!target) {
+    throw new Error(`找不到 ${name} 的行元素（栏 ${paneIndex}）`);
+  }
+  return target;
+}
+
+/**
+ * 真实指针序列完成一次跨栏拖拽（票 #203 D 路线）：行上按下 → 位移过阈值
+ * 进入拖拽 → 指针进入目的栏 → 松手。jsdom 31 自带 PointerEvent，修饰键
+ * 随事件携带，与真机输入同一链路。
+ */
+function dragRowToPane(options: {
+  name: string;
+  fromPane?: number;
+  toPane: number;
+  modifiers?: { ctrlKey?: boolean; shiftKey?: boolean };
+}) {
+  const from = options.fromPane ?? 0;
+  const startRow = row(options.name, from);
+  fireEvent.pointerDown(startRow, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  // 位移 20px > 阈值 6px：进入拖拽态。
+  fireEvent.pointerMove(document, { clientX: 30, clientY: 11, pointerId: 1 });
+  fireEvent.pointerEnter(paneContainer(options.toPane));
+  fireEvent.pointerUp(document, {
+    clientX: 30,
+    clientY: 11,
+    pointerId: 1,
+    ctrlKey: options.modifiers?.ctrlKey ?? false,
+    shiftKey: options.modifiers?.shiftKey ?? false,
+  });
 }
 
 /** 让 probe/提交这类 promise 链跑完，再断言「什么都没发生」。 */
@@ -354,7 +393,7 @@ describe("分屏与跨栏操作", () => {
     expect(client.operations).toHaveLength(0);
   });
 
-  it("拖拽跨栏默认移动，Ctrl+拖拽复制", async () => {
+  it("指针拖拽跨栏：同卷默认移动，Ctrl+拖拽复制（票 #203 D 路线）", async () => {
     const client = await mount();
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
@@ -364,30 +403,183 @@ describe("分屏与跨栏操作", () => {
     fireEvent.keyDown(window, { key: "Enter" });
     await screen.findByText("inside.txt");
 
-    const payload = {
-      sourceTabId: "tab-1",
-      source: { rootId: "drive-c", segments: ["Users"] },
-      entries: [{ id: "file-a", name: "a.txt" }],
-    };
-    const dataTransfer = {
-      types: [PANE_DRAG_TYPE],
-      getData: (type: string) => (type === PANE_DRAG_TYPE ? encodePaneDragPayload(payload) : ""),
-    };
-
-    fireEvent.drop(paneContainer(1), { dataTransfer });
+    // 同卷（drive-c → drive-c）无修饰键 = 移动（#207 规则 1）。
+    dragRowToPane({ name: "a.txt", toPane: 1 });
     await waitFor(() => {
       expect(client.operations).toHaveLength(1);
     });
     expect(client.operations[0]?.kind).toBe("move");
+    expect(client.operations[0]?.source).toEqual({ rootId: "drive-c", segments: ["Users"] });
+    expect(client.operations[0]?.destination).toEqual({
+      rootId: "drive-c",
+      segments: ["Users", "docs"],
+    });
+    expect(client.operations[0]?.entries).toEqual([{ id: "file-a", name: "a.txt" }]);
 
-    // jsdom 的合成 drop 事件不认 init 里的 ctrlKey，手动注入修饰键状态。
-    const ctrlDrop = createEvent.drop(paneContainer(1), { dataTransfer });
-    Object.defineProperty(ctrlDrop, "ctrlKey", { value: true });
-    fireEvent(paneContainer(1), ctrlDrop);
+    // Ctrl 强制复制，同卷也不例外（#207 规则 2）。
+    dragRowToPane({ name: "a.txt", toPane: 1, modifiers: { ctrlKey: true } });
     await waitFor(() => {
       expect(client.operations).toHaveLength(2);
     });
     expect(client.operations[1]?.kind).toBe("copy");
+  });
+
+  it("指针拖拽跨卷：默认复制，Shift+拖拽强制移动（票 #207 规则 1/2）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    // 第二栏切到 UNC 共享（不同卷根）。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "l", ctrlKey: true });
+    const input = await screen.findByRole("textbox", { name: "编辑地址（Ctrl+L）" });
+    fireEvent.change(input, { target: { value: "\\\\nas\\share" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("archive");
+
+    // 跨卷无修饰键 = 复制。
+    dragRowToPane({ name: "a.txt", toPane: 1 });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    expect(client.operations[0]?.kind).toBe("copy");
+    expect(client.operations[0]?.destination?.rootId).toBe("unc-fixture");
+
+    // Shift 强制移动，跨卷也不例外。
+    dragRowToPane({ name: "a.txt", toPane: 1, modifiers: { shiftKey: true } });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(2);
+    });
+    expect(client.operations[1]?.kind).toBe("move");
+  });
+
+  it("拖拽态自绘反馈：拖影跟随、落点栏高亮、光标随修饰键变化（票 #208）", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    const startRow = row("a.txt");
+    fireEvent.pointerDown(startRow, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(document, { clientX: 30, clientY: 11, pointerId: 1 });
+
+    // 拖拽态：拖影可见。
+    expect(document.querySelector('[data-pane-drag-ghost="true"]')).not.toBeNull();
+    expect(screen.getByText("1 个项目")).toBeDefined();
+
+    // 悬停目的栏：高亮 + 同卷默认移动光标。
+    fireEvent.pointerEnter(paneContainer(1));
+    expect(paneContainer(1).className).toContain("ring-1");
+    expect(paneContainer(1).className).toContain("cursor-move");
+
+    // Ctrl 按住（下一次 pointermove 携带）：光标切复制。
+    fireEvent.pointerMove(document, {
+      clientX: 30,
+      clientY: 12,
+      pointerId: 1,
+      ctrlKey: true,
+    });
+    expect(paneContainer(1).className).toContain("cursor-copy");
+
+    // 悬停回自己栏：禁止光标、不高亮。
+    fireEvent.pointerLeave(paneContainer(1));
+    fireEvent.pointerEnter(paneContainer(0));
+    expect(paneContainer(0).className).toContain("cursor-not-allowed");
+    expect(paneContainer(0).className).not.toContain("ring-1");
+
+    fireEvent.pointerUp(document, { clientX: 30, clientY: 12, pointerId: 1 });
+    expect(document.querySelector('[data-pane-drag-ghost="true"]')).toBeNull();
+  });
+
+  it("拖回自己栏静默忽略，不产生任何操作（票 #207）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    dragRowToPane({ name: "a.txt", toPane: 0 });
+    await flush();
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("拖到自身子目录被拒：可见错误，不提交（票 #207）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    // 第一栏的 docs 目录条目拖向正显示 C:\Users\docs 的第二栏：目的目录在
+    // 被拖条目自己的子树里 → 前端即时拒绝（后端物理防线兜底 junction）。
+    dragRowToPane({ name: "docs", toPane: 1 });
+    await flush();
+    expect(client.operations).toHaveLength(0);
+    expect(screen.getByText("不能把文件夹复制或移动到它自己的子目录里。")).toBeDefined();
+  });
+
+  it("位移未过阈值是普通点击：不进拖拽态、不产生操作、无拖影", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    const startRow = row("a.txt");
+    fireEvent.pointerDown(startRow, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(document, { clientX: 13, clientY: 10, pointerId: 1 });
+    expect(document.querySelector('[data-pane-drag-ghost="true"]')).toBeNull();
+    fireEvent.pointerUp(document, { clientX: 13, clientY: 10, pointerId: 1 });
+    await flush();
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("Escape 取消拖拽：拖影消失，松手不产生操作", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    fireEvent.pointerDown(row("a.txt"), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(document, { clientX: 30, clientY: 11, pointerId: 1 });
+    expect(document.querySelector('[data-pane-drag-ghost="true"]')).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector('[data-pane-drag-ghost="true"]')).toBeNull();
+
+    fireEvent.pointerUp(document, { clientX: 30, clientY: 11, pointerId: 1 });
+    await flush();
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("网格视图指针拖拽跨栏与列表同口径（票 #203）", async () => {
+    const client = await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    // 切到网格视图（会话内两态开关，票 128）。
+    fireEvent.click(screen.getByRole("button", { name: "切换列表 / 网格视图" }));
+    await screen.findByText("a.txt");
+
+    dragRowToPane({ name: "a.txt", toPane: 1 });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    expect(client.operations[0]?.kind).toBe("move");
+    expect(client.operations[0]?.destination).toEqual({
+      rootId: "drive-c",
+      segments: ["Users", "docs"],
+    });
   });
 
   it("「+」按钮追加一栏：N 栏按序排列，仍全程可用", async () => {

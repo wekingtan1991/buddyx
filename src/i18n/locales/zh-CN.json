@@ -27,7 +27,8 @@
       "addAtEnd": "在末尾添加一栏（F5/F6 作用于下一栏）",
       "hide": "隐藏该栏（其标签回到标签条）",
       "active": "活动栏",
-      "ordinal": "第 {{index}} 栏"
+      "ordinal": "第 {{index}} 栏",
+      "dragItems": "{{items}} 个项目"
     },
     "list": {
       "label": "目录内容"
