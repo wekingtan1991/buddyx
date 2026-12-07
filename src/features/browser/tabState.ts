@@ -8,12 +8,16 @@ import {
   type BrowserState,
 } from "./browserState";
 
-/** 一个标签持有完整浏览状态；关闭即丢弃，会话内不持久化。 */
+/**
+ * 一个标签持有完整浏览状态；关闭即丢弃，会话内不持久化。
+ *
+ * 滚动位置的真相源只有 `scrollTopMapRef`（useDirectoryBrowser）：列表的
+ * readScroll / trackScroll 直接读写它，分屏时每栏各一条记录。标签状态不再
+ * 存一份副本，避免切栏 / 换标签时两套值互相覆盖。
+ */
 export interface TabRecord {
   id: string;
   browser: BrowserState;
-  /** 离开标签时记住的列表滚动位置，由列表在切回时还原。 */
-  scrollTop: number;
 }
 
 export interface TabsState {
@@ -34,17 +38,17 @@ export type TabsAction =
   | { type: "applyDefaultSort"; sort: SortSpec }
   | { type: "browser"; action: BrowserAction }
   | { type: "browserAt"; tabId: string; action: BrowserAction }
-  | { type: "tabOpened"; scrollTop: number }
-  | { type: "tabClosed"; id: string; scrollTop: number }
-  | { type: "tabActivated"; id: string; scrollTop: number }
+  | { type: "tabOpened" }
+  | { type: "tabClosed"; id: string }
+  | { type: "tabActivated"; id: string }
   /** 钉住活动标签进入分屏：克隆一个同起点新标签作第二栏。 */
-  | { type: "panePinned"; scrollTop: number }
+  | { type: "panePinned" }
   /** 已分屏时追加一栏（新标签），并把它设为活动栏。 */
-  | { type: "paneAdded"; scrollTop: number }
+  | { type: "paneAdded" }
   /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
-  | { type: "paneHidden"; id: string; scrollTop: number }
+  | { type: "paneHidden"; id: string }
   /** 退出分屏：全部栏标签回到标签条，活动标签不变。 */
-  | { type: "splitExited"; scrollTop: number };
+  | { type: "splitExited" };
 
 /** 会话从单一标签起步；启动信息随后由 `browser` action 落进这个标签。 */
 export function createTabsState(defaultSort: SortSpec = DEFAULT_SORT): TabsState {
@@ -53,7 +57,6 @@ export function createTabsState(defaultSort: SortSpec = DEFAULT_SORT): TabsState
       {
         id: "tab-1",
         browser: { ...initialBrowserState, sort: defaultSort },
-        scrollTop: 0,
       },
     ],
     activeId: "tab-1",
@@ -167,7 +170,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const tab: TabRecord = {
         id,
         browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
-        scrollTop: 0,
       };
       // 分屏下每个可见标签都必须在某一栏里：新标签顶进活动栏，
       // 原活动栏标签带着完整状态回到顶部标签条。
@@ -175,12 +177,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         ? state.panes.map((paneTabId) => (paneTabId === source.id ? id : paneTabId))
         : state.panes;
       return {
-        tabs: [
-          ...state.tabs.map((candidate) =>
-            candidate.id === source.id ? { ...candidate, scrollTop: action.scrollTop } : candidate,
-          ),
-          tab,
-        ],
+        tabs: [...state.tabs, tab],
         activeId: id,
         nextTabNumber: state.nextTabNumber + 1,
         panes,
@@ -206,7 +203,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
                 source.browser.history[0] ?? null,
                 state.defaultSort,
               ),
-              scrollTop: 0,
             },
           ],
           activeId: id,
@@ -216,9 +212,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         };
       }
 
-      const tabs = state.tabs
-        .filter((tab) => tab.id !== action.id)
-        .map((tab) => (tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab));
+      const tabs = state.tabs.filter((tab) => tab.id !== action.id);
       // 被关闭的是栏标签：先摘掉这一栏，只剩一栏即退出分屏。
       const remainingPanes = state.panes.filter((paneTabId) => paneTabId !== action.id);
       const exitsSplit = remainingPanes.length === 1;
@@ -252,9 +246,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         ...state,
         activeId: action.id,
         panes,
-        tabs: state.tabs.map((tab) =>
-          tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab,
-        ),
       };
     }
 
@@ -268,15 +259,9 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const companion: TabRecord = {
         id,
         browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
-        scrollTop: 0,
       };
       return {
-        tabs: [
-          ...state.tabs.map((candidate) =>
-            candidate.id === source.id ? { ...candidate, scrollTop: action.scrollTop } : candidate,
-          ),
-          companion,
-        ],
+        tabs: [...state.tabs, companion],
         activeId: source.id,
         nextTabNumber: state.nextTabNumber + 1,
         panes: [source.id, id],
@@ -293,7 +278,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const pane: TabRecord = {
         id,
         browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
-        scrollTop: 0,
       };
       return {
         tabs: [...state.tabs, pane],
@@ -315,11 +299,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
           ...state,
           panes: [],
           activeId: remaining[0] ?? state.activeId,
-          tabs: state.tabs.map((tab) =>
-            tab.id === state.activeId && !remaining.includes(tab.id)
-              ? { ...tab, scrollTop: action.scrollTop }
-              : tab,
-          ),
         };
       }
       const panes = remaining;
@@ -329,11 +308,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         ...state,
         panes,
         activeId,
-        tabs: state.tabs.map((tab) =>
-          tab.id === state.activeId && tab.id !== activeId
-            ? { ...tab, scrollTop: action.scrollTop }
-            : tab,
-        ),
       };
     }
 
@@ -344,9 +318,6 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       return {
         ...state,
         panes: [],
-        tabs: state.tabs.map((tab) =>
-          tab.id === state.activeId ? { ...tab, scrollTop: action.scrollTop } : tab,
-        ),
       };
     }
 

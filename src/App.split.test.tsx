@@ -83,6 +83,9 @@ async function flush() {
   });
 }
 
+const USERS = { rootId: "drive-c", segments: ["Users"] };
+const USERS_DOCS = { rootId: "drive-c", segments: ["Users", "docs"] };
+
 /** 连续 Tab 直到条件成立：全程用真实焦点移动，不直接改 DOM 焦点。 */
 async function tabUntil(user: ReturnType<typeof userEvent.setup>, predicate: () => boolean) {
   for (let step = 0; step < 60; step += 1) {
@@ -392,7 +395,7 @@ describe("分屏与跨栏操作", () => {
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
     await waitPanesLoaded(2);
-    fireEvent.click(screen.getByRole("button", { name: "添加分屏栏（F5/F6 作用于对栏）" }));
+    fireEvent.click(screen.getByRole("button", { name: "在末尾添加一栏（F5/F6 作用于下一栏）" }));
 
     await waitPanesLoaded(3);
     expect(panes()).toHaveLength(3);
@@ -412,6 +415,159 @@ describe("分屏与跨栏操作", () => {
     // 分屏仍是两栏：新标签占了活动栏，被替换的标签回到标签条。
     expect(screen.getAllByRole("tab")).toHaveLength(1);
     await waitPanesLoaded(2);
+  });
+});
+
+describe("三栏稳定化（票 #61）", () => {
+  /** Ctrl+Shift+\ 是加栏快捷键；物理键位固定为 Backslash，key 随布局可变。 */
+  function addPaneKey() {
+    fireEvent.keyDown(window, {
+      key: "|",
+      code: "Backslash",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+  }
+
+  async function mountThreePanes() {
+    const client = await mount();
+    addPaneKey();
+    await waitPanesLoaded(2);
+    addPaneKey();
+    await waitPanesLoaded(3);
+    expect(panes()).toHaveLength(3);
+    return client;
+  }
+
+  it("Ctrl+Shift+\\ 从单栏加到两栏、再加到三栏；Ctrl+\\ 仍只负责进入 / 退出分屏", async () => {
+    await mount();
+
+    addPaneKey();
+    await waitPanesLoaded(2);
+    expect(panes()).toHaveLength(2);
+
+    addPaneKey();
+    await waitPanesLoaded(3);
+    expect(panes()).toHaveLength(3);
+    expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
+
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    expect(panes()).toHaveLength(1);
+  });
+
+  it("工具栏「添加分屏栏」按钮：Tab 到并按 Enter 追加第三栏", async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    await tabUntil(
+      user,
+      () => document.activeElement?.getAttribute("aria-label") === "添加分屏栏（Ctrl+Shift+\\）",
+    );
+    await user.keyboard("{Enter}");
+
+    await waitPanesLoaded(3);
+    expect(panes()).toHaveLength(3);
+  });
+
+  it("第 3 栏栏头 ✕ 按 Enter 隐藏：3 栏 → 2 栏 → 1 栏全程键盘", async () => {
+    const user = userEvent.setup();
+    await mountThreePanes();
+
+    await tabUntil(user, () => document.activeElement === hideButtons()[2]);
+    await user.keyboard("{Enter}");
+    expect(panes()).toHaveLength(2);
+
+    // 被隐藏栏的按钮随组件卸载，焦点回到 body：重新 Tab 到剩下的活动栏。
+    await tabUntil(user, () => document.activeElement === hideButtons()[1]);
+    await user.keyboard("{Enter}");
+    expect(panes()).toHaveLength(1);
+    expect(hideButtons()).toHaveLength(0);
+  });
+
+  it("3 栏下 Tab 切换活动栏：第 3 栏拿到活动标记，地址栏随动", async () => {
+    const user = userEvent.setup();
+    await mountThreePanes();
+
+    // 先把第 3 栏切到 docs，给地址栏随动一个可辨识目标。
+    await tabToPaneList(user, 2);
+    await user.keyboard("{ArrowDown}{Enter}");
+    await screen.findByText("inside.txt");
+
+    await tabToPaneList(user, 0);
+    expect(screen.getByText(/第 1 栏 · 活动栏/)).toBeDefined();
+
+    await tabToPaneList(user, 2);
+    expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
+    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
+  });
+
+  it("3 栏 F5/F6 按「下一栏」循环：第 3 栏的目标回到第 1 栏", async () => {
+    const client = await mountThreePanes();
+
+    // 第 2 栏 → docs；第 3 栏 → UNC 共享，三栏各一个不同目的地。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await screen.findByText("inside.txt");
+
+    fireEvent.mouseDown(panes()[2]);
+    fireEvent.keyDown(window, { key: "l", ctrlKey: true });
+    const input = await screen.findByRole("textbox", { name: "编辑地址（Ctrl+L）" });
+    fireEvent.change(input, { target: { value: "\\\\nas\\share" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("archive");
+
+    // 第 1 栏（Users）选中 a.txt → F5 复制到下一栏（第 2 栏 docs）。
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "F5" });
+    await waitFor(() => expect(client.operations).toHaveLength(1));
+    expect(client.operations[0]?.kind).toBe("copy");
+    expect(client.operations[0]?.destination).toEqual(USERS_DOCS);
+
+    // 第 2 栏（docs）→ F5 到下一栏（第 3 栏 UNC）。
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "F5" });
+    await waitFor(() => expect(client.operations).toHaveLength(2));
+    expect(client.operations[1]?.destination?.rootId).toBe("unc-fixture");
+
+    // 第 3 栏（UNC）→ F5 循环回第 1 栏（Users）。
+    fireEvent.mouseDown(panes()[2]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "F5" });
+    await waitFor(() => expect(client.operations).toHaveLength(3));
+    expect(client.operations[2]?.destination).toEqual(USERS);
+
+    // 同一栏按 F6 走同一条「下一栏」路径，语义换成移动。
+    fireEvent.keyDown(window, { key: "F6" });
+    await waitFor(() => expect(client.operations).toHaveLength(4));
+    expect(client.operations[3]?.kind).toBe("move");
+    expect(client.operations[3]?.destination).toEqual(USERS);
+  });
+
+  it("三栏选中集互不串扰，状态栏只显示活动栏的选中数", async () => {
+    await mountThreePanes();
+
+    // 第 1 栏选一行，第 2 栏全选，第 3 栏不选。
+    fireEvent.mouseDown(panes()[0]);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
+
+    fireEvent.mouseDown(panes()[1]);
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    expect(screen.getByText("已选中 3 项")).toBeDefined();
+
+    fireEvent.mouseDown(panes()[2]);
+    expect(screen.getByText("已选中 0 项")).toBeDefined();
+
+    fireEvent.mouseDown(panes()[0]);
+    expect(screen.getByText("已选中 1 项")).toBeDefined();
   });
 });
 

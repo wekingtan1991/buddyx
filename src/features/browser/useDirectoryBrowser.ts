@@ -78,6 +78,11 @@ const PAGE_JUMP = 10;
  */
 export interface KeyboardCommandEvent {
   key: string;
+  /**
+   * 物理键位（`KeyboardEvent.code`）。`key` 随键盘布局和修饰键变化
+   * （Shift+\ 在多数布局上就是 `|`），判断反斜杠组合键时用它兜底。
+   */
+  code?: string;
   altKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -1323,20 +1328,37 @@ export function useDirectoryBrowser(
   const goForward = useCallback(() => dispatch({ type: "goForward" }), [dispatch]);
   const goUp = useCallback(() => dispatch({ type: "goUp" }), [dispatch]);
 
+  /**
+   * 按标签重试失败页（票 #61 收口票 #34 遗留）。
+   *
+   * 失败页桶按 `${tabId}:${generation}` 存放；重试入口可能来自任意一栏
+   * （行内「重试」）或顶层错误横幅（活动栏）。统一走这里按 tabId 清桶，
+   * 避免清错栏导致 requestPage 在 `bucket.failed` 上直接 return。
+   */
+  const retryTab = useCallback(
+    (tabId: string) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const generation = tab.browser.generation;
+      bucketsRef.current.get(`${tabId}:${generation}`)?.failed.clear();
+      pendingRefreshRef.current.delete(tabId);
+      dispatchAt(tabId, { type: "retry" });
+      if (tab.browser.pages.get(0)?.generation !== generation) {
+        requestPage(tabId, 0);
+      }
+    },
+    [dispatchAt, requestPage],
+  );
+
   const retry = useCallback(() => {
-    // 分页失败重试只针对活动栏；失败页桶清掉后让可见窗口重走 ensurePages。
-    const key = `${activeId}:${stateRef.current.generation}`;
-    bucketsRef.current.get(key)?.failed.clear();
-    // 用户显式重试接管还在途的刷新：不让遗留的 dirty 再插一次换代。
-    pendingRefreshRef.current.delete(activeId);
-    dispatch({ type: "retry" });
-    if (stateRef.current.pages.get(0)?.generation !== stateRef.current.generation) {
-      requestPage(activeId, 0);
-    }
+    // 顶层错误横幅绑活动栏的 `browser.state.error`，重试范围就是活动栏。
+    retryTab(activeId);
     setRetryNonce((value) => value + 1);
     // 降级过的目录借这次重试重新订阅一次（仍是声明式，不做后台轮询）。
     setWatchNonce((value) => value + 1);
-  }, [activeId, dispatch, requestPage]);
+  }, [activeId, retryTab]);
 
   /**
    * 按栏重试失败页（票 #34 第 9 项）。
@@ -1346,17 +1368,11 @@ export function useDirectoryBrowser(
    */
   const retryPagesFor = useCallback(
     (tabId: string) => {
-      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
-      if (!tab) {
-        return;
-      }
-      bucketsRef.current.get(`${tabId}:${tab.browser.generation}`)?.failed.clear();
-      pendingRefreshRef.current.delete(tabId);
-      dispatchAt(tabId, { type: "retry" });
+      retryTab(tabId);
       // 让所有栏的 ensurePages 重跑一遍：只有失败页会真正发请求，其余命中缓存。
       setRetryNonce((value) => value + 1);
     },
-    [dispatchAt],
+    [retryTab],
   );
 
   /**
@@ -1813,15 +1829,14 @@ export function useDirectoryBrowser(
 
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  const saveActiveScroll = useCallback(
-    () => scrollTopMapRef.current.get(activeId) ?? 0,
-    [activeId],
-  );
+  // 滚动位置只存在于 scrollTopMapRef（见 PaneController.readScroll / trackScroll）。
+  // 标签动作不再携带滚动快照：分屏切栏不会经过「离开标签」的路径，另一套
+  // 副本会与实时值互相覆盖（票 #61 删掉 TabRecord.scrollTop 死字段）。
 
   const newTab = useCallback(() => {
     cancelRename();
-    dispatchTabs({ type: "tabOpened", scrollTop: saveActiveScroll() });
-  }, [cancelRename, saveActiveScroll]);
+    dispatchTabs({ type: "tabOpened" });
+  }, [cancelRename]);
 
   const activateTab = useCallback(
     (id: string) => {
@@ -1834,13 +1849,13 @@ export function useDirectoryBrowser(
       }
       // 编辑态跟着活动标签走：切走就放弃未提交的名字，避免写到错误的目录。
       cancelRename();
-      dispatchTabs({ type: "tabActivated", id, scrollTop: saveActiveScroll() });
+      dispatchTabs({ type: "tabActivated", id });
       // 后台标签的列表可能已经落后于磁盘（票 #34 第 3 项）：删除 / 撤销只刷新
       // 当时可见的栏，切回来时已删的文件还挂在列表上，点它才报句柄过期。
       // 走同目录刷新：指纹没变时页、滚动位置与选区都保留（票 #74）。
       refreshTab(id);
     },
-    [activeId, cancelRename, refreshTab, saveActiveScroll, tabsState.tabs],
+    [activeId, cancelRename, refreshTab, tabsState.tabs],
   );
 
   const closeTab = useCallback(
@@ -1849,40 +1864,39 @@ export function useDirectoryBrowser(
         return;
       }
       // 接管者由 reducer 决定（分屏时优先让留下的栏接管）。
-      dispatchTabs({ type: "tabClosed", id, scrollTop: saveActiveScroll() });
+      dispatchTabs({ type: "tabClosed", id });
+      // 标签已不存在：滚动还原点一并清掉，长会话不积垃圾。
+      scrollTopMapRef.current.delete(id);
       if (id === activeId) {
         cancelRename();
       }
     },
-    [activeId, cancelRename, saveActiveScroll, tabsState],
+    [activeId, cancelRename, tabsState],
   );
 
   /** 分屏开关：未分屏时钉活动栏，已分屏时全部栏标签回到标签条。 */
   const toggleSplit = useCallback(() => {
     cancelRename();
-    dispatchTabs({
-      type: isSplit(tabsState) ? "splitExited" : "panePinned",
-      scrollTop: saveActiveScroll(),
-    });
-  }, [cancelRename, saveActiveScroll, tabsState]);
+    dispatchTabs({ type: isSplit(tabsState) ? "splitExited" : "panePinned" });
+  }, [cancelRename, tabsState]);
 
   /** 追加一栏（新标签），未分屏时等同进入分屏。 */
   const addPane = useCallback(() => {
     cancelRename();
     if (!isSplit(tabsState)) {
-      dispatchTabs({ type: "panePinned", scrollTop: saveActiveScroll() });
+      dispatchTabs({ type: "panePinned" });
       return;
     }
-    dispatchTabs({ type: "paneAdded", scrollTop: saveActiveScroll() });
-  }, [cancelRename, saveActiveScroll, tabsState]);
+    dispatchTabs({ type: "paneAdded" });
+  }, [cancelRename, tabsState]);
 
   /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
   const hidePane = useCallback(
     (tabId: string) => {
       cancelRename();
-      dispatchTabs({ type: "paneHidden", id: tabId, scrollTop: saveActiveScroll() });
+      dispatchTabs({ type: "paneHidden", id: tabId });
     },
-    [cancelRename, saveActiveScroll],
+    [cancelRename],
   );
 
   const cycleTab = useCallback(
@@ -2054,10 +2068,16 @@ export function useDirectoryBrowser(
           cycleTab(event.shiftKey ? -1 : 1);
           return;
         }
-        // 分屏开关（票 #13）：输入框里也要能按，因此先于文本控件判断。
-        if (event.key === "\\") {
+        // 分屏组合键（票 #13 / #61）：输入框里也要能按，因此先于文本控件判断。
+        // 用物理键位判断反斜杠：Shift+\ 在多数布局上产出的是「|」。
+        if (event.code === "Backslash" || event.key === "\\" || event.key === "|") {
           event.preventDefault();
-          toggleSplit();
+          // Ctrl+Shift+\ = 追加一栏；Ctrl+\ = 钉栏 / 退出分屏。
+          if (event.shiftKey) {
+            addPane();
+          } else {
+            toggleSplit();
+          }
           return;
         }
       }
@@ -2273,6 +2293,7 @@ export function useDirectoryBrowser(
       }
     },
     [
+      addPane,
       beginRename,
       closeTab,
       cancelOperation,
