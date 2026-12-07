@@ -500,6 +500,50 @@ pub fn validate_drag_handle_shape(handle: &str) -> Result<(), IpcError> {
     Ok(())
 }
 
+/// 对外拖出 / OS 剪贴板共用的源选择描述（票 #205）。
+///
+/// 前端只给逻辑标识（DirTarget + 条目清单或视图区间），真实路径由后端解析，
+/// 路径不出 fs 层（coding-standards §7）；显式清单与区间二选一，规则与文件
+/// 操作一致（`validate_selection`）。两条命令共用：`start_drag` 把选择交给
+/// OLE 对外拖出（独立 STA 线程，只声明 COPY），`copy_entries_to_clipboard`
+/// 同步写 OS 剪贴板（`Ctrl+C` 的键盘等价入口，票 #205 AC8）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceSelectionRequest {
+    /// 拖出 / 复制的来源目录。
+    pub source: DirTarget,
+    /// 显式条目清单；与 `range` 二选一，带 `range` 时必须为空。
+    #[serde(default)]
+    pub entries: Vec<OperationEntry>,
+    /// 按 `source` 视图行号的选区意图；与 `entries` 二选一。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<ViewRange>,
+}
+
+impl SourceSelectionRequest {
+    /// 校验请求只含逻辑标识；选择规则与文件操作完全一致。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.source)?;
+        validate_selection(&self.entries, self.range.as_ref())
+    }
+}
+
+/// `start_drag` 回执：OLE 拖出已在独立 STA 线程启动，`total` 是交给系统的路径数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartDragAccepted {
+    pub total: u32,
+}
+
+/// OS 剪贴板复制回执。`os_clipboard = false` 表示系统剪贴板写入失败
+/// （应用内复制不受影响，前端据此提示）；`total` 是解析出的条目数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardCopyOutcome {
+    pub total: u32,
+    pub os_clipboard: bool,
+}
+
 /// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1669,5 +1713,50 @@ mod tests {
             expired_target.validate().is_err(),
             "落点目标走 DirTarget 校验"
         );
+    }
+
+    #[test]
+    fn source_selection_request_validates_selection_and_target() {
+        let valid = SourceSelectionRequest {
+            source: sample_target(),
+            entries: vec![sample_entry("a1b2c3d4e5f60718", "项目资料")],
+            range: None,
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        // 清单与区间二选一（票 #33 同口径）；两者都空按 operationEmpty 拒绝。
+        let empty = SourceSelectionRequest {
+            entries: Vec::new(),
+            range: None,
+            ..valid.clone()
+        };
+        assert_eq!(
+            empty.validate().map_err(|err| err.message_key),
+            Err("ipc.error.operationEmpty".to_owned()),
+            "空选择没有可拖出 / 可复制的条目，必须拒绝"
+        );
+
+        let mut both = valid.clone();
+        both.range = Some(ViewRange {
+            start: 0,
+            end: 0,
+            expected_total: 1,
+            expected_revision: "9f2c1a7b4e6d8035".to_owned(),
+            sort: SortSpec {
+                key: SortKey::Name,
+                direction: SortDirection::Asc,
+            },
+            filter: None,
+        });
+        assert_eq!(
+            both.validate().map_err(|err| err.message_key),
+            Err("ipc.error.rangeInvalid".to_owned()),
+            "清单与区间同时给出时形状非法"
+        );
+
+        // 来源目标走 DirTarget 校验：父目录片段必须被拒（§7）。
+        let mut smuggled = valid;
+        smuggled.source.segments = vec!["..".to_owned()];
+        assert!(smuggled.validate().is_err(), "来源目标越界片段必须被拒");
     }
 }

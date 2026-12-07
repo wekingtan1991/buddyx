@@ -16,9 +16,9 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use crate::contract::{
-    ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, EntryKind, FailureKind,
-    FileOperationRequest, IpcError, OperationFailure, OperationKind, OperationProgress,
-    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, StorageMedium, TransactionState,
+    ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, DirTarget, EntryKind,
+    FailureKind, FileOperationRequest, IpcError, OperationEntry, OperationFailure, OperationKind,
+    OperationProgress, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, StorageMedium, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{remove_entry, verbose_exists, verbose_metadata, verbose_path};
@@ -594,28 +594,44 @@ fn remove_partial_destination(destination: &Path) {
 /// 盘上按过期处理（前端重新枚举即可）。目标同名冲突在执行层判为跳过项。
 pub fn resolve_entries(request: &FileOperationRequest) -> Result<Vec<ResolvedEntry>, IpcError> {
     request.validate()?;
-    let source_root = roots::resolve_target(&request.source)?;
     let destination_root = roots::resolve_target(&request.destination)?;
+    let mut resolved = resolve_entries_for_source(&request.source, &request.entries)?;
+    for (entry, request_entry) in resolved.iter_mut().zip(&request.entries) {
+        entry.destination = destination_root.join(&request_entry.name);
+    }
+    Ok(resolved)
+}
 
-    let mut resolved = Vec::with_capacity(request.entries.len());
-    for (index, entry) in request.entries.iter().enumerate() {
-        let source = source_root.join(&entry.name);
-        let Some(kind) = mutations::entry_kind_on_disk(&source) else {
+/// 只解析源侧：id 防伪 + 磁盘真实种类；destination 留空由调用方按需补齐。
+///
+/// 对外拖出 / OS 剪贴板（票 #205）没有目的地，取 `source` 就够；复制/移动
+/// 由 `resolve_entries` 在此之上补 destination。防伪口径两处完全一致：id
+/// 必须与「source + 名称片段 + 磁盘真实种类」的重算值相同，条目不在盘上
+/// 按过期处理（前端重新枚举即可）。
+pub fn resolve_entries_for_source(
+    source: &DirTarget,
+    entries: &[OperationEntry],
+) -> Result<Vec<ResolvedEntry>, IpcError> {
+    let source_root = roots::resolve_target(source)?;
+    let mut resolved = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let source_path = source_root.join(&entry.name);
+        let Some(kind) = mutations::entry_kind_on_disk(&source_path) else {
             return Err(IpcError::not_found("ipc.error.entryHandleExpired")
                 .with_param("index", index.to_string()));
         };
-        if listing::mint_entry_id(&request.source, &entry.name, kind) != entry.id {
+        if listing::mint_entry_id(source, &entry.name, kind) != entry.id {
             return Err(IpcError::contract_violation("ipc.error.entryMismatch")
                 .with_param("index", index.to_string()));
         }
 
-        let destination = destination_root.join(&entry.name);
         resolved.push(ResolvedEntry {
             id: entry.id.clone(),
             name: entry.name.clone(),
             kind,
-            source,
-            destination,
+            source: source_path,
+            // 拖出场景没有目的地；复制/移动由 resolve_entries 逐条补齐。
+            destination: PathBuf::new(),
         });
     }
 

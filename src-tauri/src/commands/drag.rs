@@ -12,8 +12,10 @@ use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contract::{
     DragDropPosition, DragEffect, DropPathsRequest, IpcError, OperationAccepted, OperationKind,
+    SourceSelectionRequest, StartDragAccepted,
 };
 use crate::fs::drag::{self, DragPathRegistry};
+use crate::fs::ole_drag;
 use crate::fs::paths;
 use crate::state::AppState;
 
@@ -104,4 +106,40 @@ pub async fn drop_paths(
         crate::contract::ConflictPolicy::default(),
         true,
     )
+}
+
+/// 对外拖出：把源选择解析成真实路径后交给 OLE 拖出（票 #205）。
+///
+/// 路径只在 Rust 侧出现这一次；`DoDragDrop` 阻塞到松手为止，跑在独立 STA
+/// 线程上，本命令立即回执（UI 不冻结）。拖出不产生 Operation、不进撤销栈、
+/// 不改选中态（票 #205 AC7）；效果恒声明 `DROPEFFECT_COPY`（fs/ole_drag.rs）。
+#[tauri::command]
+pub async fn start_drag(
+    state: State<'_, AppState>,
+    request: SourceSelectionRequest,
+) -> Result<StartDragAccepted, IpcError> {
+    request.validate()?;
+
+    // 区间物化与 id 验伪都是同步 IO（10 万条 = 10 万次 stat），放阻塞线程池
+    // 不占异步调度；拖出期间源文件被外部改动 / 删除时这里报错可见（票 #205 AC4）。
+    let listings = Arc::clone(&state.listings);
+    let paths = run_blocking(move || {
+        let entries = match request.range {
+            Some(range) => listings.resolve_range(&request.source, &range)?,
+            None => request.entries,
+        };
+        let resolved =
+            crate::fs::operations::resolve_entries_for_source(&request.source, &entries)?;
+        Ok::<_, IpcError>(
+            resolved
+                .into_iter()
+                .map(|entry| entry.source)
+                .collect::<Vec<_>>(),
+        )
+    })
+    .await?;
+
+    let total = paths.len() as u32;
+    ole_drag::launch_external_drag(paths)?;
+    Ok(StartDragAccepted { total })
 }

@@ -24,6 +24,7 @@ import { Button } from "./components/primitives";
 import { Toolbar } from "./components/Toolbar";
 import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
+import { PaneDragProvider } from "./features/browser/paneDragContext";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { DEFAULT_LANGUAGE } from "./i18n";
@@ -439,48 +440,52 @@ function App({ client = ipcClient, initialPreferences }: AppProps) {
         />
       ) : null}
 
+      {/* 票 205：PaneDragProvider 提升到主区（栏 + 列表共享）——单栏也能起手，
+          拖拽越出窗口边界即交给 Rust 的 OLE 对外拖出；跨栏落点仍在 SplitPanes。 */}
       <div className="flex min-h-0 flex-1">
-        {preferences.sidebarVisible ? <Sidebar controller={browser} /> : null}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {browser.isSplit ? (
-            <SplitPanes
-              controller={browser}
-              viewMode={viewMode}
-              onToggleColumns={handleGridColumnsChange}
-              onContextMenuRequest={openContextMenu}
-              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-              getEntryThumbnail={
-                (viewMode === "grid" ? gridThumbnailsEnabled : entryThumbnailsEnabled)
-                  ? getEntryThumbnail
-                  : undefined
-              }
-              thumbnailsEnabled={entryThumbnailsEnabled}
-              thumbnailClearNonce={thumbnailClearNonce}
-              thumbnailReloadNonce={thumbnailReloadNonce}
-            />
-          ) : viewMode === "grid" ? (
-            <FileGrid
-              pane={browser.panes[0]}
-              onContextMenuRequest={openContextMenu}
-              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-              getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
-              thumbnailClearNonce={thumbnailClearNonce}
-              thumbnailReloadNonce={thumbnailReloadNonce}
-              onColumnsChange={handleGridColumnsChange}
-            />
-          ) : (
-            <FileList
-              pane={browser.panes[0]}
-              onContextMenuRequest={openContextMenu}
-              getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-              getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
-              thumbnailsEnabled={entryThumbnailsEnabled}
-              thumbnailClearNonce={thumbnailClearNonce}
-              thumbnailReloadNonce={thumbnailReloadNonce}
-            />
-          )}
-          <StatusBar controller={browser} />
-        </div>
+        <PaneDragProvider controller={browser}>
+          {preferences.sidebarVisible ? <Sidebar controller={browser} /> : null}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {browser.isSplit ? (
+              <SplitPanes
+                controller={browser}
+                viewMode={viewMode}
+                onToggleColumns={handleGridColumnsChange}
+                onContextMenuRequest={openContextMenu}
+                getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+                getEntryThumbnail={
+                  (viewMode === "grid" ? gridThumbnailsEnabled : entryThumbnailsEnabled)
+                    ? getEntryThumbnail
+                    : undefined
+                }
+                thumbnailsEnabled={entryThumbnailsEnabled}
+                thumbnailClearNonce={thumbnailClearNonce}
+                thumbnailReloadNonce={thumbnailReloadNonce}
+              />
+            ) : viewMode === "grid" ? (
+              <FileGrid
+                pane={browser.panes[0]}
+                onContextMenuRequest={openContextMenu}
+                getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+                getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
+                thumbnailClearNonce={thumbnailClearNonce}
+                thumbnailReloadNonce={thumbnailReloadNonce}
+                onColumnsChange={handleGridColumnsChange}
+              />
+            ) : (
+              <FileList
+                pane={browser.panes[0]}
+                onContextMenuRequest={openContextMenu}
+                getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+                getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
+                thumbnailsEnabled={entryThumbnailsEnabled}
+                thumbnailClearNonce={thumbnailClearNonce}
+                thumbnailReloadNonce={thumbnailReloadNonce}
+              />
+            )}
+            <StatusBar controller={browser} />
+          </div>
+        </PaneDragProvider>
       </div>
 
       {browser.conflictPrompt ? (

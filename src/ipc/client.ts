@@ -6,6 +6,7 @@ import { IPC_ARGS, IPC_COMMANDS, IPC_EVENTS } from "./surface";
 import type {
   AppPreferences,
   BrowserHome,
+  ClipboardCopyOutcome,
   ConflictProbe,
   CreateFolderRequest,
   DeleteProbe,
@@ -24,6 +25,8 @@ import type {
   OperationAccepted,
   OperationProgress,
   RenameRequest,
+  SourceSelectionRequest,
+  StartDragAccepted,
   UndoOutcome,
   UndoState,
 } from "./contract";
@@ -94,6 +97,17 @@ export interface IpcClient {
   getAppPreferences(): Promise<AppPreferences>;
   /** 整份写盘六项偏好；调用方在控件变化时立即调用。 */
   updateAppPreferences(preferences: AppPreferences): Promise<void>;
+  /**
+   * 启动一次对外拖出（票 #205）：源选择交给 Rust 的 OLE 拖出，独立 STA
+   * 线程执行、立即回执；恒声明 COPY，不进撤销栈、不改选中态（票 #205 AC7）。
+   */
+  startDrag(request: SourceSelectionRequest): Promise<StartDragAccepted>;
+  /**
+   * 把源选择写进 OS 剪贴板（票 #205 AC8）：`Ctrl+C` 的键盘等价拖出入口，
+   * 无鼠标用户可在 Explorer / 微信等任意落点粘贴。
+   * `osClipboard = false` 表示系统剪贴板写入失败（应用内复制不受影响）。
+   */
+  copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -229,6 +243,19 @@ export const ipcClient: IpcClient = {
   updateAppPreferences(preferences: AppPreferences): Promise<void> {
     return invoke<void>(IPC_COMMANDS.updateAppPreferences.name, {
       [IPC_ARGS.preferences]: preferences,
+    });
+  },
+
+  startDrag(request: SourceSelectionRequest): Promise<StartDragAccepted> {
+    // 只传逻辑标识；路径解析与 OLE 全在 Rust（coding-standards §7）。
+    return invoke<StartDragAccepted>(IPC_COMMANDS.startDrag.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
+    return invoke<ClipboardCopyOutcome>(IPC_COMMANDS.copyEntriesToClipboard.name, {
+      [IPC_ARGS.request]: request,
     });
   },
 };

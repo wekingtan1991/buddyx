@@ -240,6 +240,8 @@
       "dragHandleExpired": "The drag handle expired. Drag the files in again.",
       "dropTargetInvalid": "The destination is not a valid folder.",
       "dropEmpty": "There is nothing to drop.",
+      "dragStartFailed": "Could not start the drag out. Please try again.",
+      "clipboardCopyFailed": "Copied within BuddyX, but writing to the system clipboard failed.",
       "undoEmpty": "There is nothing to undo.",
       "operation.fileLocked": "File is in use. Skipped.",
       "operation.accessDenied": "Access denied. Skipped.",

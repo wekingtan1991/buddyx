@@ -112,6 +112,12 @@ define_ipc_surface![
         ["operationId"]
     ),
     ("drop_paths", commands::drag::drop_paths, ["request"]),
+    ("start_drag", commands::drag::start_drag, ["request"]),
+    (
+        "copy_entries_to_clipboard",
+        commands::clipboard::copy_entries_to_clipboard,
+        ["request"]
+    ),
     (
         "probe_delete_target",
         commands::mutations::probe_delete_target,

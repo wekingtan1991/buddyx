@@ -30,6 +30,10 @@ export const IPC_COMMANDS = {
   cancelOperation: { name: "cancel_file_operation", args: [IPC_ARGS.operationId] },
   getOperationProgress: { name: "get_operation_progress", args: [IPC_ARGS.operationId] },
   dropPaths: { name: "drop_paths", args: [IPC_ARGS.request] },
+  /** 票 #205：对外拖出——源选择交给 Rust 的 OLE 拖出，独立 STA 线程立即回执。 */
+  startDrag: { name: "start_drag", args: [IPC_ARGS.request] },
+  /** 票 #205：源选择写 OS 剪贴板（Ctrl+C 的键盘等价拖出入口）。 */
+  copyEntriesToClipboard: { name: "copy_entries_to_clipboard", args: [IPC_ARGS.request] },
   probeDeleteTarget: { name: "probe_delete_target", args: [IPC_ARGS.target] },
   deleteEntries: { name: "delete_entries", args: [IPC_ARGS.request] },
   renameEntry: { name: "rename_entry", args: [IPC_ARGS.request] },
