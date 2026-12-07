@@ -135,12 +135,122 @@ pub fn is_symlink(path: &Path) -> bool {
     verbose_metadata(path).is_ok_and(|metadata| is_symlink_metadata(&metadata))
 }
 
+/// 目录条目的合并探测结果（票 #192）。
+///
+/// 冷扫描要在 10 万条目上判种类、取大小 / 时间 / 占位属性。历史实现逐条读
+/// 4 次属性（`lstat` 两次 + 跟随 `stat` 两次），10 万项实测每次全量属性查询
+/// 约 12–13 秒；而枚举本身已经带回链接自身的属性，只有 reparse point 的
+/// 目标种类必须额外跟随一次。本结构把「枚举自带属性」与「可选的跟随属性」
+/// 收在一起，调用方因此不必自己拼探测顺序。
+pub struct EntryAttributes {
+    /// 展示种类：链接按目标归类（票 #132）。
+    kind: EntryKind,
+    /// 条目自身是否为 reparse point（junction / 符号链接）。
+    is_symlink: bool,
+    /// 条目自身（不跟随）的属性。
+    own: std::fs::Metadata,
+    /// 跟随目标后的属性；只有链接才会尝试读取。
+    followed: Option<std::fs::Metadata>,
+}
+
+impl EntryAttributes {
+    pub fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.is_symlink
+    }
+
+    /// 展示属性：链接取目标、普通条目取自身；悬空链接返回 `None`。
+    ///
+    /// 可见页的行用这里的属性取大小 / 时间 / 占位标记——读不到目标就不给
+    /// 数字，口径与 #132 一致。
+    pub fn display(&self) -> Option<&std::fs::Metadata> {
+        if self.is_symlink {
+            self.followed.as_ref()
+        } else {
+            Some(&self.own)
+        }
+    }
+
+    /// 扫描期大小 / 时间取值：悬空链接退回链接自身，这一行仍排在列表里。
+    pub fn display_or_own(&self) -> &std::fs::Metadata {
+        self.followed.as_ref().unwrap_or(&self.own)
+    }
+}
+
+/// 枚举条目的合并探测：不额外产生属性 syscall。
+///
+/// `DirEntry::metadata` 不跟随链接，Windows 上直接复用目录枚举返回的
+/// FIND_DATA，因此普通条目（绝大多数）零额外查询；只有 reparse point 才
+/// 跟随读一次目标属性。
+pub fn entry_attributes(entry: &std::fs::DirEntry) -> Option<EntryAttributes> {
+    let own = entry.metadata().ok()?;
+    Some(attributes_from(own, || {
+        std::fs::metadata(entry.path()).ok()
+    }))
+}
+
+/// 按路径做同一套合并探测：普通条目一次 `lstat`，只有链接才再跟随一次。
+///
+/// 可见页（≤200 行）用它是为了让展示字段与扫描期共用同一套语义，同时把
+/// 每行的属性查询从 2 次降到 1 次（#192）。
+pub fn path_attributes(path: &Path) -> Option<EntryAttributes> {
+    let own = verbose_metadata(path).ok()?;
+    Some(attributes_from(own, || {
+        std::fs::metadata(verbose_path(path)).ok()
+    }))
+}
+
+/// 由链接自身属性 + 跟随获取器推出种类与展示属性（票 #132 的判定规则）。
+///
+/// 非链接条目自身即目标，`is_dir()` 直接给出种类；链接只有在跟随成功时
+/// 才按目标归类，悬空链接退回链接自身的 `FILE_ATTRIBUTE_DIRECTORY`。
+fn attributes_from(
+    own: std::fs::Metadata,
+    follow: impl FnOnce() -> Option<std::fs::Metadata>,
+) -> EntryAttributes {
+    if !is_symlink_metadata(&own) {
+        return EntryAttributes {
+            kind: kind_of(&own),
+            is_symlink: false,
+            own,
+            followed: None,
+        };
+    }
+
+    let followed = follow();
+    let kind = match followed.as_ref() {
+        Some(target) => kind_of(target),
+        None if link_is_directory(&own) => EntryKind::Directory,
+        None => EntryKind::File,
+    };
+    EntryAttributes {
+        kind,
+        is_symlink: true,
+        own,
+        followed,
+    }
+}
+
+fn kind_of(metadata: &std::fs::Metadata) -> EntryKind {
+    if metadata.is_dir() {
+        EntryKind::Directory
+    } else {
+        EntryKind::File
+    }
+}
+
 /// 条目的展示种类与链接标记（票 #132）。
 ///
 /// 种类跟随链接的目标决定：junction / 目录符号链接按目录归类，双击才能进入
 /// 目标目录；`is_symlink` 单独保留，供列表标记与「删链接不删目标」使用。
 /// 悬空链接（目标已删）按链接自身的目录属性归类，保证枚举与变更请求验伪
 /// 用同一套规则。
+///
+/// 单条调用（变更请求验伪）保留「跟随失败即 None」的严格口径：拿不到目标
+/// 属性的条目不再放行。批量枚举请用 `entry_attributes` / `path_attributes`。
 pub fn kind_and_symlink(path: &Path) -> Option<(EntryKind, bool)> {
     let link = verbose_metadata(path).ok()?;
     let symlink = is_symlink_metadata(&link);
@@ -195,5 +305,181 @@ pub fn remove_entry(path: &Path) -> std::io::Result<()> {
         std::fs::remove_dir_all(verbose_path(path))
     } else {
         std::fs::remove_file(verbose_path(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 真实 NTFS junction：`cmd /C mklink /J <link> <target>`。
+    #[cfg(windows)]
+    fn create_junction(link: &Path, target: &Path) {
+        assert!(target.is_dir(), "junction 目标必须已存在");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("mklink /J 必须可用");
+        assert!(
+            output.status.success(),
+            "mklink /J 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// 一条观测行：名称、种类、链接标记、展示大小、占位标记。
+    type Row = (String, EntryKind, bool, Option<u64>, bool);
+
+    /// 枚举整目录并按名称排序，返回业务语义关心的观测值。
+    fn observed(dir: &Path) -> Vec<Row> {
+        let mut rows: Vec<Row> = std::fs::read_dir(dir)
+            .expect("读取夹具目录")
+            .map(|entry| {
+                let entry = entry.expect("枚举条目");
+                let attributes = entry_attributes(&entry).expect("条目必须可读属性");
+                let display = attributes.display();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    attributes.kind(),
+                    attributes.is_symlink(),
+                    display.map(std::fs::Metadata::len),
+                    display.is_some_and(is_placeholder_metadata),
+                )
+            })
+            .collect();
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        rows
+    }
+
+    fn find_row<'a>(rows: &'a [Row], name: &str) -> &'a Row {
+        rows.iter()
+            .find(|row| row.0 == name)
+            .expect("条目必须在列表里")
+    }
+
+    #[test]
+    fn entry_attributes_match_followed_metadata_for_plain_entries() {
+        // 普通条目（绝大多数）必须与「跟随一次」得到的展示属性完全一致：
+        // 合并探测不能改变大小 / 时间 / 种类 / 占位的取值（#192 的语义底线）。
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::create_dir(dir.path().join("子目录")).expect("子目录夹具");
+        std::fs::write(dir.path().join("报告.txt"), b"0123456789").expect("文件夹具");
+
+        let mut seen = 0;
+        for entry in std::fs::read_dir(dir.path()).expect("读取夹具") {
+            let entry = entry.expect("枚举条目");
+            let attributes = entry_attributes(&entry).expect("条目必须可读属性");
+            assert!(!attributes.is_symlink(), "普通条目不是链接");
+
+            let followed = std::fs::metadata(entry.path()).expect("跟随目标属性");
+            assert_eq!(attributes.kind(), kind_of(&followed));
+            let display = attributes.display().expect("普通条目必须有展示属性");
+            assert_eq!(display.len(), followed.len());
+            assert_eq!(display.modified().ok(), followed.modified().ok());
+            assert_eq!(
+                is_placeholder_metadata(display),
+                is_placeholder_metadata(&followed)
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn entry_attributes_classify_a_junction_by_its_target() {
+        // junction 的 lstat 不带目录语义（`is_dir()` 恒 false），但列表必须
+        // 按目标归成目录，否则双击进不去（票 #132）。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let target = dir.path().join("目标");
+        std::fs::create_dir(&target).expect("链接目标");
+        create_junction(&dir.path().join("链接"), &target);
+
+        let rows = observed(dir.path());
+        let link = find_row(&rows, "链接");
+        assert_eq!(link.1, EntryKind::Directory, "junction 按目标归类为目录");
+        assert!(link.2, "junction 必须带链接标记");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn entry_attributes_classify_a_file_symlink_as_a_file() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(dir.path().join("real.txt"), b"abc").expect("目标文件");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink"])
+            .arg(dir.path().join("link.txt"))
+            .arg(dir.path().join("real.txt"))
+            .output()
+            .expect("mklink 必须可用");
+        assert!(
+            output.status.success(),
+            "文件符号链接创建失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let rows = observed(dir.path());
+        let link = find_row(&rows, "link.txt");
+        assert_eq!(link.1, EntryKind::File);
+        assert!(link.2, "文件符号链接必须带链接标记");
+        assert_eq!(link.3, Some(3), "展示大小跟随目标");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn entry_attributes_keep_a_dangling_link_listed_with_link_attributes() {
+        // 悬空链接读不到目标：仍要出现在列表里（可供删除），展示字段留空，
+        // 扫描期的排序键退回链接自身属性（票 #132）。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let target = dir.path().join("gone");
+        std::fs::create_dir(&target).expect("链接目标");
+        let link = dir.path().join("悬空");
+        create_junction(&link, &target);
+        std::fs::remove_dir(&target).expect("制造悬空链接");
+
+        let rows = observed(dir.path());
+        let row = find_row(&rows, "悬空");
+        assert_eq!(row.1, EntryKind::Directory, "按链接自身目录属性归类");
+        assert!(row.2, "悬空链接仍带链接标记");
+        assert!(row.3.is_none(), "读不到目标就不给展示大小");
+
+        let entry = std::fs::read_dir(dir.path())
+            .expect("读取夹具")
+            .map(|entry| entry.expect("枚举条目"))
+            .find(|entry| entry.file_name() == "悬空")
+            .expect("悬空链接必须被枚举到");
+        let attributes = entry_attributes(&entry).expect("悬空链接自身属性必须可读");
+        assert_eq!(attributes.display_or_own().len(), 0, "排序键退回链接自身");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn entry_attributes_flag_a_cloud_placeholder_file() {
+        // 占位文件（内容仍在云端）用 `attrib +O` 造：属性位由文件系统真实
+        // 返回，不靠合成元数据。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let placeholder = dir.path().join("占位.txt");
+        std::fs::write(&placeholder, b"x").expect("占位文件夹具");
+        std::fs::write(dir.path().join("本地.txt"), b"x").expect("本地文件夹具");
+        let output = std::process::Command::new("attrib")
+            .arg("+O")
+            .arg(&placeholder)
+            .output()
+            .expect("attrib 必须可用");
+        assert!(
+            output.status.success(),
+            "attrib +O 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let rows = observed(dir.path());
+        let placeholder_row = find_row(&rows, "占位.txt");
+        assert!(placeholder_row.4, "OFFLINE 属性必须判为占位文件");
+        assert!(!placeholder_row.2, "占位文件不是链接");
+
+        let local_row = find_row(&rows, "本地.txt");
+        assert!(!local_row.4, "本地文件不得被误判为占位");
     }
 }

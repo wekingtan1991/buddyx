@@ -310,6 +310,8 @@ impl order::SortEntry for ScanEntry {
 }
 
 fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcError> {
+    // verbatim 前缀只解析一次：`DirEntry::path` 继承 `read_dir` 拿到的目录形式，
+    // 逐条再走一遍等于每条都扫一遍字符串（#192）。
     let reader = std::fs::read_dir(paths::verbose_path(path)).map_err(map_io_error)?;
     let mut entries = Vec::new();
     // 只有按大小 / 时间排序才需要为 10 万条保留这些键；名称与类型排序时
@@ -322,21 +324,18 @@ fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcErro
         let Ok(item) = item else {
             continue;
         };
-        // lstat 与跟随目标各有用处：链接自身要留下独立标记并展示大小/时间，
-        // 种类却必须按目标决定（junction 目录双击才能进入目标，票 #132）。
-        let Ok(link_metadata) = paths::verbose_metadata(&item.path()) else {
-            continue;
-        };
-        let Some((kind, _is_symlink)) = paths::kind_and_symlink(&item.path()) else {
+        // 属性一次拿全：枚举自带链接自身属性，普通条目由它直接给出种类与
+        // 展示字段，只有 junction / 符号链接才多读一次目标（票 #132 / #192）。
+        let Some(attributes) = paths::entry_attributes(&item) else {
             continue;
         };
         // 展示字段跟随目标；悬空链接退回链接自身的属性，这样它仍出现在列表里
         // 可供删除（票 #132）。
-        let display_metadata = std::fs::metadata(paths::verbose_path(&item.path())).ok();
-        let display = display_metadata.as_ref().unwrap_or(&link_metadata);
+        let display = attributes.display_or_own();
+        let kind = attributes.kind();
 
         entries.push(ScanEntry {
-            name: item.file_name().to_string_lossy().into_owned(),
+            name: entry_name(&item),
             kind,
             size_bytes: if needs_size && kind == EntryKind::File {
                 Some(display.len())
@@ -352,6 +351,15 @@ fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcErro
     }
 
     Ok(entries)
+}
+
+/// 条目名称转 `String`：合法 UTF-8 的常见情况直接接管原缓冲区，不再多一次
+/// 分配与拷贝；孤立代理项才回落到 lossy（替换字符行为与旧实现一致）。
+fn entry_name(item: &std::fs::DirEntry) -> String {
+    match item.file_name().into_string() {
+        Ok(name) => name,
+        Err(name) => name.to_string_lossy().into_owned(),
+    }
 }
 
 /// 条目的稳定 64 位哈希（根 + 片段 + 名称 + 种类）。
@@ -447,23 +455,24 @@ where
 /// 这里只把该行降级成「无大小 / 无时间」，让前端仍能按同一行号渲染。
 fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> EntrySummary {
     let child = path.join(&entry.name);
-    let metadata = std::fs::metadata(paths::verbose_path(&child)).ok();
-    let is_directory = entry.kind == EntryKind::Directory;
+    // 与扫描期同一套合并探测：普通行一次 lstat 拿到全部展示字段，只有链接
+    // 才多读一次跟随属性（#192）。≤200 行，不把标记塞进 10 万条缓存索引。
+    let attributes = paths::path_attributes(&child);
+    let display = attributes
+        .as_ref()
+        .and_then(paths::EntryAttributes::display);
     EntrySummary {
         id: mint_entry_id(target, &entry.name, entry.kind),
         name: entry.name.clone(),
         kind: entry.kind,
-        size_bytes: if is_directory {
+        size_bytes: if entry.kind == EntryKind::Directory {
             None
         } else {
-            metadata.as_ref().map(|value| value.len())
+            display.map(std::fs::Metadata::len)
         },
-        modified_at_ms: metadata.as_ref().and_then(modified_ms),
-        is_placeholder: metadata
-            .as_ref()
-            .is_some_and(paths::is_placeholder_metadata),
-        // 只对可见页多读一次 lstat（≤200 条），不把标记塞进 10 万条缓存索引。
-        is_symlink: paths::is_symlink(&child),
+        modified_at_ms: display.and_then(modified_ms),
+        is_placeholder: display.is_some_and(paths::is_placeholder_metadata),
+        is_symlink: attributes.is_some_and(|attributes| attributes.is_symlink()),
     }
 }
 
@@ -742,6 +751,60 @@ mod tests {
         .expect("按大小扫描临时目录");
         assert!(by_size.iter().all(|row| row.size_bytes.is_some()));
         assert!(by_size.iter().all(|row| row.modified_at_ms.is_none()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_keeps_link_and_placeholder_flags_after_the_merged_probe() {
+        // #192：扫描期属性探测由 4 次合并成 1 次，链接 / 占位 / 大小语义不得变。
+        let dir = tempfile::tempdir().expect("临时目录");
+        let target_dir = dir.path().join("目标");
+        std::fs::create_dir(&target_dir).expect("junction 目标");
+        std::fs::write(dir.path().join("a.txt"), b"abc").expect("普通文件夹具");
+        std::fs::write(dir.path().join("占位.txt"), b"x").expect("占位文件夹具");
+        let link = dir.path().join("链接");
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target_dir)
+            .output()
+            .expect("mklink /J 必须可用");
+        assert!(junction.status.success(), "junction 夹具创建失败");
+        let offline = std::process::Command::new("attrib")
+            .arg("+O")
+            .arg(dir.path().join("占位.txt"))
+            .output()
+            .expect("attrib 必须可用");
+        assert!(offline.status.success(), "占位属性设置失败");
+
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let page = ListingService::new()
+            .page(&DirListingRequest {
+                target,
+                page: PageRequest {
+                    offset: 0,
+                    limit: 20,
+                },
+                sort: SortSpec {
+                    key: SortKey::Name,
+                    direction: SortDirection::Asc,
+                },
+                filter: None,
+            })
+            .expect("枚举含链接与占位文件的目录");
+        let row = |name: &str| {
+            page.entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{name} 必须出现在列表里"))
+        };
+
+        assert_eq!(row("链接").kind, EntryKind::Directory);
+        assert!(row("链接").is_symlink, "junction 必须带链接标记");
+        assert!(row("占位.txt").is_placeholder, "OFFLINE 文件必须判为占位");
+        assert!(!row("占位.txt").is_symlink);
+        assert!(!row("a.txt").is_placeholder);
+        assert_eq!(row("a.txt").size_bytes, Some(3));
     }
 
     #[test]
