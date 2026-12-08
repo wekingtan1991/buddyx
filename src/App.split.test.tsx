@@ -787,10 +787,13 @@ describe("三栏稳定化（票 #61）", () => {
 
       const trails = screen.getAllByTestId("pane-trail");
       expect(trails).toHaveLength(2);
-      // 根折叠进 …，当前段 Users 保留；全路径 title 不丢。
+      // 根折叠进 …，当前段 Users 保留；全路径 title 不丢（依赖 roots 异步解析，
+      // 用 waitFor 收敛再断言）。
       expect(trails[0].textContent).toContain("…");
       expect(trails[0].textContent).toContain("Users");
-      expect(trails[0].getAttribute("title")).toBe("C:\\Users");
+      await waitFor(() => {
+        expect(trails[0].getAttribute("title")).toBe("C:\\Users");
+      });
     } finally {
       offsetSpy.mockRestore();
       clientSpy.mockRestore();

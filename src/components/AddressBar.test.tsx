@@ -66,7 +66,11 @@ describe("面包屑与可编辑地址栏", () => {
     // 当前段（Users）不再渲染为「跳转到自己」的按钮（票 177）。
     const current = await screen.findByText("Users");
     expect(current.getAttribute("aria-current")).toBe("location");
-    expect(current.getAttribute("title")).toBe("C:\\Users");
+    // title 来自 addressText，后者依赖异步 roots 解析：findByText 可能先命中，
+    // 负载下偶发 title 还没填好（票 177 自查）。
+    await waitFor(() => {
+      expect(current.getAttribute("title")).toBe("C:\\Users");
+    });
 
     await userEvent.click(screen.getByRole("button", { name: "本地磁盘 (C:)" }));
 
@@ -244,7 +248,9 @@ describe("面包屑溢出（票 177）", () => {
 
     const current = await screen.findByText("Users");
     expect(current.getAttribute("aria-current")).toBe("location");
-    expect(current.getAttribute("title")).toBe("C:\\Users");
+    await waitFor(() => {
+      expect(current.getAttribute("title")).toBe("C:\\Users");
+    });
     expect(screen.queryByRole("button", { name: "本地磁盘 (C:)" })).toBeNull();
     expect(screen.getByRole("button", { name: "已折叠 1 级上级目录" })).toBeDefined();
     restore();
