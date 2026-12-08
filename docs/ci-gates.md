@@ -217,3 +217,53 @@ Actions → Perf Nightly → Run workflow → update_baseline = true
 - **托管 runner 的 `TEMP` 可能是 8.3 短名**（`C:\Users\RUNNER~1\…`），而回收站 `$I`
   记录的是长名。`locate()` 以「父目录 canonicalize + 文件名」做路径形态归一，
   8.3 / verbatim 都能命中（有单测）；否则撤销会把刚删的文件误报成「回收站里找不到」。
+
+## 8. 发布链（Release，票 #199）
+
+`.github/workflows/release.yml` 管「包能不能发」；真机「装上升级后能不能起来」归 #202，两段都要有。
+
+**触发**：
+
+- `push` tag `v*` → 完整链（build + publish）。
+- `workflow_dispatch` 三档：`dry-run`（构建 + 校验 + `latest.json` 预览，不创建 Release）、`stage`（上传 draft，不翻 feed）、`publish-only`（复用已有 draft 资产，只重跑发布 / 翻 feed）。
+
+**顺序（不可调换）**：
+
+1. `prepare`：tag 与 `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 三处版本一致（`tools/release/check-version.mjs`）；git-cliff `--latest` 生成唯一一份 notes。
+2. `build`（windows-latest）：`pnpm tauri build --ci` 产 NSIS `-setup.exe` 与 `.sig`；`tools/release/verify-release-artifacts.ps1` 做硬校验：
+   - 缺 `.sig` / 空文件 / 体积异常 → 红；
+   - 安装包文件名版本与 tag 不一致 → 红；
+   - `.sig` 用 `tauri.conf.json` 公钥验签不过 / keyId 不符 → 红；
+   - 发布二进制在**没有 vite（1420 端口空闲）**的环境里必须渲染出真实界面，Chromium 错误页（`ERR_CONNECTION_REFUSED` / `无法访问此页面`）或空白页 → 红；
+   - 产出 `SHA256SUMS.txt` 与 `release-artifacts.json`。
+3. `publish`：创建 **draft** → 上传资产 → 回读 SHA256 → notes 与 Release body 逐字一致（`compare-notes.mjs`）→ **最后一步** `gh release edit --draft=false --latest` 翻 feed；翻完用 `compare-latest-json.mjs` 比对 `releases/latest/download/latest.json`，并确认安装包 URL 可下载（HTTP 200）。
+
+`releases/latest` 只解析非 draft / 非 prerelease 的 Release，所以 draft 阶段对已装用户不可见；中途失败最多留下 draft。重跑恢复：
+
+```bash
+gh workflow run release.yml --ref main -f tag=v0.1.1 -f mode=publish-only
+```
+
+**密钥**：`TAURI_SIGNING_PRIVATE_KEY`（base64 私钥文件内容）进 GitHub Secrets；当前密钥无密码，故 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 可不配。托管与离线备份记录见 `docs/reports/release-key-custody.md`，决策见 ADR-0004。私钥不得出现在日志 / artifact / job summary。
+
+**版本 / tag**：只接受稳定 `vX.Y.Z`；发版前三处版本一起改，`node tools/release/check-version.mjs --tag vX.Y.Z` 必须通过。首个发布 tag 为 `v0.1.1`。
+
+**本地可先跑的门禁**（不需要 GitHub）：
+
+```powershell
+# 1) gate 负例自测（缺 .sig / 空文件 / 版本不符 / keyId 不符 / 通过路径）
+./tools/release/verify-release-artifacts.ps1 -SelfTest
+
+# 2) 页面判定自测（真实 UI / 错误页 / 空白 / 元素过少）
+./tools/release/verify-release-binary.ps1 -SelfTest
+
+# 3) 对本地构建产物做完整校验（需先把 1420 上的 vite 停掉）
+pnpm tauri build --ci   # 需 TAURI_SIGNING_PRIVATE_KEY
+./tools/release/verify-release-artifacts.ps1 `
+  -Tag v0.1.1 `
+  -SetupPath src-tauri/target/release/bundle/nsis/BuddyX_0.1.1_x64-setup.exe `
+  -SignaturePath src-tauri/target/release/bundle/nsis/BuddyX_0.1.1_x64-setup.exe.sig `
+  -ExePath src-tauri/target/release/buddyx.exe
+```
+
+发布链**不替代** PR 的四道 required checks；tag 只能打在四道全绿的 main 上。发布链也不降低 / 不绕过性能门禁。

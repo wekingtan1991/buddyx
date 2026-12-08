@@ -91,5 +91,13 @@ export default tseslint.config(
     },
   },
 
+  {
+    // 票 #199：发布链脚本跑在 Node 里
+    files: ["tools/release/**/*.mjs"],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+
   prettier,
 );

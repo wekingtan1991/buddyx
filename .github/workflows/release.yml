@@ -1,14 +1,21 @@
-# Release / CHANGELOG —— tag 触发（票 #36，产物形态遵循 ADR-0004）
+# Release —— 完整发布链（票 #199；产物形态遵循 ADR-0004）
 #
-# 本工作流只落 CHANGELOG 生成链路：
-#   - Release notes = git-cliff --latest（该 tag 段落，cliff.toml 按 scope 分节）
-#   - 全量 CHANGELOG.md 作为 Release 资产挂 GitHub Releases
-#   - CHANGELOG.md 不提交进仓库（main 禁直推，以 Release 资产为准）
-# NSIS 安装包与 latest.json 属 ADR-0004 的「完整 Release CI」（签名 → 产物 → latest.json），
-# 待代码签名方案拍板后在 release 步骤中补挂安装包资产。
+# 目标：tag → Windows 构建（NSIS + .sig）→ 硬校验 → latest.json → draft → 最后翻 feed。
 #
-# workflow_dispatch = 干跑：生成 notes 与 CHANGELOG、写进 job summary 并挂 artifact，
-# 不创建 Release——验收「生成器在跑」可以不砍 tag 直接验证。
+# 关键顺序（不可调换）：
+#   1. prepare：版本 / tag 一致性、notes 单一真相源（git-cliff --latest）
+#   2. build  ：pnpm tauri build（带 updater 私钥）→ 产物校验（缺 .sig / 空文件 /
+#               版本不符 / 验签不过 / 发布二进制渲染自检）→ 生成 latest.json 预览
+#   3. publish：先建 draft 并上传资产 → 回读校验 → notes 与 body 逐字一致 →
+#               **最后一步**才 --draft=false 翻 feed
+#
+# workflow_dispatch 三种模式：
+#   dry-run     构建 + 校验 + latest.json 预览，不创建 Release（验收干跑）
+#   stage       构建 + 校验 + 上传到 draft，不翻 feed（用于发版前预演 / 失败恢复）
+#   publish-only 不构建，复用已有 draft 资产，只重跑发布 / 翻 feed 步
+#
+# 私钥：TAURI_SIGNING_PRIVATE_KEY（GitHub Secret，base64 密钥文件内容）。
+# 密码为空时可不配 TAURI_SIGNING_PRIVATE_KEY_PASSWORD；永不出现在日志 / artifact。
 name: Release
 
 on:
@@ -16,23 +23,44 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布 tag（vX.Y.Z）。dry-run 留空时按仓库版本推导；stage/publish-only 必须已存在"
+        required: false
+        type: string
+      mode:
+        description: "dry-run=只预览；stage=只上传 draft；publish-only=只重跑发布/翻 feed"
+        required: true
+        type: choice
+        options:
+          - dry-run
+          - stage
+          - publish-only
+        default: dry-run
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   # Release 创建到一半不取消，宁可排队
   cancel-in-progress: false
 
 permissions:
-  contents: write # 创建 Release 与上传资产
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: release
+  prepare:
+    name: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      mode: ${{ steps.meta.outputs.mode }}
+      commit: ${{ steps.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
-        # git-cliff 需要完整提交历史与全部 tag
         with:
           fetch-depth: 0
 
@@ -40,36 +68,405 @@ jobs:
         with:
           version: 12
 
-      # 版本钉死：与本地验收（2.14.2）同一版本，避免 dlx 拉新版改变输出
-      - name: 生成全量 CHANGELOG.md
-        run: pnpm dlx git-cliff@2.14.2 --output CHANGELOG.md
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
 
-      - name: 生成该版本 Release notes
-        run: pnpm dlx git-cliff@2.14.2 --latest --strip header > release-notes.md
-
-      - name: 创建 GitHub Release（tag 推送时）
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            CHANGELOG.md \
-            --title "$GITHUB_REF_NAME" \
-            --notes-file release-notes.md
-
-      - name: 干跑——notes 写入 job summary（手动触发时）
-        if: github.event_name == 'workflow_dispatch'
+      - name: 解析 tag / 模式 / 版本
+        id: meta
         shell: bash
         run: |
-          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
 
-      - name: 干跑产物
-        if: github.event_name == 'workflow_dispatch'
+          mode="${{ inputs.mode || 'dry-run' }}"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            mode="publish"
+            tag="${{ github.ref_name }}"
+          else
+            tag="${{ inputs.tag }}"
+          fi
+
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+
+          tag_exists=false
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            # tag 存在就按 tag 的 commit 生成 notes / 构建；dispatch 不能落在分支 tip 上。
+            git checkout --detach "$tag"
+            tag_exists=true
+          elif [ "$mode" != "dry-run" ]; then
+            echo "::error::tag $tag 不存在；stage/publish-only 需要先打 tag"
+            exit 1
+          fi
+
+          node tools/release/check-version.mjs --tag "$tag"
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "tag_exists=$tag_exists" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: 生成 notes（notes 单一真相源）
+        if: steps.meta.outputs.mode != 'publish-only'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.meta.outputs.tag_exists }}" = "true" ]; then
+            # HEAD 已切到 tag：--current 只取该 tag 的提交，避免 stage 旧 tag 时
+            # 被 --latest 带到仓库里更新的 tag 上。
+            pnpm dlx git-cliff@2.14.2 --current --strip header | sed '/./,$!d' > release-notes.md
+          else
+            pnpm dlx git-cliff@2.14.2 --latest --strip header | sed '/./,$!d' > release-notes.md
+          fi
+          if [ ! -s release-notes.md ]; then
+            echo "::error::release notes 为空；检查 tag / cliff.toml"
+            exit 1
+          fi
+          wc -c release-notes.md
+
+      - name: 上传 notes 给 build
+        if: steps.meta.outputs.mode != 'publish-only'
         uses: actions/upload-artifact@v4
         with:
-          name: changelog-dry-run
-          path: |
-            CHANGELOG.md
-            release-notes.md
+          name: release-notes
+          path: release-notes.md
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+
+  build:
+    name: build
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'publish-only'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 切到待发布 commit
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git checkout --detach "$TAG"
+          fi
+          echo "build commit=$(git rev-parse HEAD)"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: 预检签名私钥（不打印内容）
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "缺少 TAURI_SIGNING_PRIVATE_KEY；按 ADR-0004 先把它写进 GitHub Secrets，禁止发布未签名 updater 产物。"
+          }
+          Write-Output "签名私钥已就位（长度 $($env:TAURI_SIGNING_PRIVATE_KEY.Length) 字符）"
+
+      - name: 构建 NSIS + updater 签名
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pnpm tauri build --ci
+          if ($LASTEXITCODE -ne 0) { throw "pnpm tauri build 失败（exit $LASTEXITCODE）" }
+
+      - name: 定位产物
+        id: artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          if (-not (Test-Path -LiteralPath $nsisDir)) { throw "找不到 NSIS 输出目录：$nsisDir" }
+          $pattern = "_$([regex]::Escape($env:VERSION))_x64-setup\.exe$"
+          $setups = @(Get-ChildItem -LiteralPath $nsisDir -Filter "*-setup.exe" -File | Where-Object { $_.Name -match $pattern })
+          if ($setups.Count -ne 1) {
+            throw "NSIS 目录中与版本 $env:VERSION 匹配的 *-setup.exe 应有且仅有 1 个，实际 $($setups.Count) 个"
+          }
+          $setup = $setups[0]
+          $sig = "$($setup.FullName).sig"
+          if (-not (Test-Path -LiteralPath $sig)) {
+            throw "缺少 updater 签名文件：$sig（检查 createUpdaterArtifacts 与私钥）"
+          }
+          $exe = "src-tauri/target/release/buddyx.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "找不到发布二进制：$exe" }
+
+          "setup_path=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "sig_path=$sig" >> $env:GITHUB_OUTPUT
+          "setup_name=$($setup.Name)" >> $env:GITHUB_OUTPUT
+          "exe_path=$((Resolve-Path -LiteralPath $exe).Path)" >> $env:GITHUB_OUTPUT
+          Get-Item -LiteralPath $setup.FullName, $sig, $exe | Select-Object Name, Length
+
+      - name: 产物硬校验（版本 / 缺 .sig / 空文件 / 验签 / 渲染自检）
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SETUP_PATH: ${{ steps.artifacts.outputs.setup_path }}
+          SIG_PATH: ${{ steps.artifacts.outputs.sig_path }}
+          EXE_PATH: ${{ steps.artifacts.outputs.exe_path }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $params = @{
+            Tag              = $env:TAG
+            SetupPath        = $env:SETUP_PATH
+            SignaturePath    = $env:SIG_PATH
+            ExePath          = $env:EXE_PATH
+            CommitSha        = $env:COMMIT_SHA
+            RunUrl           = $env:RUN_URL
+            ResultJsonPath   = "release-artifacts.json"
+            SumsPath         = "SHA256SUMS.txt"
+          }
+          ./tools/release/verify-release-artifacts.ps1 @params
+
+      - name: 生成 latest.json（notes 逐字回读 gate）
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SIG_PATH: ${{ steps.artifacts.outputs.sig_path }}
+          SETUP_NAME: ${{ steps.artifacts.outputs.setup_name }}
+        run: |
+          node tools/release/make-latest-json.mjs `
+            --version "$env:VERSION" `
+            --tag "$env:TAG" `
+            --notes release-notes.md `
+            --signature "$env:SIG_PATH" `
+            --asset "$env:SETUP_NAME" `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --out latest.json `
+            --check
+          if ($LASTEXITCODE -ne 0) { throw "latest.json 生成失败" }
+
+          $hash = (Get-FileHash -LiteralPath latest.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::AppendAllText(
+            "SHA256SUMS.txt",
+            "$hash  latest.json`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: 组装发布载荷
+        shell: pwsh
+        env:
+          SETUP_PATH: ${{ steps.artifacts.outputs.setup_path }}
+          SIG_PATH: ${{ steps.artifacts.outputs.sig_path }}
+        run: |
+          New-Item -ItemType Directory -Path release-payload -Force | Out-Null
+          Copy-Item -LiteralPath $env:SETUP_PATH -Destination release-payload
+          Copy-Item -LiteralPath $env:SIG_PATH -Destination release-payload
+          Copy-Item -LiteralPath latest.json, release-notes.md, release-artifacts.json, SHA256SUMS.txt -Destination release-payload
+          foreach ($extra in @("release-artifacts.selfcheck.json", "release-artifacts.selfcheck.png")) {
+            if (Test-Path -LiteralPath $extra) { Copy-Item -LiteralPath $extra -Destination release-payload }
+          }
+          Get-ChildItem -LiteralPath release-payload | Select-Object Name, Length
+
+      - name: 干跑摘要
+        if: needs.prepare.outputs.mode == 'dry-run'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          "## Release dry-run（未创建 Release）" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- tag: ``$env:TAG``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- version: ``$env:VERSION``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "### latest.json 预览" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-Content -LiteralPath latest.json | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "### SHA256SUMS" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-Content -LiteralPath SHA256SUMS.txt | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: 上传发布载荷
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-payload
+          path: release-payload/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish
+    needs: [prepare, build]
+    if: |
+      always() &&
+      needs.prepare.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      needs.prepare.outputs.mode != 'dry-run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      MODE: ${{ needs.prepare.outputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.mode != 'publish-only'
+        with:
+          name: release-payload
+          path: payload
+
+      - name: 复用已有 draft 资产（publish-only）
+        if: needs.prepare.outputs.mode == 'publish-only'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --json isDraft > release-state.json; then
+            echo "::error::release $TAG 不存在；先跑 stage 或完整 publish 构建"
+            exit 1
+          fi
+          mkdir -p payload
+          gh release download "$TAG" --dir payload --clobber
+          for required in release-notes.md latest.json SHA256SUMS.txt; do
+            if [ ! -f "payload/$required" ]; then
+              echo "::error::draft $TAG 缺少资产 $required，无法只重跑发布步"
+              exit 1
+            fi
+          done
+          ls -la payload
+
+      - name: 创建 / 复用 draft（feed 未翻）
+        id: draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft,body > release-state.json 2>/dev/null; then
+            is_draft="$(jq -r .isDraft release-state.json)"
+            if [ "$is_draft" != "true" ]; then
+              echo "release $TAG 已经发布。"
+              echo "already_published=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "release $TAG 已是 draft，复用。"
+              echo "already_published=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            if [ "$MODE" = "publish-only" ]; then
+              echo "::error::publish-only 找不到 draft release $TAG"
+              exit 1
+            fi
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --notes-file payload/release-notes.md
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 上传资产（draft）
+        if: steps.draft.outputs.already_published != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" payload/* --clobber
+
+      - name: 回读校验上传资产（SHA256）
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf verify
+          mkdir -p verify
+          gh release download "$TAG" --dir verify --clobber
+          (cd verify && sha256sum -c SHA256SUMS.txt)
+          echo "上传资产回读 SHA256 全部一致。"
+
+      - name: notes 与 Release body 逐字一致 gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json body --jq .body > release-body.txt
+          node tools/release/compare-notes.mjs --notes payload/release-notes.md --body release-body.txt
+
+      - name: stage —— 只停在 draft，不翻 feed
+        if: needs.prepare.outputs.mode == 'stage'
+        shell: bash
+        run: |
+          set -euo pipefail
+          feed="https://github.com/${GH_REPO}/releases/latest/download/latest.json"
+          if curl -fsSL "$feed" -o feed.json; then
+            if python -c "import json,sys; d=json.load(open('feed.json')); sys.exit(0 if d.get('version') == '$VERSION' else 1)"; then
+              echo "::error::draft $TAG 已经出现在 latest feed；说明 feed 提前翻车"
+              exit 1
+            fi
+            echo "feed 仍指向旧版本（draft 未生效），符合预期。"
+          else
+            echo "当前没有 latest feed（首次发版），符合预期。"
+          fi
+          echo "## Release staged（未翻 feed）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tag: \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- draft 资产已上传并回读校验；feed 未翻转。" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 最后一步——翻 feed
+        if: needs.prepare.outputs.mode != 'stage'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=false --latest
+
+          feed="https://github.com/${GH_REPO}/releases/latest/download/latest.json"
+          for attempt in $(seq 1 150); do
+            if curl -fsSL -H "Cache-Control: no-cache" "$feed" -o feed.json; then
+              if node tools/release/compare-latest-json.mjs --expected payload/latest.json --actual feed.json; then
+                break
+              fi
+            fi
+            if [ "$attempt" -eq 150 ]; then
+              echo "::error::300 秒内 latest feed 未指向本次发布"
+              exit 1
+            fi
+            sleep 2
+          done
+
+          url="$(node -p "require('./feed.json').platforms['windows-x86_64'].url")"
+          code="$(curl -fsSL -o /dev/null -w "%{http_code}" "$url")"
+          if [ "$code" != "200" ]; then
+            echo "::error::feed 指向的安装包不可下载（HTTP $code）：$url"
+            exit 1
+          fi
+
+          echo "## Release published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tag: \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- version: \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- feed: $feed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 安装包可下载：HTTP $code" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 资产 SHA256 见 \`SHA256SUMS.txt\`" >> "$GITHUB_STEP_SUMMARY"
