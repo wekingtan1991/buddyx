@@ -113,6 +113,15 @@ jobs:
       # debug 构建：验证完整打包链路（前端构建 + Rust 编译 + 资源嵌入），不产出安装包
       - run: pnpm tauri build --debug --no-bundle
 
+      # 票 #199：发布 gate 的负例自测（不启应用，秒级）。缺 .sig / 空文件 /
+      # 版本不符 / keyId 不符 / 页面错误页判定都在这里先红，避免发布日才发现 gate 失效。
+      - name: 发布 gate 自测（#199）
+        shell: pwsh
+        run: |
+          node tools/release/check-version.mjs
+          ./tools/release/verify-release-binary.ps1 -SelfTest
+          ./tools/release/verify-release-artifacts.ps1 -SelfTest
+
       - uses: actions/upload-artifact@v4
         with:
           name: buddyx-debug-exe
