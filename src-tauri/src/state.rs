@@ -1,6 +1,10 @@
 //! Tauri 托管状态。
 
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use tauri_plugin_updater::Update;
+use tokio::sync::oneshot;
 
 use crate::commands::operations::OperationRegistry;
 use crate::contract::DirTarget;
@@ -26,6 +30,8 @@ pub struct AppState {
     pub staging: Arc<StagingArea>,
     /// 拖拽路径句柄注册表：外部拖入 / 拖出的路径中转，按窗口隔离 + LRU（票 #206）。
     pub drag: Arc<DragPathRegistry>,
+    /// 更新会话（票 #198）：pending update、下载字节与取消通道全在 Rust 侧。
+    pub update: Arc<UpdateSession>,
     /// 启动参数 `--open` 指定的初始目录（票 #72）；`None` 时用默认首页。
     ///
     /// 由 `lib::startup_target` 通过地址栏同一条解析路径得到，已是可信目标。
@@ -86,6 +92,7 @@ impl AppState {
             undo,
             staging,
             drag: Arc::new(DragPathRegistry::new()),
+            update: Arc::new(UpdateSession::default()),
             startup_target,
             no_entry_icons: false,
         }
@@ -113,5 +120,38 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self::new(None)
+    }
+}
+
+/// 三段更新命令的会话态：只在进程内有效，重启即清（撤销栈同样会话内）。
+///
+/// `check` 铸造 pending update，`download` 拿它取字节，`install` 消费字节；
+/// 三者分开调用，绝不合并成 `downloadAndInstall()`（票 #198）。
+pub struct UpdateSession {
+    pub pending: Mutex<Option<Update>>,
+    pub downloaded: Mutex<Option<Vec<u8>>>,
+    /// 下载取消信号；发送即让 `tokio::select!` 丢弃下载 future。
+    pub cancel: Mutex<Option<oneshot::Sender<()>>>,
+    /// Windows 安装器启动后应用会被强制退出；置位后不再写失败留痕。
+    pub exiting: Arc<AtomicBool>,
+}
+
+impl Default for UpdateSession {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            downloaded: Mutex::new(None),
+            cancel: Mutex::new(None),
+            exiting: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl UpdateSession {
+    /// 开一轮新检查：丢弃上一次的 update / 字节与残留取消信号。
+    pub fn reset(&self) {
+        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.downloaded.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 }

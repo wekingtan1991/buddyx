@@ -150,6 +150,23 @@ define_ipc_surface![
         "update_app_preferences",
         commands::settings::update_app_preferences,
         ["preferences"]
+    ),
+    ("check_update", commands::updater::check_update, []),
+    (
+        "download_update",
+        commands::updater::download_update,
+        ["onEvent"]
+    ),
+    ("install_update", commands::updater::install_update, []),
+    (
+        "cancel_update_download",
+        commands::updater::cancel_update_download,
+        []
+    ),
+    (
+        "take_update_failure",
+        commands::updater::take_update_failure,
+        []
     )
 ];
 
@@ -195,6 +212,10 @@ pub fn run() {
     let drag_registry = Arc::clone(&app_state.drag);
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
+        // 更新器插件提供配置与 `app.updater_builder()`；三段命令在 commands::updater。
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // process 插件保留给「装完自动重启」的兜底路径；NSIS 的 `/R` 是主路径。
+        .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .append_invoke_initialization_script(icon_bootstrap)
         .setup(move |app| {

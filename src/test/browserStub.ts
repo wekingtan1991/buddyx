@@ -32,6 +32,9 @@ import type {
   ClipboardCopyOutcome,
   UndoOutcome,
   UndoState,
+  UpdateCheckResult,
+  UpdateDownloadEvent,
+  UpdateFailure,
 } from "../ipc/contract";
 import type { IpcClient } from "../ipc/client";
 import { isTerminalTransactionState, requestEntryCount } from "../features/browser/browserState";
@@ -458,6 +461,68 @@ export class StubIpcClient implements IpcClient {
       return Promise.reject(Object.assign(new Error(this.failOpen.messageKey), this.failOpen));
     }
     return Promise.resolve(this.openOutcomes.shift() ?? { result: "opened" });
+  }
+
+  // ── 票 #198：更新三段命令的测试替身 ─────────────────────────────
+
+  /** 检查结果队列：空队默认无更新。 */
+  updateCheckOutcome: UpdateCheckResult = { status: "upToDate" };
+  failUpdateCheck: IpcError | null = null;
+  readonly updateCheckCalls: number[] = [];
+  /** 下载命令收到的 Channel 回调；测试通过 `emitUpdateDownload` 推事件。 */
+  updateDownloadListener: ((event: UpdateDownloadEvent) => void) | null = null;
+  readonly updateDownloadCalls: number[] = [];
+  failUpdateDownload: IpcError | null = null;
+  readonly updateCancelCalls: number[] = [];
+  readonly updateInstallCalls: number[] = [];
+  failUpdateInstall: IpcError | null = null;
+  /** 启动期读回的失败留痕；缺省无。 */
+  updateFailure: UpdateFailure | null = null;
+
+  checkUpdate(): Promise<UpdateCheckResult> {
+    this.updateCheckCalls.push(Date.now());
+    if (this.failUpdateCheck) {
+      return Promise.reject(
+        Object.assign(new Error(this.failUpdateCheck.messageKey), this.failUpdateCheck),
+      );
+    }
+    return Promise.resolve(this.updateCheckOutcome);
+  }
+
+  downloadUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
+    this.updateDownloadCalls.push(Date.now());
+    this.updateDownloadListener = onEvent;
+    if (this.failUpdateDownload) {
+      return Promise.reject(
+        Object.assign(new Error(this.failUpdateDownload.messageKey), this.failUpdateDownload),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  emitUpdateDownload(event: UpdateDownloadEvent): void {
+    this.updateDownloadListener?.(event);
+  }
+
+  cancelUpdateDownload(): Promise<void> {
+    this.updateCancelCalls.push(Date.now());
+    return Promise.resolve();
+  }
+
+  installUpdate(): Promise<void> {
+    this.updateInstallCalls.push(Date.now());
+    if (this.failUpdateInstall) {
+      return Promise.reject(
+        Object.assign(new Error(this.failUpdateInstall.messageKey), this.failUpdateInstall),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  takeUpdateFailure(): Promise<UpdateFailure | null> {
+    const failure = this.updateFailure;
+    this.updateFailure = null;
+    return Promise.resolve(failure);
   }
 
   private mutationResult(

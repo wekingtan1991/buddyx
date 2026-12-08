@@ -14,6 +14,7 @@ import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { OperationPanel } from "./components/OperationPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SplitPanes } from "./components/SplitPanes";
@@ -30,8 +31,10 @@ import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { DEFAULT_LANGUAGE } from "./i18n";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "./features/browser/viewMode";
 import { useAppPreferences } from "./features/settings/useAppPreferences";
+import { updateFailureMessageKey } from "./features/update/updateState";
+import { useUpdateFlow } from "./features/update/useUpdateFlow";
 import { ipcClient, type IpcClient } from "./ipc/client";
-import type { AppPreferences, IpcError } from "./ipc/contract";
+import type { AppPreferences, IpcError, UpdateFailure } from "./ipc/contract";
 import { fallbackMessageKey } from "./ipc/errors";
 import "./App.css";
 
@@ -40,6 +43,8 @@ interface AppProps {
   client?: IpcClient;
   /** main 启动期读回的偏好；缺省用默认值（测试无需走启动 IPC）。 */
   initialPreferences?: AppPreferences;
+  /** main 启动期读回并清除的更新失败留痕；提示一次即清。 */
+  initialUpdateFailure?: UpdateFailure | null;
 }
 
 /** 提示条最多列出的条目数，避免一次撤销几十项把界面撑爆。 */
@@ -58,12 +63,16 @@ function findPaneRow(tabId: string, index: number): HTMLElement | null {
   return findPaneList(tabId)?.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? null;
 }
 
-function App({ client = ipcClient, initialPreferences }: AppProps) {
+function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: AppProps) {
   const { t, i18n } = useTranslation();
   const preferencesController = useAppPreferences(client, initialPreferences);
   const preferences = preferencesController.preferences;
   const browser = useDirectoryBrowser(client, preferences.defaultSort);
   const { onKeyDown } = browser;
+  const updateFlow = useUpdateFlow(client);
+  const [startupUpdateFailure, setStartupUpdateFailure] = useState<UpdateFailure | null>(
+    initialUpdateFailure ?? null,
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 测试或宿主可在偏好读回前切语言；那次显式切换优先于磁盘默认值。 */
   const languageTouchedRef = useRef(false);
@@ -236,7 +245,13 @@ function App({ client = ipcClient, initialPreferences }: AppProps) {
     const handler = (event: KeyboardEvent) => {
       // 对话框与右键菜单各有键盘处理：暂停文件列表的全局快捷键，避免弹窗时
       // Delete 又触发一次删除、菜单打开时方向键又驱动列表（票 #68 评审提示）。
-      if (settingsOpen || browser.conflictPrompt || browser.permanentDeletePrompt || contextMenu) {
+      if (
+        settingsOpen ||
+        updateFlow.open ||
+        browser.conflictPrompt ||
+        browser.permanentDeletePrompt ||
+        contextMenu
+      ) {
         return;
       }
       if (browser.onContextMenuKeyDown(event)) {
@@ -254,7 +269,15 @@ function App({ client = ipcClient, initialPreferences }: AppProps) {
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [browser, contextMenu, onKeyDown, openContextMenuAtCursor, settingsOpen, viewMode]);
+  }, [
+    browser,
+    contextMenu,
+    onKeyDown,
+    openContextMenuAtCursor,
+    settingsOpen,
+    updateFlow.open,
+    viewMode,
+  ]);
 
   // 切标签 / 切栏时收起菜单。右键非活动栏会先 activate，那一次不算「切走」。
   useEffect(() => {
@@ -430,6 +453,15 @@ function App({ client = ipcClient, initialPreferences }: AppProps) {
         <NoticeToast notice={browser.notice} onDismiss={browser.dismissNotice} />
       ) : null}
 
+      {startupUpdateFailure ? (
+        <Toast
+          tone="danger"
+          title={t(updateFailureMessageKey(startupUpdateFailure.stage))}
+          dismissLabel={t("browser.notice.dismiss")}
+          onDismiss={() => setStartupUpdateFailure(null)}
+        />
+      ) : null}
+
       {operation ? (
         <OperationPanel
           operation={operation}
@@ -520,7 +552,23 @@ function App({ client = ipcClient, initialPreferences }: AppProps) {
         preferences={preferences}
         onChange={updatePreferences}
         onClose={() => setSettingsOpen(false)}
+        onCheckUpdate={() => {
+          setSettingsOpen(false);
+          void updateFlow.check();
+        }}
       />
+
+      {updateFlow.open ? (
+        <UpdateDialog
+          state={updateFlow.state}
+          installBlocked={browser.operations.some((operation) => operation.canCancel)}
+          onClose={updateFlow.close}
+          onDownload={() => void updateFlow.download()}
+          onCancelDownload={() => void updateFlow.cancel()}
+          onInstall={() => void updateFlow.install()}
+          onRetry={() => void updateFlow.check()}
+        />
+      ) : null}
     </div>
   );
 }

@@ -571,6 +571,35 @@ export interface CreateFolderRequest {
   name: string;
 }
 
+/** 更新检查结果（票 #198）：无更新时明确回 `upToDate`，不静默。 */
+export interface UpdateCheckResult {
+  status: UpdateAvailability;
+  /** 仅 `available` 时给出；版本号是纯文本。 */
+  version?: string;
+  /** RFC 3339 日期字符串。 */
+  date?: string;
+  /** 更新说明，纯文本；前端不按 HTML 渲染。 */
+  notes?: string;
+}
+
+export type UpdateAvailability = "upToDate" | "available";
+
+/** 下载进度事件：只带计数，没有下载物路径（§7 路径红线）。 */
+export interface UpdateDownloadEvent {
+  kind: UpdateDownloadEventKind;
+  downloaded: number;
+  total?: number;
+}
+
+export type UpdateDownloadEventKind = "started" | "progress" | "finished";
+
+/** 失败留痕：下次启动读一次并清除；只记分类，不带原始错误文本。 */
+export interface UpdateFailure {
+  stage: UpdateFailureStage;
+}
+
+export type UpdateFailureStage = "check" | "download" | "install" | "operationActive";
+
 export type IpcErrorCode =
   "CONTRACT_VIOLATION" | "NOT_IMPLEMENTED" | "NOT_FOUND" | "ACCESS_DENIED" | "IO_ERROR";
 

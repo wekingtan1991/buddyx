@@ -17,7 +17,9 @@ use buddyx_lib::contract::{
     RenameRequest, RestoreRename, RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS,
     STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, SourceSelectionRequest,
     StartDragAccepted, StorageMedium, ThemePreference, TransactionState, UNDO_STEP_MAX_BYTES,
-    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, ViewModePreference, ViewRange,
+    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult,
+    UpdateDownloadEvent, UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage,
+    ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -58,6 +60,9 @@ const IPC_ERROR_FIXTURE: &str = include_str!("fixtures/ipc_error.json");
 const CONFLICT_PROBE_FIXTURE: &str = include_str!("fixtures/conflict_probe.json");
 const DELETE_PROBE_FIXTURE: &str = include_str!("fixtures/delete_probe.json");
 const APP_PREFERENCES_FIXTURE: &str = include_str!("fixtures/app_preferences.json");
+const UPDATE_CHECK_RESULT_FIXTURE: &str = include_str!("fixtures/update_check_result.json");
+const UPDATE_DOWNLOAD_EVENT_FIXTURE: &str = include_str!("fixtures/update_download_event.json");
+const UPDATE_FAILURE_FIXTURE: &str = include_str!("fixtures/update_failure.json");
 
 fn sample_request() -> DirListingRequest {
     DirListingRequest {
@@ -1227,6 +1232,76 @@ use buddyx_lib::{
     reflected_command_arguments, reflected_command_names,
 };
 
+fn sample_update_check_result() -> UpdateCheckResult {
+    UpdateCheckResult {
+        status: UpdateAvailability::Available,
+        version: Some("0.2.0".to_owned()),
+        date: Some("2026-12-08T09:30:00Z".to_owned()),
+        notes: Some("新增更新器与设置入口。".to_owned()),
+    }
+}
+
+fn sample_update_download_event() -> UpdateDownloadEvent {
+    UpdateDownloadEvent {
+        kind: UpdateDownloadEventKind::Progress,
+        downloaded: 1024,
+        total: Some(4096),
+    }
+}
+
+fn sample_update_failure() -> UpdateFailure {
+    UpdateFailure {
+        stage: UpdateFailureStage::Download,
+    }
+}
+
+#[test]
+fn update_check_result_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_update_check_result()).expect("可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        UPDATE_CHECK_RESULT_FIXTURE,
+        "update_check_result.json",
+    );
+}
+
+#[test]
+fn update_download_event_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_update_download_event()).expect("可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        UPDATE_DOWNLOAD_EVENT_FIXTURE,
+        "update_download_event.json",
+    );
+}
+
+#[test]
+fn update_failure_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_update_failure()).expect("可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        UPDATE_FAILURE_FIXTURE,
+        "update_failure.json",
+    );
+}
+
+#[test]
+fn update_payloads_carry_no_local_paths() {
+    for value in [
+        serde_json::to_value(sample_update_check_result()).expect("可序列化"),
+        serde_json::to_value(sample_update_download_event()).expect("可序列化"),
+        serde_json::to_value(sample_update_failure()).expect("可序列化"),
+    ] {
+        let text = value.to_string();
+        for forbidden in ["path", "filePath", "absolutePath", "\\\\", "C:"] {
+            assert!(
+                !text.contains(forbidden),
+                "更新契约不得夹带路径字段或路径字符串：{text}"
+            );
+        }
+    }
+}
+
 const IPC_COMMANDS_FIXTURE: &str = include_str!("fixtures/ipc_commands.json");
 const ENUM_TAGS_FIXTURE: &str = include_str!("fixtures/enum_tags.json");
 
@@ -1239,7 +1314,8 @@ fn fixture_object(text: &str) -> serde_json::Map<String, serde_json::Value> {
 }
 
 /// Tauri 注入的参数键：前端不传，比对时从反射结果里剔除。
-const INJECTED_ARGUMENTS: &[&str] = &["state", "window", "app", "watch"];
+/// `settings` 是 store 服务的 State 注入（票 #198），与 state/app 同性质：前端不传。
+const INJECTED_ARGUMENTS: &[&str] = &["state", "window", "app", "watch", "settings"];
 
 #[test]
 fn ipc_command_names_match_snapshot() {
@@ -1410,6 +1486,20 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
             enum_tags!(
                 FailureKind: PathTooLong, FileLocked, AccessDenied, NameConflict, IoError,
                 DirectoryNotEmpty, NotInTrash, NotInStaging, NeedsPermanentConfirmation
+            ),
+        ),
+        (
+            "UpdateAvailability".to_owned(),
+            enum_tags!(UpdateAvailability: UpToDate, Available),
+        ),
+        (
+            "UpdateDownloadEventKind".to_owned(),
+            enum_tags!(UpdateDownloadEventKind: Started, Progress, Finished),
+        ),
+        (
+            "UpdateFailureStage".to_owned(),
+            enum_tags!(
+                UpdateFailureStage: Check, Download, Install, OperationActive
             ),
         ),
     ])

@@ -22,10 +22,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 # 稳定版设置存储插件（ADR-0001 禁 alpha）；只经 Rust 契约命令读写。
 tauri-plugin-store = "2.5.1"
+# 更新器与进程控制均为 2.x 稳定版（ADR-0001 / ADR-0004）；updater 要求 Rust ≥ 1.94。
+# 三段命令只走 Rust 侧，前端拿不到下载物路径（票 #198）。
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 notify = "8"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RestartManager", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com"] }
 # 票 #205：OLE 对外拖出（IDataObject / IDropSource / DoDragDrop）按官方
 # `windows` crate 接口写（票面备注拍板）；与 windows-sys 同为稳定版（ADR-0001）。

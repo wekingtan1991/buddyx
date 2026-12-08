@@ -11,13 +11,16 @@ use serde_json::Value as JsonValue;
 use tauri::Wry;
 use tauri_plugin_store::{DeserializeFn, Store};
 
-use crate::contract::{AppPreferences, IpcError};
+use crate::contract::{AppPreferences, IpcError, UpdateFailure, UpdateFailureStage};
 
 /// 存储文件相对应用数据目录的名字；只有后端知道，前端不传路径。
 pub const STORE_PATH: &str = "settings.json";
 
 /// 存储文件里唯一偏好条目的键。
 pub const PREFERENCES_KEY: &str = "preferences";
+
+/// 更新失败留痕的键（票 #198）：下次启动读一次并清除。
+pub const UPDATE_FAILURE_KEY: &str = "updateFailure";
 
 /// 设置命令的后端服务；经 Tauri `State` 注入，不跨进程暴露存储路径。
 pub struct SettingsService {
@@ -46,6 +49,37 @@ impl SettingsService {
             eprintln!("[buddyx][settings] 偏好写盘失败：{error}");
             IpcError::io_error("ipc.error.settingsSaveFailed")
         })
+    }
+
+    /// 记录一次更新失败：只有阶段分类，原始错误与路径只进本地日志。
+    pub fn record_update_failure(&self, stage: UpdateFailureStage) -> Result<(), IpcError> {
+        let value = serde_json::to_value(UpdateFailure { stage }).map_err(|error| {
+            eprintln!("[buddyx][updater] 失败留痕序列化失败：{error}");
+            IpcError::io_error("ipc.error.updateFailureSaveFailed")
+        })?;
+        self.store.set(UPDATE_FAILURE_KEY, value);
+        self.store.save().map_err(|error| {
+            eprintln!("[buddyx][updater] 失败留痕写盘失败：{error}");
+            IpcError::io_error("ipc.error.updateFailureSaveFailed")
+        })
+    }
+
+    /// 读取并清除上一次更新失败；损坏的值同样清除，避免每次启动都提示。
+    pub fn take_update_failure(&self) -> Option<UpdateFailure> {
+        let raw = self.store.get(UPDATE_FAILURE_KEY)?;
+        let failure = UpdateFailure::from_store_value(Some(&raw));
+        self.store.delete(UPDATE_FAILURE_KEY);
+        if let Err(error) = self.store.save() {
+            eprintln!("[buddyx][updater] 失败留痕清除失败：{error}");
+        }
+        failure
+    }
+}
+
+impl UpdateFailure {
+    /// 从 store 的 JSON 条目恢复失败阶段；未知阶段 / 损坏形状按「没有留痕」处理。
+    pub fn from_store_value(value: Option<&JsonValue>) -> Option<Self> {
+        value.and_then(|raw| serde_json::from_value::<Self>(raw.clone()).ok())
     }
 }
 
@@ -85,6 +119,26 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn update_failure_round_trips_and_unknown_stage_is_dropped() {
+        let value = serde_json::to_value(UpdateFailure {
+            stage: UpdateFailureStage::Download,
+        })
+        .expect("失败留痕必须可序列化");
+        assert_eq!(
+            UpdateFailure::from_store_value(Some(&value)),
+            Some(UpdateFailure {
+                stage: UpdateFailureStage::Download
+            })
+        );
+        assert_eq!(UpdateFailure::from_store_value(None), None);
+        assert_eq!(
+            UpdateFailure::from_store_value(Some(&serde_json::json!({ "stage": "unknown" }))),
+            None,
+            "未知阶段不提示，避免版本回退后反复弹同一条"
+        );
+    }
 
     #[test]
     fn missing_or_corrupt_file_uses_default_preferences() {

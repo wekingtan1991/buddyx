@@ -38,6 +38,9 @@ import operationRequestRangeFixture from "../../src-tauri/tests/fixtures/file_op
 import mutationFixture from "../../src-tauri/tests/fixtures/mutation_outcome.json";
 import undoOutcomeFixture from "../../src-tauri/tests/fixtures/undo_outcome.json";
 import undoStateFixture from "../../src-tauri/tests/fixtures/undo_state.json";
+import updateCheckResultFixture from "../../src-tauri/tests/fixtures/update_check_result.json";
+import updateDownloadEventFixture from "../../src-tauri/tests/fixtures/update_download_event.json";
+import updateFailureFixture from "../../src-tauri/tests/fixtures/update_failure.json";
 
 import {
   DEFAULT_PAGE_SIZE,
@@ -87,6 +90,12 @@ import {
   type ThemePreference,
   type UndoOutcome,
   type UndoState,
+  type UpdateAvailability,
+  type UpdateCheckResult,
+  type UpdateDownloadEvent,
+  type UpdateDownloadEventKind,
+  type UpdateFailure,
+  type UpdateFailureStage,
   type ViewModePreference,
 } from "./contract";
 
@@ -178,6 +187,23 @@ const sampleOpenEntryRequestExternal: OpenEntryRequest = {
 const sampleOpenOutcome: OpenOutcome = {
   result: "needsExternalConfirm",
   url: "https://example.com/handbook",
+};
+
+const sampleUpdateCheckResult: UpdateCheckResult = {
+  status: "available",
+  version: "0.2.0",
+  date: "2026-12-08T09:30:00Z",
+  notes: "新增更新器与设置入口。",
+};
+
+const sampleUpdateDownloadEvent: UpdateDownloadEvent = {
+  kind: "progress",
+  downloaded: 1024,
+  total: 4096,
+};
+
+const sampleUpdateFailure: UpdateFailure = {
+  stage: "download",
 };
 
 const samplePage: DirListingPage = {
@@ -490,6 +516,18 @@ describe("IPC 契约镜像", () => {
     expect(sampleOpenOutcome).toEqual(openOutcomeFixture);
   });
 
+  it("更新检查结果形状与 Rust 快照一致", () => {
+    expect(sampleUpdateCheckResult).toEqual(updateCheckResultFixture);
+  });
+
+  it("更新下载事件形状与 Rust 快照一致", () => {
+    expect(sampleUpdateDownloadEvent).toEqual(updateDownloadEventFixture);
+  });
+
+  it("更新失败留痕形状与 Rust 快照一致", () => {
+    expect(sampleUpdateFailure).toEqual(updateFailureFixture);
+  });
+
   it("文件操作请求形状与 Rust 快照一致", () => {
     expect(sampleOperationRequest).toEqual(operationRequestFixture);
   });
@@ -712,6 +750,21 @@ describe("IPC 传输表面（票 #71）", () => {
         NOT_IN_STAGING: true,
         NEEDS_PERMANENT_CONFIRMATION: true,
       } satisfies Record<FailureKind, true>,
+      UpdateAvailability: {
+        upToDate: true,
+        available: true,
+      } satisfies Record<UpdateAvailability, true>,
+      UpdateDownloadEventKind: {
+        started: true,
+        progress: true,
+        finished: true,
+      } satisfies Record<UpdateDownloadEventKind, true>,
+      UpdateFailureStage: {
+        check: true,
+        download: true,
+        install: true,
+        operationActive: true,
+      } satisfies Record<UpdateFailureStage, true>,
     };
 
     for (const [name, values] of Object.entries(tags)) {

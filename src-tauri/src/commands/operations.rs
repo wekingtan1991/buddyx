@@ -136,6 +136,16 @@ impl OperationRegistry {
         }
     }
 
+    /// 是否存在仍在进行中的 Operation（GLOSSARY：操作意图，不是 Transaction）。
+    ///
+    /// 安装更新会让 Windows 强制退出进程，撤销栈与覆盖暂存区随之清空
+    ///（ADR-0003）；安装前必须能拦住这一刻。
+    pub fn has_active(&self) -> bool {
+        self.lock_entries()
+            .values()
+            .any(|record| !record.latest.state.is_terminal())
+    }
+
     /// 操作结束后移除记录。前端已有终态快照，不再需要取消标志。
     pub fn forget(&self, id: &str) {
         self.lock_entries().remove(id);
@@ -436,6 +446,31 @@ mod tests {
             .begin("op-1", 3, OperationKind::Copy)
             .expect_err("重复 id 必须被拒");
         assert_eq!(error.code, crate::contract::IpcErrorCode::ContractViolation);
+    }
+
+    #[test]
+    fn has_active_counts_only_incomplete_operations() {
+        let registry = OperationRegistry::new();
+        assert!(!registry.has_active(), "空登记表没有进行中的 Operation");
+
+        registry
+            .begin("op-active", 1, OperationKind::Copy)
+            .expect("登记成功");
+        assert!(registry.has_active(), "刚提交的 Operation 必须拦住更新安装");
+
+        let terminal = OperationProgress {
+            operation_id: "op-active".to_owned(),
+            kind: OperationKind::Copy,
+            state: TransactionState::Completed,
+            completed: 1,
+            failed: 0,
+            total: 1,
+            current_name: String::new(),
+            failures: Vec::new(),
+            undo_degraded: false,
+        };
+        registry.update("op-active", Arc::new(terminal));
+        assert!(!registry.has_active(), "终态快照不算进行中");
     }
 
     #[test]
