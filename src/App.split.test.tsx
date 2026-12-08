@@ -182,7 +182,7 @@ describe("分屏与跨栏操作", () => {
     expect(await screen.findByText("inside.txt")).toBeDefined();
 
     // 活动栏（第二栏）驱动地址栏：面包屑末级是 docs。
-    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    const crumbs = screen.getAllByText("docs");
     expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
     // 第一栏仍在 Users，没有被活动栏的导航带走。
     expect(screen.getByText("b.txt")).toBeDefined();
@@ -209,7 +209,7 @@ describe("分屏与跨栏操作", () => {
     await tabToPaneList(user, 1);
     expect(document.activeElement).toBe(panes()[1]);
 
-    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    const crumbs = screen.getAllByText("docs");
     expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
   });
 
@@ -693,7 +693,7 @@ describe("三栏稳定化（票 #61）", () => {
 
     await tabToPaneList(user, 2);
     expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
-    const crumbs = screen.getAllByRole("button", { name: "docs" });
+    const crumbs = screen.getAllByText("docs");
     expect(crumbs.some((crumb) => crumb.getAttribute("aria-current") === "location")).toBe(true);
   });
 
@@ -760,6 +760,44 @@ describe("三栏稳定化（票 #61）", () => {
 
     fireEvent.mouseDown(panes()[0]);
     expect(screen.getByText("已选中 1 项")).toBeDefined();
+  });
+
+  it("栏头路径尾段优先：窄栏祖先折叠为 …，当前目录仍可见（票 177）", async () => {
+    // jsdom 无布局：注入宽度让 useCrumbPlan 结算出「祖先折叠」的计划。
+    // offsetWidth / clientWidth 的 getter 定义在 HTMLElement.prototype。
+    const offsetSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        const widths: Record<string, number> = {
+          "本地磁盘 (C:)": 200,
+          Users: 120,
+          "…": 100,
+          "›": 20,
+        };
+        return widths[this.dataset.text ?? this.textContent ?? ""] ?? 100;
+      });
+    const clientSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockImplementation(() => 300);
+    try {
+      await mount();
+
+      fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+      await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
+
+      const trails = screen.getAllByTestId("pane-trail");
+      expect(trails).toHaveLength(2);
+      // 根折叠进 …，当前段 Users 保留；全路径 title 不丢（依赖 roots 异步解析，
+      // 用 waitFor 收敛再断言）。
+      expect(trails[0].textContent).toContain("…");
+      expect(trails[0].textContent).toContain("Users");
+      await waitFor(() => {
+        expect(trails[0].getAttribute("title")).toBe("C:\\Users");
+      });
+    } finally {
+      offsetSpy.mockRestore();
+      clientSpy.mockRestore();
+    }
   });
 });
 

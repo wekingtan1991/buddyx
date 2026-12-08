@@ -197,3 +197,12 @@
     animation: none;
   }
 }
+
+/*
+ * 面包屑溢出结算的隐藏测量行（票 #177）：文本由 ::before 承载，不进 DOM
+ * 文本节点——测量行与真实面包屑是同名段，文本进节点会让按文本的查询
+ * （无障碍树与测试）都出现同名重复。
+ */
+.crumb-measure-item::before {
+  content: attr(data-text);
+}

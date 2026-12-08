@@ -53,7 +53,7 @@ afterEach(async () => {
 describe("UNC 基础浏览（票 #55）", () => {
   it("地址栏输入 UNC 共享回车直达，根随导航结果登记进侧栏", async () => {
     render(<Harness client={createBrowserStub()} />);
-    await screen.findByRole("button", { name: "Users" });
+    await screen.findByText("Users");
 
     await userEvent.click(screen.getByLabelText("编辑地址（Ctrl+L）"));
     const input = screen.getByLabelText<HTMLInputElement>("编辑地址（Ctrl+L）");
@@ -61,7 +61,7 @@ describe("UNC 基础浏览（票 #55）", () => {
     await userEvent.type(input, `${UNC_SHARE}{enter}`);
 
     // 面包屑根节点用「网络共享」模板，不是盘符模板。
-    expect(await screen.findByRole("button", { name: `网络共享 (${UNC_SHARE})` })).toBeDefined();
+    expect(await screen.findByText(`网络共享 (${UNC_SHARE})`)).toBeDefined();
     await waitFor(() => {
       expect(screen.getByTestId("address-text").textContent).toBe(UNC_SHARE);
     });
@@ -70,20 +70,20 @@ describe("UNC 基础浏览（票 #55）", () => {
 
   it("从 UNC 退回本地目录，历史与地址文本都跟着回来", async () => {
     render(<Harness client={createBrowserStub()} />);
-    await screen.findByRole("button", { name: "Users" });
+    await screen.findByText("Users");
 
     await userEvent.click(screen.getByLabelText("编辑地址（Ctrl+L）"));
     const input = screen.getByLabelText<HTMLInputElement>("编辑地址（Ctrl+L）");
     await userEvent.clear(input);
     await userEvent.type(input, `${UNC_SHARE}{enter}`);
-    await screen.findByRole("button", { name: `网络共享 (${UNC_SHARE})` });
+    await screen.findByText(`网络共享 (${UNC_SHARE})`);
 
     fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
 
     await waitFor(() => {
       expect(screen.getByTestId("address-text").textContent).toBe("C:\\Users");
     });
-    expect(await screen.findByRole("button", { name: "Users" })).toBeDefined();
+    expect(await screen.findByText("Users")).toBeDefined();
   });
 });
 

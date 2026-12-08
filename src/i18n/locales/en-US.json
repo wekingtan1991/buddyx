@@ -61,7 +61,9 @@
       "edit": "Edit address (Ctrl+L)",
       "submit": "Go to address",
       "cancel": "Cancel editing (Esc)",
-      "jump": "Go to {{label}}"
+      "jump": "Go to {{label}}",
+      "overflow": "{{count}} collapsed parent levels",
+      "overflowMenu": "Collapsed parent folders"
     },
     "filter": {
       "label": "Filter this folder",
