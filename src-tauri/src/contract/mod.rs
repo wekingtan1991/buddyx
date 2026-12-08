@@ -1281,6 +1281,63 @@ fn validate_segment(segment: &str) -> Result<(), IpcError> {
     Ok(())
 }
 
+/// 更新检查结果（票 #198）。无更新时也要明确回 `upToDate`，不静默。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateCheckResult {
+    pub status: UpdateAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// RFC 3339 日期字符串；由 `OffsetDateTime` 在命令层格式化，不跨边界传类型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// 更新说明，纯文本；前端不按 HTML 渲染（CSP 不因此放开）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateAvailability {
+    UpToDate,
+    Available,
+}
+
+/// 下载进度事件：只带计数，没有下载物路径（§7 路径红线）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateDownloadEvent {
+    pub kind: UpdateDownloadEventKind,
+    pub downloaded: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateDownloadEventKind {
+    Started,
+    Progress,
+    Finished,
+}
+
+/// 更新失败留痕：只记分类，原始系统错误与路径只进本地日志。
+/// 下次启动读一次并清除（票 #198）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateFailure {
+    pub stage: UpdateFailureStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateFailureStage {
+    Check,
+    Download,
+    Install,
+    OperationActive,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

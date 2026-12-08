@@ -261,7 +261,16 @@
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped.",
       "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone.",
-      "settingsSaveFailed": "Could not save settings. Try again later."
+      "settingsSaveFailed": "Could not save settings. Try again later.",
+      "updateCheckFailed": "Could not check for updates. Check your connection and try again.",
+      "updateDownloadFailed": "Could not download the update. Check your connection and try again.",
+      "updateInstallFailed": "Could not install the update. Try again later.",
+      "updateFailureSaveFailed": "Could not save the update failure record. Try again later.",
+      "updateNotChecked": "No update check yet. Check first.",
+      "updateNotDownloaded": "The update package is not downloaded yet. Download it first.",
+      "updateCancelled": "Update download cancelled.",
+      "updateOperationActive": "A file operation is still running. Finish it before installing.",
+      "updateNoDownload": "There is no download in progress."
     }
   },
   "settings": {
@@ -302,6 +311,39 @@
       "label": "Default view",
       "list": "List",
       "grid": "Grid"
+    },
+    "update": {
+      "label": "App updates",
+      "check": "Check for updates"
+    }
+  },
+  "update": {
+    "dialog": {
+      "title": "App update",
+      "checking": "Checking for updates...",
+      "upToDate": "You are running the latest version.",
+      "available": "Version {{version}} is available. Update now?",
+      "notesLabel": "What's new",
+      "updateNow": "Update now",
+      "later": "Later",
+      "downloading": "Downloading version {{version}}...",
+      "downloadProgress": "Update download progress",
+      "cancel": "Cancel download",
+      "downloaded": "Version {{version}} is downloaded and ready to install.",
+      "install": "Install update",
+      "installing": "Installing the update...",
+      "installingHint": "The app restarts automatically after installation. Do not close the window.",
+      "cannotCancel": "This stage cannot be cancelled. Windows must finish the installer.",
+      "failed": "The update failed. Try again later.",
+      "retry": "Retry",
+      "close": "Got it",
+      "blockedByOperation": "A file operation is still running. Installing clears undo history, so finish or cancel it first."
+    },
+    "failure": {
+      "check": "The last update check failed. Check your connection and try again.",
+      "download": "The last update download failed. Check your connection and try again.",
+      "install": "The last update installation failed. Try again later.",
+      "operationActive": "The last installation was blocked by a running file operation."
     }
   }
 }

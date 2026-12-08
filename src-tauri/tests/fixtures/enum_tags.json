@@ -98,5 +98,20 @@
     "NotInTrash": "NOT_IN_TRASH",
     "NotInStaging": "NOT_IN_STAGING",
     "NeedsPermanentConfirmation": "NEEDS_PERMANENT_CONFIRMATION"
+  },
+  "UpdateAvailability": {
+    "UpToDate": "upToDate",
+    "Available": "available"
+  },
+  "UpdateDownloadEventKind": {
+    "Started": "started",
+    "Progress": "progress",
+    "Finished": "finished"
+  },
+  "UpdateFailureStage": {
+    "Check": "check",
+    "Download": "download",
+    "Install": "install",
+    "OperationActive": "operationActive"
   }
 }

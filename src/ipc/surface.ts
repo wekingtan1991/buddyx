@@ -14,6 +14,8 @@ export const IPC_ARGS = {
   operationId: "operationId",
   targets: "targets",
   preferences: "preferences",
+  /** 票 #198：Rust `Channel<UpdateDownloadEvent>` 的 IPC 参数键。 */
+  onEvent: "onEvent",
 } as const;
 
 /** 命令名 → 前端必须传的参数键（Tauri 注入的 State / Window / AppHandle 不计）。 */
@@ -44,6 +46,12 @@ export const IPC_COMMANDS = {
   getUndoState: { name: "get_undo_state", args: [] },
   getAppPreferences: { name: "get_app_preferences", args: [] },
   updateAppPreferences: { name: "update_app_preferences", args: [IPC_ARGS.preferences] },
+  /** 票 #198：更新三段命令；download 只推进度，install 由用户显式触发。 */
+  checkUpdate: { name: "check_update", args: [] },
+  downloadUpdate: { name: "download_update", args: [IPC_ARGS.onEvent] },
+  installUpdate: { name: "install_update", args: [] },
+  cancelUpdateDownload: { name: "cancel_update_download", args: [] },
+  takeUpdateFailure: { name: "take_update_failure", args: [] },
 } as const satisfies Record<string, { name: string; args: readonly string[] }>;
 
 export type IpcCommandKey = keyof typeof IPC_COMMANDS;

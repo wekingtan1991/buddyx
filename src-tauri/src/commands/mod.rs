@@ -11,6 +11,7 @@ pub mod open;
 pub mod operations;
 pub mod settings;
 pub mod thumbnails;
+pub mod updater;
 pub mod watch;
 
 /// 把一个阻塞任务搬到后台线程池执行，并统一转换 join 失败。

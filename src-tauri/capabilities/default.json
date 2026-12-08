@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "主窗口最小权限集：只开核心能力，不引入任何第三方插件权限。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "updater:default", "process:allow-restart"]
 }

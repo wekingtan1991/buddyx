@@ -34,11 +34,14 @@ export function SettingsDialog({
   preferences,
   onChange,
   onClose,
+  onCheckUpdate,
 }: {
   open: boolean;
   preferences: AppPreferences;
   onChange: (next: AppPreferences) => void;
   onClose: () => void;
+  /** 票 #198：设置页的键盘可达更新入口；点击后由上层打开更新对话框。 */
+  onCheckUpdate: () => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -172,6 +175,15 @@ export function SettingsDialog({
             ))}
           </select>
         </Field>
+
+        <div className="grid gap-1 border-t border-border pt-3">
+          <span className="text-meta font-medium text-text-muted">
+            {t("settings.update.label")}
+          </span>
+          <Button variant="secondary" onClick={onCheckUpdate}>
+            {t("settings.update.check")}
+          </Button>
+        </div>
       </div>
     </Dialog>
   );

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { IPC_ARGS, IPC_COMMANDS, IPC_EVENTS } from "./surface";
@@ -31,6 +31,9 @@ import type {
   StartDragAccepted,
   UndoOutcome,
   UndoState,
+  UpdateCheckResult,
+  UpdateDownloadEvent,
+  UpdateFailure,
 } from "./contract";
 
 /** 与 Rust `commands::operations::OPERATION_PROGRESS_EVENT` 对应（票 #71 起由常量表面提供）。 */
@@ -117,6 +120,16 @@ export interface IpcClient {
    * 重发）；占位文件回 `needsDownload`，不静默水合。
    */
   openEntry(request: OpenEntryRequest): Promise<OpenOutcome>;
+  /** 查询最新发布；无更新也明确回 `upToDate`（票 #198）。 */
+  checkUpdate(): Promise<UpdateCheckResult>;
+  /** 只下载并验签，进度经 Channel 推送；绝不自动安装（票 #198）。 */
+  downloadUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
+  /** 用户显式确认后才安装；Windows 安装会退出应用。 */
+  installUpdate(): Promise<void>;
+  /** 中断进行中的下载；没有下载在跑时后端返回结构化错误。 */
+  cancelUpdateDownload(): Promise<void>;
+  /** 启动期读回并清除上一次更新失败；没有则 null。 */
+  takeUpdateFailure(): Promise<UpdateFailure | null>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -273,5 +286,28 @@ export const ipcClient: IpcClient = {
     return invoke<OpenOutcome>(IPC_COMMANDS.openEntry.name, {
       [IPC_ARGS.request]: request,
     });
+  },
+
+  checkUpdate(): Promise<UpdateCheckResult> {
+    return invoke<UpdateCheckResult>(IPC_COMMANDS.checkUpdate.name);
+  },
+
+  downloadUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
+    const channel = new Channel<UpdateDownloadEvent>(onEvent);
+    return invoke<void>(IPC_COMMANDS.downloadUpdate.name, {
+      [IPC_ARGS.onEvent]: channel,
+    });
+  },
+
+  installUpdate(): Promise<void> {
+    return invoke<void>(IPC_COMMANDS.installUpdate.name);
+  },
+
+  cancelUpdateDownload(): Promise<void> {
+    return invoke<void>(IPC_COMMANDS.cancelUpdateDownload.name);
+  },
+
+  takeUpdateFailure(): Promise<UpdateFailure | null> {
+    return invoke<UpdateFailure | null>(IPC_COMMANDS.takeUpdateFailure.name);
   },
 };

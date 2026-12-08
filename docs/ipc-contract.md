@@ -47,10 +47,25 @@
 | `set_watched_directories`    | 声明当前关心的目录（替换语义）；订阅与去抖在 Rust（票 #14）                                         |
 | `get_app_preferences`        | 读取六项应用级偏好；文件缺失 / 损坏时后端回默认值（票 #60）                                         |
 | `update_app_preferences`     | 整份写盘六项偏好，控件改动即存；失败回结构化 i18n 错误（票 #60）                                    |
+| `check_update`               | 查询最新发布（票 #198）：无更新明确回 `upToDate`；有更新回版本、日期与纯文本 notes                  |
+| `download_update`            | 只下载并验签；进度经 `Channel<UpdateDownloadEvent>` 推 Started / Progress / Finished，不安装        |
+| `cancel_update_download`     | 中断进行中的下载（oneshot → 丢弃下载 future），没有下载在跑时回结构化错误                           |
+| `install_update`             | 用户显式确认后消费已下载字节；有进行中 Operation 时拒绝；Windows 安装成功即退出应用                 |
+| `take_update_failure`        | 启动期读回并清除一次失败留痕；无留痕回 `null`                                                       |
 
 ## 应用级偏好（票 #60）
 
 `AppPreferences` 只有主题（跟随系统 / 浅 / 深）、密度、默认排序（键 + 方向）、语言（zh-CN / en-US）、侧栏状态与默认视图（列表 / 网格）六项。存储走 Rust 侧 `tauri-plugin-store` 稳定版（ADR-0001 禁 alpha），文件位置与 JSON 形状不跨 IPC；读写只经上面两条契约命令。文件缺失或内容损坏时保留 `AppPreferences::default()`，应用照常启动。标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），结构里没有这些字段，两侧测试都锁死。
+
+## 更新器三段命令（票 #198）
+
+- **download / install 分离**：`download_update` 只取字节并验签，回 `downloaded` 状态；`install_update` 必须由用户再点一次才调用。禁止 `downloadAndInstall()`——它会跳过「下载完成后由用户点安装」这一步。
+- **进度**：`download_update(onEvent)` 的参数键是 `onEvent`，对应 Rust `tauri::ipc::Channel<UpdateDownloadEvent>`。事件只有 `kind` / `downloaded` / `total`，没有下载物路径（§7）。
+- **取消**：`cancel_update_download` 发 oneshot 信号，Rust 的 `tokio::select!` 丢弃下载 future 以中断 HTTP 流；前端用 generation 守卫丢弃迟到的事件。取消回 `ipc.error.updateCancelled`，前端回 idle 而不是 failed。
+- **安装前的数据安全闸门**：Windows 安装器会强制退出进程，撤销栈与覆盖暂存区会话内有效、重启即清（ADR-0003）。`install_update` 检测到进行中的 Operation 时返回 `ipc.error.updateOperationActive`，前端禁用安装按钮并说明原因；进入 installing 后前端禁用取消。
+- **失败留痕**：失败阶段写 `settings.json` 的 `updateFailure` 键（复用 `tauri-plugin-store`），下次启动由 `take_update_failure` 读一次并清除，前端用双语文案提示一次。原始系统错误与路径只进本地日志。
+- **notes 是纯文本**：前端以 `<pre>` 渲染，不按 HTML 注入；CSP 不放开 `img-src`。网络请求全在 Rust 侧，不受 WebView CSP 约束。
+- **签名**：updater 的 minisign 签名不可关闭，与 ADR-0004 暂缓的 Windows Authenticode 代码签名是两件事；私钥不入库、不进日志。
 
 ## 枚举语义（票 #6）
 

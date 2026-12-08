@@ -26,6 +26,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "windows": {
       "nsis": {
@@ -40,5 +41,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlGNkExOTcxQTQyMjk4NjQKUldSa21DS2tjUmxxbi81bHNhM3o0MDA3SzFXaVVVbnVkclVnU0hZRFJqZUd3Z09iWEczNk1qTEoK",
+      "endpoints": ["https://github.com/wekingtan1991/buddyx/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
