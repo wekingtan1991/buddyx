@@ -19,6 +19,9 @@ import clipboardCopyOutcomeFixture from "../../src-tauri/tests/fixtures/clipboar
 import sourceSelectionRequestFixture from "../../src-tauri/tests/fixtures/source_selection_request.json";
 import sourceSelectionRequestRangeFixture from "../../src-tauri/tests/fixtures/source_selection_request_range.json";
 import startDragAcceptedFixture from "../../src-tauri/tests/fixtures/start_drag_accepted.json";
+import openEntryRequestFixture from "../../src-tauri/tests/fixtures/open_entry_request.json";
+import openEntryRequestExternalFixture from "../../src-tauri/tests/fixtures/open_entry_request_external.json";
+import openOutcomeFixture from "../../src-tauri/tests/fixtures/open_outcome.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
@@ -72,6 +75,9 @@ import {
   type IpcError,
   type MutationOutcome,
   type NavigationTargetView,
+  type OpenEntryRequest,
+  type OpenOutcome,
+  type OpenOutcomeKind,
   type OperationAccepted,
   type OperationProgress,
   type RenameRequest,
@@ -155,6 +161,24 @@ const sampleSourceSelectionRange: SourceSelectionRequest = {
 const sampleStartDragAccepted: StartDragAccepted = { total: 2 };
 
 const sampleClipboardCopyOutcome: ClipboardCopyOutcome = { total: 2, osClipboard: true };
+
+// 票 #188：文件打开的两跳请求——首跳未确认，确认后带 allowExternal 重发。
+const sampleOpenEntryRequest: OpenEntryRequest = {
+  target: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entry: { id: "a1b2c3d4e5f60718", name: "季度汇报.docx" },
+  allowExternal: false,
+};
+
+const sampleOpenEntryRequestExternal: OpenEntryRequest = {
+  target: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entry: { id: "f0e1d2c3b4a59687", name: "收藏导航.url" },
+  allowExternal: true,
+};
+
+const sampleOpenOutcome: OpenOutcome = {
+  result: "needsExternalConfirm",
+  url: "https://example.com/handbook",
+};
 
 const samplePage: DirListingPage = {
   entries: [
@@ -454,6 +478,18 @@ describe("IPC 契约镜像", () => {
     expect(sampleClipboardCopyOutcome).toEqual(clipboardCopyOutcomeFixture);
   });
 
+  it("打开请求的默认形态与 Rust 快照一致", () => {
+    expect(sampleOpenEntryRequest).toEqual(openEntryRequestFixture);
+  });
+
+  it("打开请求的确认形态与 Rust 快照一致", () => {
+    expect(sampleOpenEntryRequestExternal).toEqual(openEntryRequestExternalFixture);
+  });
+
+  it("打开回执形状与 Rust 快照一致", () => {
+    expect(sampleOpenOutcome).toEqual(openOutcomeFixture);
+  });
+
   it("文件操作请求形状与 Rust 快照一致", () => {
     expect(sampleOperationRequest).toEqual(operationRequestFixture);
   });
@@ -627,6 +663,12 @@ describe("IPC 传输表面（票 #71）", () => {
       } satisfies Record<IpcErrorCode, true>,
       OperationKind: { copy: true, move: true, delete: true } satisfies Record<OperationKind, true>,
       DragEffect: { copy: true, move: true } satisfies Record<DragEffect, true>,
+      OpenOutcomeKind: {
+        opened: true,
+        noAssociation: true,
+        needsDownload: true,
+        needsExternalConfirm: true,
+      } satisfies Record<OpenOutcomeKind, true>,
       ConflictResolution: {
         skip: true,
         overwrite: true,

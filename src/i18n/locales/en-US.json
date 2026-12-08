@@ -207,6 +207,11 @@
     }
   },
   "ipc": {
+    "open": {
+      "noAssociation": "Windows has no app associated with this file type.",
+      "needsDownload": "This is a cloud placeholder — download it first to open it.",
+      "externalConfirm": "This shortcut will open an external link:\n{{url}}\n\nContinue?"
+    },
     "error": {
       "contractViolation": "The request was rejected as malformed.",
       "notImplemented": "This operation is not implemented yet.",
@@ -242,6 +247,8 @@
       "dropEmpty": "There is nothing to drop.",
       "dragStartFailed": "Could not start the drag out. Please try again.",
       "clipboardCopyFailed": "Copied within BuddyX, but writing to the system clipboard failed.",
+      "openTargetRejected": "Refused to open this target: only http/https links are allowed.",
+      "openFailed": "Failed to open (system code {{code}}).",
       "undoEmpty": "There is nothing to undo.",
       "operation.fileLocked": "File is in use. Skipped.",
       "operation.accessDenied": "Access denied. Skipped.",

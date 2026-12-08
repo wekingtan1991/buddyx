@@ -22,6 +22,8 @@ import type {
   FileOperationRequest,
   MutationOutcome,
   NavigationTargetView,
+  OpenEntryRequest,
+  OpenOutcome,
   OperationAccepted,
   OperationProgress,
   RenameRequest,
@@ -108,6 +110,13 @@ export interface IpcClient {
    * `osClipboard = false` 表示系统剪贴板写入失败（应用内复制不受影响）。
    */
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
+  /**
+   * 打开一个文件条目（票 #188）：双击 / Enter / 右键「打开」共用。目录不走
+   * 本命令（前端维持导航分支）；过期 id 报结构化错误；`.url` 外链走两阶段
+   * 确认（首跳回 `needsExternalConfirm` + 预览地址，确认后带 `allowExternal`
+   * 重发）；占位文件回 `needsDownload`，不静默水合。
+   */
+  openEntry(request: OpenEntryRequest): Promise<OpenOutcome>;
 }
 
 /** 生产实现：经 Tauri 调用 Rust 命令。 */
@@ -255,6 +264,13 @@ export const ipcClient: IpcClient = {
 
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
     return invoke<ClipboardCopyOutcome>(IPC_COMMANDS.copyEntriesToClipboard.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  openEntry(request: OpenEntryRequest): Promise<OpenOutcome> {
+    // 只传逻辑目标 + 条目标识；路径解析、占位判定与 Shell 执行全在 Rust（§7）。
+    return invoke<OpenOutcome>(IPC_COMMANDS.openEntry.name, {
       [IPC_ARGS.request]: request,
     });
   },

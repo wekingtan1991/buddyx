@@ -118,6 +118,7 @@ define_ipc_surface![
         commands::clipboard::copy_entries_to_clipboard,
         ["request"]
     ),
+    ("open_entry", commands::open::open_entry, ["request"]),
     (
         "probe_delete_target",
         commands::mutations::probe_delete_target,

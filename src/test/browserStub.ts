@@ -20,6 +20,8 @@ import type {
   IpcError,
   MutationOutcome,
   NavigationTargetView,
+  OpenEntryRequest,
+  OpenOutcome,
   OperationAccepted,
   OperationProgress,
   PageRequest,
@@ -441,6 +443,21 @@ export class StubIpcClient implements IpcClient {
       total: selectionSize(request),
       osClipboard: this.osClipboardSucceeds,
     });
+  }
+
+  /** 票 188：文件打开请求记录，供断言只传逻辑目标 + 条目标识。 */
+  readonly openRequests: OpenEntryRequest[] = [];
+  /** 打开回执队列：测试按顺序出队；空队默认 opened。 */
+  openOutcomes: OpenOutcome[] = [];
+  /** 设为非空时 open_entry 一律失败，用于验证错误可见性。 */
+  failOpen: IpcError | null = null;
+
+  openEntry(request: OpenEntryRequest): Promise<OpenOutcome> {
+    this.openRequests.push(request);
+    if (this.failOpen) {
+      return Promise.reject(Object.assign(new Error(this.failOpen.messageKey), this.failOpen));
+    }
+    return Promise.resolve(this.openOutcomes.shift() ?? { result: "opened" });
   }
 
   private mutationResult(

@@ -1296,7 +1296,7 @@ export function useDirectoryBrowser(
     dispatch({ type: "filter", action: { type: "listFocus" } });
   }, [dispatch]);
 
-  /** 在指定栏里打开条目（双击/Enter 进入子目录）。 */
+  /** 在指定栏里打开条目（票 188：目录进导航，文件交给系统默认动作）。 */
   const openIndexAt = useCallback(
     (tabId: string, index: number) => {
       const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
@@ -1305,17 +1305,46 @@ export function useDirectoryBrowser(
       }
       const entry = entryAt(tab.browser.pages, index);
       const tabTarget = currentTarget(tab.browser);
-      if (entry?.kind !== "directory" || !tabTarget) {
+      if (!entry || !tabTarget) {
         return;
       }
       // EntrySummary.name 在 M0 就是磁盘上的名称（无 .lnk 显示名分离），
       // 可以直接作为下一级片段；将来做显示名分离时必须改用独立 segment 字段。
-      dispatchAt(tabId, {
-        type: "navigate",
-        target: { rootId: tabTarget.rootId, segments: [...tabTarget.segments, entry.name] },
-      });
+      if (entry.kind === "directory") {
+        dispatchAt(tabId, {
+          type: "navigate",
+          target: { rootId: tabTarget.rootId, segments: [...tabTarget.segments, entry.name] },
+        });
+        return;
+      }
+      // 文件（票 188）：双击 / Enter / 右键「打开」三条入口同一条命令。
+      // 过期 id、无关联、占位、.url 确认全部有可见反馈，不再静默 return。
+      const payload = { target: tabTarget, entry: { id: entry.id, name: entry.name } };
+      void client
+        .openEntry(payload)
+        .then((outcome) => {
+          switch (outcome.result) {
+            case "opened":
+              break;
+            case "noAssociation":
+              showNotice("ipc.open.noAssociation", [], []);
+              break;
+            case "needsDownload":
+              showNotice("ipc.open.needsDownload", [], []);
+              break;
+            case "needsExternalConfirm":
+              // `.url` 外链两阶段确认（coding-standards §6）：确认框带目标
+              // 预览；拒绝停在原地，确认后带 allowExternal 重发。
+              if (!window.confirm(t("ipc.open.externalConfirm", { url: outcome.url ?? "" }))) {
+                return;
+              }
+              void client.openEntry({ ...payload, allowExternal: true }).catch(reportError);
+              break;
+          }
+        })
+        .catch(reportError);
     },
-    [dispatchAt],
+    [client, dispatchAt, reportError, showNotice, t],
   );
 
   const openIndex = useCallback(

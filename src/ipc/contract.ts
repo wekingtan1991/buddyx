@@ -327,6 +327,36 @@ export interface ClipboardCopyOutcome {
   osClipboard: boolean;
 }
 
+/**
+ * 文件打开请求（票 #188）：前端只给逻辑目标 + 一条条目，真实路径由后端
+ * 解析（coding-standards §7）；目录不走本命令（前端维持导航分支）。
+ *
+ * `allowExternal` 只服务 `.url` 外链的两阶段确认（coding-standards §6）：
+ * 第一跳不传（默认 false），后端回 `needsExternalConfirm` + 预览地址；前端
+ * 明确确认后带 true 重发才交给系统。http/https 白名单之外的目标无论该标志
+ * 都拒绝，不静默执行。
+ */
+export interface OpenEntryRequest {
+  /** 要打开的条目所在目录。 */
+  target: DirTarget;
+  /** 要打开的文件条目（一条）。 */
+  entry: OperationEntry;
+  /** `.url` 外链二次确认标志；其余条目忽略该值。 */
+  allowExternal?: boolean;
+}
+
+/** `open_entry` 结果分类：只区分前端要做的下一步，不携带路径。 */
+export type OpenOutcomeKind = "opened" | "noAssociation" | "needsDownload" | "needsExternalConfirm";
+
+/**
+ * `open_entry` 回执；`url` 仅在 `needsExternalConfirm` 时携带（前端确认框的
+ * 目标预览），其余分类不出现在线上。
+ */
+export interface OpenOutcome {
+  result: OpenOutcomeKind;
+  url?: string;
+}
+
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`（票 #44 加入 delete）。 */
 export type OperationKind = "copy" | "move" | "delete";
 

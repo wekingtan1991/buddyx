@@ -16,6 +16,7 @@ pub mod operations;
 pub mod order;
 pub mod paths;
 pub mod roots;
+pub mod shell_open;
 pub mod staging;
 pub mod thumbnails;
 pub mod trash;

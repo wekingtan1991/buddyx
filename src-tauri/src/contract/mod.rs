@@ -544,6 +544,56 @@ pub struct ClipboardCopyOutcome {
     pub os_clipboard: bool,
 }
 
+/// 文件打开请求（票 #188）：前端只给 `DirTarget` + 一条 `OperationEntry`，
+/// 真实路径由后端解析（coding-standards §7）；目录不走本命令（前端维持导航分支）。
+///
+/// `allow_external` 只服务 `.url` 外链的两阶段确认（coding-standards §6）：
+/// 第一跳不带（默认 false），后端回 `needsExternalConfirm` + 预览地址；前端
+/// 明确确认后带 `true` 重发才交给系统。http/https 白名单之外的目标无论该
+/// 标志都拒绝，不静默执行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenEntryRequest {
+    /// 要打开的条目所在目录。
+    pub target: DirTarget,
+    /// 要打开的文件条目（一条）。
+    pub entry: OperationEntry,
+    /// `.url` 外链二次确认标志；其余条目忽略该值。
+    #[serde(default)]
+    pub allow_external: bool,
+}
+
+impl OpenEntryRequest {
+    /// 校验请求只含逻辑标识；单条目复用文件操作的条目校验。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.target)?;
+        validate_entries(std::slice::from_ref(&self.entry))
+    }
+}
+
+/// `open_entry` 结果分类：只区分前端要做的下一步，不携带路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenOutcomeKind {
+    /// 已交给系统关联程序（含 `.lnk`，Shell 自行解析目标，等同双击）。
+    Opened,
+    /// 系统无关联程序（SE_ERR_NOASSOC）。
+    NoAssociation,
+    /// 云占位文件未水合，需用户先下载（不静默触发水合）。
+    NeedsDownload,
+    /// `.url` 外链首次触发，等前端确认后再带 `allowExternal` 重发。
+    NeedsExternalConfirm,
+}
+
+/// `open_entry` 回执；`url` 仅在 `needsExternalConfirm` 时携带（前端确认框的目标预览）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenOutcome {
+    pub result: OpenOutcomeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
