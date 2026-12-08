@@ -87,7 +87,8 @@
 - 入口：**设置 → 检查更新**。当前不是后台自动轮询，点一次才查一次。
 - feed：`https://github.com/wekingtan1991/buddyx/releases/latest/download/latest.json`（单稳定通道，HTTPS）。
 - 发现新版本后：先展示 notes → 用户点「下载」→ 显示进度、可取消 → 下载完成并验签通过 → 用户点「安装」→ NSIS passive 进度窗 → 应用退出并由安装器 `/R` 重启到新版本。
-- updater 签名（minisign）与 Windows 代码签名是两件事：包仍未做 Authenticode 签名，**更新路径下 SmartScreen / UAC 是否弹窗尚未实测**（#202）；遇到提示时按 §2 的「更多信息 → 仍要运行」处理，并在反馈里写明发生在「首次安装」还是「更新」。
+- updater 签名（minisign）与 Windows 代码签名是两件事：包仍未做 Authenticode 签名。**2026-12-08 真机冒烟（#202）：更新路径未观察到 SmartScreen / UAC 弹窗**——更新器落盘的安装包无 MOTW，`currentUser` 安装未触发 UAC；首次安装仍按 §2 手动放行。若后续机器仍遇到提示，请在反馈里写明发生在「首次安装」还是「更新」。
 - 下载失败 / 验签失败 / 断网等：界面给双语错误提示，并在下次启动告知一次（#198）；不会静默跳过。
 - 有进行中的复制 / 移动 / 删除时，安装前会被拦住并提示（ADR-0003：重启即清撤销栈与暂存区）。
 - 本文件 §1 表格里的 `0.1.1-private.2` 是发布链之前的手工私测包，不参与更新；从 Release 链安装的 `BuddyX_0.1.1_x64-setup.exe` 才是可检查更新的版本。其 SHA-256 以 Release 资产 `SHA256SUMS.txt` 与 job summary 为准。
+- 2026-12-08 更新冒烟使用的 `v0.1.2` 是临时测试 Release，测完已删除；当前 latest 仍为 `v0.1.1`，本机安装也已恢复 `0.1.1`。
