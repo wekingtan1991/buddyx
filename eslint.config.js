@@ -23,6 +23,8 @@ export default tseslint.config(
       "src-tauri/gen/**",
       "src-tauri/icons/**",
       ".scratch/**",
+      // Agent 会话的一次性脚本目录（与 .scratch 同义），不入库也不参与 lint
+      ".box-agent-scratch/**",
       // 独立的设计稿原型（不在应用构建图里），避免全仓 lint 被它拖红
       "design-lab/**",
     ],
