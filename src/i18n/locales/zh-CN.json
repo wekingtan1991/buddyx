@@ -61,7 +61,9 @@
       "edit": "编辑地址（Ctrl+L）",
       "submit": "前往该地址",
       "cancel": "取消编辑（Esc）",
-      "jump": "跳转到 {{label}}"
+      "jump": "跳转到 {{label}}",
+      "overflow": "已折叠 {{count}} 级上级目录",
+      "overflowMenu": "折叠的上级目录"
     },
     "filter": {
       "label": "筛选当前文件夹",

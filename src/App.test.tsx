@@ -18,14 +18,10 @@ describe("主窗口", () => {
 
     expect(await screen.findByText("共 3 项")).toBeDefined();
     expect(screen.getByText("已选中 0 项")).toBeDefined();
-    expect(
-      within(screen.getByRole("navigation", { name: "地址栏" })).getByRole("button", {
-        name: "本地磁盘 (C:)",
-      }),
-    ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe(
-      "location",
-    );
+    const nav = within(screen.getByRole("navigation", { name: "地址栏" }));
+    expect(nav.getByRole("button", { name: "本地磁盘 (C:)" })).toBeDefined();
+    // 当前段（Users）是 aria-current 文本，不再是「跳转到自己」的按钮（票 177）。
+    expect(nav.getByText("Users").getAttribute("aria-current")).toBe("location");
     expect(screen.getByRole("listbox").getAttribute("aria-label")).toBe("目录内容");
   });
 
@@ -40,10 +36,9 @@ describe("主窗口", () => {
     fireEvent.keyDown(window, { key: "ArrowUp", altKey: true });
 
     expect(await screen.findByText("共 3 项")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe(
-      "location",
-    );
-    expect(screen.queryByRole("button", { name: "docs" })).toBeNull();
+    const nav = within(screen.getByRole("navigation", { name: "地址栏" }));
+    expect(nav.getByText("Users").getAttribute("aria-current")).toBe("location");
+    expect(nav.queryByText("docs")).toBeNull();
   });
 
   it("可切换到英文，状态栏与位置标签同步翻译", async () => {

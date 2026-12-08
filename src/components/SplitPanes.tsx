@@ -9,6 +9,7 @@ import type { ContextMenuRequest } from "./ContextMenu";
 import { FileGrid } from "./FileGrid";
 import { FileList } from "./FileList";
 import { Badge, IconButton } from "./primitives";
+import { useCrumbPlan } from "./useCrumbPlan";
 
 /**
  * 分屏 = 标签的排列状态（票 #13）。
@@ -188,7 +189,6 @@ function PaneHeader({
   controller: BrowserController;
 }) {
   const { t } = useTranslation();
-  const label = pane.addressText || t("browser.tabs.empty");
 
   return (
     <div
@@ -202,9 +202,7 @@ function PaneHeader({
           d="M1.5 3A1.5 1.5 0 0 1 3 1.5h4.1l1.6 2H17A1.5 1.5 0 0 1 18.5 5v8A1.5 1.5 0 0 1 17 14.5H3A1.5 1.5 0 0 1 1.5 13z"
         />
       </svg>
-      <span className="min-w-0 truncate" title={label}>
-        {label}
-      </span>
+      <PaneTrail pane={pane} />
       <Badge tone={pane.active ? "accent" : "neutral"} className="shrink-0">
         {t("browser.panes.ordinal", { index })}
         {pane.active ? ` · ${t("browser.panes.active")}` : ""}
@@ -220,5 +218,77 @@ function PaneHeader({
         ✕
       </IconButton>
     </div>
+  );
+}
+
+/**
+ * 栏头路径尾段优先（票 177）。
+ *
+ * 与地址栏同一套结算（useCrumbPlan）：窄栏下先折叠祖先为 `…`，仍放不下
+ * 才截断当前段，不再整段丢尾。栏头只展示不可交互，`…` 为纯文本；
+ * 全路径 title 保留。段来自逻辑 `DirTarget`，无前端路径解析。
+ */
+function PaneTrail({ pane }: { pane: PaneController }) {
+  const { t } = useTranslation();
+  const root = pane.state.roots.find((candidate) => candidate.id === pane.target?.rootId);
+  const labels = pane.target
+    ? [
+        root
+          ? t(root.kind === "unc" ? "browser.root.unc" : "browser.root.drive", {
+              label: root.label,
+            })
+          : pane.target.rootId,
+        ...pane.target.segments,
+      ]
+    : [];
+
+  const { containerRef, measureRow, plan } = useCrumbPlan(labels, {
+    overflowLabel: "…",
+    itemClass: "text-meta",
+    separator: "›",
+    separatorClass: "px-0.5",
+    gapPx: 4,
+  });
+
+  if (labels.length === 0) {
+    return (
+      <span className="min-w-0 truncate" title={pane.addressText || t("browser.tabs.empty")}>
+        {pane.addressText || t("browser.tabs.empty")}
+      </span>
+    );
+  }
+
+  const visibleAncestors = plan
+    ? labels.slice(plan.visibleFrom, Math.max(plan.visibleFrom, labels.length - 1))
+    : labels.slice(0, Math.max(0, labels.length - 1));
+
+  return (
+    <span
+      ref={containerRef}
+      data-testid="pane-trail"
+      className="flex min-w-0 items-center gap-0.5 overflow-hidden"
+      title={pane.addressText}
+    >
+      {plan?.showMenu ? (
+        <span aria-hidden="true" className="shrink-0">
+          …
+        </span>
+      ) : null}
+      {visibleAncestors.map((segment, index) => (
+        <span key={`${index}-${segment}`} className="flex shrink-0 items-center gap-0.5">
+          <span aria-hidden="true" className="px-0.5">
+            ›
+          </span>
+          <span className="shrink-0">{segment}</span>
+        </span>
+      ))}
+      <span aria-hidden="true" className="shrink-0 px-0.5">
+        ›
+      </span>
+      <span className={`min-w-0 truncate ${plan?.currentTruncated ? "flex-1" : "shrink-0"}`}>
+        {labels[labels.length - 1]}
+      </span>
+      {measureRow}
+    </span>
   );
 }
