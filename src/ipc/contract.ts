@@ -279,6 +279,17 @@ export interface DragInSummary {
 }
 
 /**
+ * 拖入悬停通知（票 #225）：只有落点坐标，供前端做命中栏高亮。
+ *
+ * `position` 为 `null` 表示拖拽已离开窗口（`DragDropEvent::Leave`），前端
+ * 清高亮。坐标是物理像素，与 `DragDropPosition` 同一坐标系。
+ */
+export interface DragOverNotice {
+  /** 悬停落点（物理像素）；null 表示已离开。 */
+  position: DragDropPosition | null;
+}
+
+/**
  * 拖入落盘请求：句柄在后端反查回真实路径后走既有复制/移动管线（票 #206）。
  *
  * 同名冲突按拍板口径「跳过并汇总」（票 #207），所以没有冲突策略字段；

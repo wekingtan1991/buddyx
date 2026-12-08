@@ -15,6 +15,9 @@ import type {
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  DragInSummary,
+  DragOverNotice,
+  DropPathsRequest,
   EntryIcon,
   EntryIconRequest,
   EntryPathsOutcome,
@@ -101,6 +104,16 @@ export interface IpcClient {
   setWatchedDirectories(targets: DirTarget[]): Promise<void>;
   /** 订阅目录变化事件；返回退订函数。 */
   onDirectoryChanged(listener: (change: DirectoryChange) => void): Promise<UnlistenFn>;
+  /**
+   * 订阅外部拖入摘要（票 #206）：真实路径已在 Rust 换成不透明句柄，前端只收
+   * 汇总要素，落盘时把句柄原样回传 `drop_paths`。
+   */
+  onDragInSummary(listener: (summary: DragInSummary) => void): Promise<UnlistenFn>;
+  /**
+   * 订阅拖入悬停坐标（票 #225）：物理像素，命中测试与高亮全在前端；
+   * `position=null` 表示拖拽已离开，前端清高亮。
+   */
+  onDragOver(listener: (notice: DragOverNotice) => void): Promise<UnlistenFn>;
   /** 读取应用级偏好；文件缺失 / 损坏由后端回默认值。 */
   getAppPreferences(): Promise<AppPreferences>;
   /** 整份写盘六项偏好；调用方在控件变化时立即调用。 */
@@ -116,6 +129,12 @@ export interface IpcClient {
    * `osClipboard = false` 表示系统剪贴板写入失败（应用内复制不受影响）。
    */
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
+  /**
+   * 外部拖入落盘（票 #206/#225）：句柄在 Rust 反查回真实路径后走既有复制/
+   * 移动管线，进度 / 取消 / 撤销与 F5 完全一致；同名冲突固定「跳过并汇总」，
+   * 拖到来源目录静默 `total = 0`。
+   */
+  dropPaths(request: DropPathsRequest): Promise<OperationAccepted>;
   /**
    * 打开一个文件条目（票 #188）：双击 / Enter / 右键「打开」共用。目录不走
    * 本命令（前端维持导航分支）；过期 id 报结构化错误；`.url` 外链走两阶段
@@ -271,6 +290,20 @@ export const ipcClient: IpcClient = {
     });
   },
 
+  onDragInSummary(listener: (summary: DragInSummary) => void): Promise<UnlistenFn> {
+    // 票 #206：句柄是能力令牌；前端只展示摘要，落盘原样回传。
+    return listen<DragInSummary>(IPC_EVENTS.dragInSummary, (event) => {
+      listener(event.payload);
+    });
+  },
+
+  onDragOver(listener: (notice: DragOverNotice) => void): Promise<UnlistenFn> {
+    // 票 #225：高频事件；命中测试与高亮全在前端，坐标不落任何状态之外的地方。
+    return listen<DragOverNotice>(IPC_EVENTS.dragOver, (event) => {
+      listener(event.payload);
+    });
+  },
+
   getAppPreferences(): Promise<AppPreferences> {
     return invoke<AppPreferences>(IPC_COMMANDS.getAppPreferences.name);
   },
@@ -297,6 +330,13 @@ export const ipcClient: IpcClient = {
   openEntry(request: OpenEntryRequest): Promise<OpenOutcome> {
     // 只传逻辑目标 + 条目标识；路径解析、占位判定与 Shell 执行全在 Rust（§7）。
     return invoke<OpenOutcome>(IPC_COMMANDS.openEntry.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  dropPaths(request: DropPathsRequest): Promise<OperationAccepted> {
+    // 票 #225：句柄是能力令牌；路径反查与落盘管线全在 Rust（§7）。
+    return invoke<OperationAccepted>(IPC_COMMANDS.dropPaths.name, {
       [IPC_ARGS.request]: request,
     });
   },

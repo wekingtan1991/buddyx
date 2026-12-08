@@ -478,10 +478,13 @@ export function FileList({
             aria-multiselectable="true"
             aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
             data-pane-tab-id={pane.tabId}
+            data-drag-over={pane.dragOver || undefined}
             tabIndex={0}
             onContextMenu={handleContextMenu}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
-            className="list-scroll min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong"
+            className={`list-scroll min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong ${
+              pane.dragOver ? "ring-2 ring-inset ring-accent-strong bg-accent-soft/40" : ""
+            }`}
           >
             <div
               style={{

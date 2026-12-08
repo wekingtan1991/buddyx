@@ -285,6 +285,21 @@ pub fn run() {
                                 },
                             );
                         }
+                        // 票 #225：悬停只转发坐标（物理像素）给前端做命中栏高亮；
+                        // 离开窗口发 None 清高亮。Enter 不转发——随后紧跟的 Over
+                        // 已带坐标，摘要要等 Drop 才有，悬停期只管高亮。
+                        WindowEvent::DragDrop(DragDropEvent::Over { position }) => {
+                            commands::drag::emit_drag_over(
+                                &drag_handle,
+                                Some(contract::DragDropPosition {
+                                    x: position.x,
+                                    y: position.y,
+                                }),
+                            );
+                        }
+                        WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                            commands::drag::emit_drag_over(&drag_handle, None);
+                        }
                         _ => {}
                     }
                 });

@@ -11,6 +11,9 @@ import type {
   DirListingPage,
   DirListingRequest,
   DirTarget,
+  DragInSummary,
+  DragOverNotice,
+  DropPathsRequest,
   EntryIcon,
   EntryIconRequest,
   EntryPathsOutcome,
@@ -102,6 +105,12 @@ export class StubIpcClient implements IpcClient {
   directoryListener: ((change: DirectoryChange) => void) | null = null;
   /** 每次 `setWatchedDirectories` 的目标清单，供断言「只监听可见目录」。 */
   readonly watchRequests: DirTarget[][] = [];
+  /** 票 #225：测试注入的拖入悬停监听器；emitDragOver 模拟后端推送。 */
+  dragOverListener: ((notice: DragOverNotice) => void) | null = null;
+  /** 票 #225：测试注入的拖入摘要监听器；emitDragInSummary 模拟后端推送。 */
+  dragInSummaryListener: ((summary: DragInSummary) => void) | null = null;
+  /** 票 #225：记录 dropPaths 请求，供断言目的地 / 句柄 / 效果。 */
+  readonly dropPathsRequests: DropPathsRequest[] = [];
   /** 合成大目录：逻辑目标键 → 总条目数。 */
   private readonly largeDirectories = new Map<string, number>();
   /** 票 #60：启动读回的偏好；测试可直接预置来模拟「重启后保留」。 */
@@ -228,6 +237,31 @@ export class StubIpcClient implements IpcClient {
   /** 模拟后端推送一次目录变化。 */
   emitDirectoryChange(change: DirectoryChange): void {
     this.directoryListener?.(change);
+  }
+
+  onDragOver(listener: (notice: DragOverNotice) => void): Promise<UnlistenFn> {
+    this.dragOverListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+
+  /** 模拟后端推送一次拖入悬停（票 225）；position=null 表示离开。 */
+  emitDragOver(notice: DragOverNotice): void {
+    this.dragOverListener?.(notice);
+  }
+
+  onDragInSummary(listener: (summary: DragInSummary) => void): Promise<UnlistenFn> {
+    this.dragInSummaryListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+
+  /** 模拟后端推送一次拖入摘要（票 206/225：真实路径已句柄化）。 */
+  emitDragInSummary(summary: DragInSummary): void {
+    this.dragInSummaryListener?.(summary);
+  }
+
+  dropPaths(request: DropPathsRequest): Promise<OperationAccepted> {
+    this.dropPathsRequests.push(request);
+    return Promise.resolve({ operationId: request.operationId, total: request.handles.length });
   }
 
   /** 模拟后端推送一次操作进度（票 #44：删除也走同一条事件通道）。 */

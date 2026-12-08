@@ -96,6 +96,7 @@ function paneWith(state: BrowserState, retryPages: () => void): PaneController {
     commitRename: () => Promise.resolve(),
     cancelRename: () => undefined,
     activate: () => undefined,
+    dragOver: false,
   };
 }
 
