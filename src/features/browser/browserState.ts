@@ -117,6 +117,11 @@ export interface BrowserState {
   anchor: number | null;
   /** 键盘导航把光标滚进视口的一次性意图；选区变化不递增。 */
   scrollToCursorNonce: number;
+  /**
+   * 「打开文件所在位置」的待定位条目名（票 #200）：导航完成后第一页命中
+   * 即定位选中；任何换代（navigate / 刷新收口）都清空，防止陈旧意图迟到。
+   */
+  revealName: string | null;
   /** 当前目录的实时过滤状态（票 #14）；随标签独立。 */
   filter: FilterState;
 }
@@ -143,6 +148,8 @@ export type BrowserAction =
   /** `reveal` 只由键盘导航置位：请求列表把移动后的光标滚进视口（票 #73）。 */
   | { type: "moveCursor"; delta: number; extend: boolean; reveal?: boolean }
   | { type: "setCursor"; index: number; extend: boolean; reveal?: boolean }
+  /** 「打开文件所在位置」进入父目录后按名定位（票 #200）；换代即清。 */
+  | { type: "beginReveal"; name: string }
   | { type: "selectAll" }
   | { type: "clearSelection" }
   /** 过滤状态迁移（草稿 / 提交 / 清空 / 换目录重置）。 */
@@ -172,6 +179,7 @@ export const initialBrowserState: BrowserState = {
   cursor: null,
   anchor: null,
   scrollToCursorNonce: 0,
+  revealName: null,
   filter: initialFilterState,
 };
 
@@ -294,6 +302,26 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         pages.delete(oldest.value);
       }
 
+      // 「打开文件所在位置」（票 #200）：本页命中待定位名 → 定位选中并
+      // 滚进视口；没命中就保留意图等下一页。选区意图以定位为准（显式
+      // 单选），优先于「刷新换代是否失效」的判定。
+      let revealCursor: number | null = null;
+      let revealName = state.revealName;
+      if (state.revealName !== null) {
+        const position = action.page.entries.findIndex((entry) => entry.name === state.revealName);
+        if (position >= 0) {
+          revealCursor = action.offset + position;
+          revealName = null;
+        }
+      }
+
+      const fallbackCursor = selectionInvalidated
+        ? null
+        : clampToTotal(state.cursor, action.page.total);
+      const fallbackAnchor = selectionInvalidated
+        ? null
+        : clampToTotal(state.anchor, action.page.total);
+
       return {
         ...state,
         pages,
@@ -305,8 +333,11 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         revisionGeneration: state.generation,
         total: action.page.total,
         phase: "ready",
-        cursor: selectionInvalidated ? null : clampToTotal(state.cursor, action.page.total),
-        anchor: selectionInvalidated ? null : clampToTotal(state.anchor, action.page.total),
+        cursor: revealCursor ?? fallbackCursor,
+        anchor: revealCursor ?? fallbackAnchor,
+        scrollToCursorNonce:
+          revealCursor !== null ? state.scrollToCursorNonce + 1 : state.scrollToCursorNonce,
+        revealName,
       };
     }
 
@@ -373,6 +404,9 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "clearSelection":
       return { ...state, cursor: null, anchor: null };
+
+    case "beginReveal":
+      return { ...state, revealName: action.name };
 
     case "filter": {
       const filter = filterReducer(state.filter, action.action);
@@ -577,6 +611,8 @@ function resetListing(state: BrowserState): BrowserState {
     error: null,
     cursor: null,
     anchor: null,
+    // 换代作废待定位意图：用户已经去了别处，迟到命中只会跳错行（票 #200）。
+    revealName: null,
   };
 }
 

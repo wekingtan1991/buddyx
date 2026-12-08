@@ -38,6 +38,10 @@ export const IPC_COMMANDS = {
   copyEntriesToClipboard: { name: "copy_entries_to_clipboard", args: [IPC_ARGS.request] },
   /** 票 #188：文件打开——双击 / Enter / 右键「打开」共用，目录不走本命令。 */
   openEntry: { name: "open_entry", args: [IPC_ARGS.request] },
+  /** 票 #200：复制路径——后端解析真实路径写 OS 剪贴板文本，回执只有条目名。 */
+  copyEntryPaths: { name: "copy_entry_paths", args: [IPC_ARGS.request] },
+  /** 票 #200：属性——SHObjectProperties 独立线程打开，单条目。 */
+  showEntryProperties: { name: "show_entry_properties", args: [IPC_ARGS.request] },
   probeDeleteTarget: { name: "probe_delete_target", args: [IPC_ARGS.target] },
   deleteEntries: { name: "delete_entries", args: [IPC_ARGS.request] },
   renameEntry: { name: "rename_entry", args: [IPC_ARGS.request] },

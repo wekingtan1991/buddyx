@@ -594,6 +594,47 @@ pub struct OpenOutcome {
     pub url: Option<String>,
 }
 
+/// 条目属性请求（票 #200）：单条目。
+///
+/// 「属性」是单选交互（票面拍板：单选启用、多选禁用入口），结构上只收一条
+/// 让越界请求在契约层就拒绝；前端只给 `DirTarget` + `OperationEntry`，
+/// 真实路径由后端解析（coding-standards §7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryPropertiesRequest {
+    /// 条目所在目录。
+    pub target: DirTarget,
+    /// 要展示属性的条目（一条）。
+    pub entry: OperationEntry,
+}
+
+impl EntryPropertiesRequest {
+    /// 校验请求只含逻辑标识；单条目复用文件操作的条目校验。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.target)?;
+        validate_entries(std::slice::from_ref(&self.entry))
+    }
+}
+
+/// `show_entry_properties` 回执：解析与 PIDL 转换都已通过，属性对话框正
+/// 在独立 STA 线程打开。没有字段要回传——对话框本身就是结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PropertiesAccepted {}
+
+/// 复制路径回执（票 #200）：路径已按行序写进 OS 剪贴板。
+///
+/// `names` 是条目名清单（顺序与列表当前排序一致），供前端提示；真实路径
+/// 不上线（§7）。`os_clipboard = false` 表示系统剪贴板写入失败（与
+/// `ClipboardCopyOutcome` 同口径，前端据此提示）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryPathsOutcome {
+    pub total: u32,
+    pub os_clipboard: bool,
+    pub names: Vec<String>,
+}
+
 /// 一页枚举结果。`next_offset` 为 `None` 表示已到末尾。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

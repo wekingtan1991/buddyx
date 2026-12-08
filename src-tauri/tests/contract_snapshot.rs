@@ -9,17 +9,17 @@ use buddyx_lib::contract::{
     ConflictResolution, CreateFolderRequest, DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY,
     DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest, DensityPreference, DirListingPage,
     DirListingRequest, DirTarget, DirectoryChange, DragDropPosition, DragEffect, DragInSummary,
-    DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntrySummary, EntryThumbnail,
-    EntryThumbnailRequest, FailureKind, FileOperationRequest, IpcError, MAX_FILTER_LEN,
-    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
-    OpenEntryRequest, OpenOutcome, OpenOutcomeKind, OperationAccepted, OperationEntry,
-    OperationFailure, OperationKind, OperationProgress, PageRequest, QuickAccessEntry,
-    RenameRequest, RestoreRename, RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS,
-    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, SourceSelectionRequest,
-    StartDragAccepted, StorageMedium, ThemePreference, TransactionState, UNDO_STEP_MAX_BYTES,
-    UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult,
-    UpdateDownloadEvent, UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage,
-    ViewModePreference, ViewRange,
+    DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntryPathsOutcome,
+    EntryPropertiesRequest, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
+    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OpenEntryRequest, OpenOutcome, OpenOutcomeKind,
+    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
+    PageRequest, PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename,
+    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
+    SortDirection, SortKey, SortSpec, SourceSelectionRequest, StartDragAccepted, StorageMedium,
+    ThemePreference, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
+    UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent,
+    UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -44,6 +44,10 @@ const OPEN_ENTRY_REQUEST_FIXTURE: &str = include_str!("fixtures/open_entry_reque
 const OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE: &str =
     include_str!("fixtures/open_entry_request_external.json");
 const OPEN_OUTCOME_FIXTURE: &str = include_str!("fixtures/open_outcome.json");
+const ENTRY_PROPERTIES_REQUEST_FIXTURE: &str =
+    include_str!("fixtures/entry_properties_request.json");
+const PROPERTIES_ACCEPTED_FIXTURE: &str = include_str!("fixtures/properties_accepted.json");
+const ENTRY_PATHS_OUTCOME_FIXTURE: &str = include_str!("fixtures/entry_paths_outcome.json");
 const OPERATION_REQUEST_FIXTURE: &str = include_str!("fixtures/file_operation_request.json");
 const OPERATION_PROGRESS_FIXTURE: &str = include_str!("fixtures/operation_progress.json");
 const OPERATION_ACCEPTED_FIXTURE: &str = include_str!("fixtures/operation_accepted.json");
@@ -326,6 +330,30 @@ fn sample_open_outcome() -> OpenOutcome {
     OpenOutcome {
         result: OpenOutcomeKind::NeedsExternalConfirm,
         url: Some("https://example.com/handbook".to_owned()),
+    }
+}
+
+/// 条目属性请求（票 #200）：单条目，形状与打开请求一致但无确认标志。
+fn sample_entry_properties_request() -> EntryPropertiesRequest {
+    EntryPropertiesRequest {
+        target: sample_target(),
+        entry: OperationEntry {
+            id: "a1b2c3d4e5f60718".to_owned(),
+            name: "季度汇报.docx".to_owned(),
+        },
+    }
+}
+
+fn sample_properties_accepted() -> PropertiesAccepted {
+    PropertiesAccepted {}
+}
+
+/// 复制路径回执（票 #200）：只有条目名清单，路径不上线（§7）。
+fn sample_entry_paths_outcome() -> EntryPathsOutcome {
+    EntryPathsOutcome {
+        total: 2,
+        os_clipboard: true,
+        names: vec!["季度汇报.docx".to_owned(), "收藏导航.url".to_owned()],
     }
 }
 
@@ -673,6 +701,89 @@ fn open_entry_request_exposes_no_path_field() {
         assert!(
             request.validate().is_err(),
             "路径样式名称不得伪装成条目名：{smuggled}"
+        );
+    }
+}
+
+#[test]
+fn entry_properties_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_entry_properties_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        ENTRY_PROPERTIES_REQUEST_FIXTURE,
+        "entry_properties_request.json",
+    );
+}
+
+#[test]
+fn properties_accepted_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_properties_accepted()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        PROPERTIES_ACCEPTED_FIXTURE,
+        "properties_accepted.json",
+    );
+}
+
+#[test]
+fn entry_paths_outcome_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_entry_paths_outcome()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        ENTRY_PATHS_OUTCOME_FIXTURE,
+        "entry_paths_outcome.json",
+    );
+}
+
+#[test]
+fn entry_properties_request_exposes_no_path_field() {
+    // 票 #200 红线：属性请求只有逻辑目标 + 条目标识，路径拼装全在后端（§7）。
+    let text = serde_json::to_value(sample_entry_properties_request())
+        .expect("请求可序列化")
+        .to_string()
+        .to_lowercase();
+    assert!(!text.contains("path"), "红线：属性请求不得出现路径字段");
+    assert!(
+        !text.contains("c:\\\\") && !text.contains("c:/"),
+        "红线：属性请求不得夹带盘符路径"
+    );
+    assert_eq!(sample_entry_properties_request().validate(), Ok(()));
+    for smuggled in ["C:\\Users\\a.txt", "..\\secret.txt", "folder\\a.txt"] {
+        let request = EntryPropertiesRequest {
+            target: sample_target(),
+            entry: OperationEntry {
+                id: "a1b2c3d4e5f60718".to_owned(),
+                name: smuggled.to_owned(),
+            },
+        };
+        assert!(
+            request.validate().is_err(),
+            "路径样式名称不得伪装成条目名：{smuggled}"
+        );
+    }
+}
+
+#[test]
+fn entry_paths_outcome_carries_names_only() {
+    // 票 #200 红线：复制路径的回执只有条目名（列表展示名），不带路径——
+    // 成功/失败与条目名是票面写死的回执面（§7）。
+    let outcome = sample_entry_paths_outcome();
+    let text = serde_json::to_value(&outcome)
+        .expect("回执可序列化")
+        .to_string()
+        .to_lowercase();
+    assert!(!text.contains("path"), "红线：复制路径回执不得出现路径字段");
+    assert!(
+        !text.contains("c:\\\\") && !text.contains("c:/"),
+        "红线：复制路径回执不得夹带盘符路径"
+    );
+    for name in &outcome.names {
+        assert!(
+            !name.contains('\\') && !name.contains('/') && !name.contains(':'),
+            "红线：回执条目名必须是名称片段，不得含路径分隔符：{name}"
         );
     }
 }

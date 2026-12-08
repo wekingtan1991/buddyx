@@ -22,6 +22,9 @@ import startDragAcceptedFixture from "../../src-tauri/tests/fixtures/start_drag_
 import openEntryRequestFixture from "../../src-tauri/tests/fixtures/open_entry_request.json";
 import openEntryRequestExternalFixture from "../../src-tauri/tests/fixtures/open_entry_request_external.json";
 import openOutcomeFixture from "../../src-tauri/tests/fixtures/open_outcome.json";
+import entryPropertiesRequestFixture from "../../src-tauri/tests/fixtures/entry_properties_request.json";
+import propertiesAcceptedFixture from "../../src-tauri/tests/fixtures/properties_accepted.json";
+import entryPathsOutcomeFixture from "../../src-tauri/tests/fixtures/entry_paths_outcome.json";
 import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
@@ -72,6 +75,8 @@ import {
   type DropPathsRequest,
   type EntryIcon,
   type EntryIconRequest,
+  type EntryPathsOutcome,
+  type EntryPropertiesRequest,
   type EntryThumbnail,
   type EntryThumbnailRequest,
   type FileOperationRequest,
@@ -80,6 +85,7 @@ import {
   type NavigationTargetView,
   type OpenEntryRequest,
   type OpenOutcome,
+  type PropertiesAccepted,
   type OpenOutcomeKind,
   type OperationAccepted,
   type OperationProgress,
@@ -187,6 +193,21 @@ const sampleOpenEntryRequestExternal: OpenEntryRequest = {
 const sampleOpenOutcome: OpenOutcome = {
   result: "needsExternalConfirm",
   url: "https://example.com/handbook",
+};
+
+// 票 #200：属性单条目请求——形状同打开请求但无确认标志。
+const sampleEntryPropertiesRequest: EntryPropertiesRequest = {
+  target: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entry: { id: "a1b2c3d4e5f60718", name: "季度汇报.docx" },
+};
+
+const samplePropertiesAccepted: PropertiesAccepted = {};
+
+// 复制路径回执：只有条目名清单，路径不上线（§7）。
+const sampleEntryPathsOutcome: EntryPathsOutcome = {
+  total: 2,
+  osClipboard: true,
+  names: ["季度汇报.docx", "收藏导航.url"],
 };
 
 const sampleUpdateCheckResult: UpdateCheckResult = {
@@ -514,6 +535,18 @@ describe("IPC 契约镜像", () => {
 
   it("打开回执形状与 Rust 快照一致", () => {
     expect(sampleOpenOutcome).toEqual(openOutcomeFixture);
+  });
+
+  it("属性请求形状与 Rust 快照一致（票 #200）", () => {
+    expect(sampleEntryPropertiesRequest).toEqual(entryPropertiesRequestFixture);
+  });
+
+  it("属性回执形状与 Rust 快照一致（票 #200）", () => {
+    expect(samplePropertiesAccepted).toEqual(propertiesAcceptedFixture);
+  });
+
+  it("复制路径回执形状与 Rust 快照一致（票 #200）", () => {
+    expect(sampleEntryPathsOutcome).toEqual(entryPathsOutcomeFixture);
   });
 
   it("更新检查结果形状与 Rust 快照一致", () => {

@@ -119,6 +119,19 @@ define_ipc_surface![
         ["request"]
     ),
     ("open_entry", commands::open::open_entry, ["request"]),
+    // 票 #200：右键基础三项中的两项——复制路径写 OS 剪贴板文本，属性走
+    // SHObjectProperties（独立 STA 线程）；「打开文件所在位置」是纯前端
+    // 导航 + 光标定位，不新增命令。
+    (
+        "copy_entry_paths",
+        commands::clipboard::copy_entry_paths,
+        ["request"]
+    ),
+    (
+        "show_entry_properties",
+        commands::properties::show_entry_properties,
+        ["request"]
+    ),
     (
         "probe_delete_target",
         commands::mutations::probe_delete_target,
