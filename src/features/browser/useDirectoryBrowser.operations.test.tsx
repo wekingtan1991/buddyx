@@ -45,6 +45,22 @@ describe("浏览控制器的文件操作", () => {
     expect(client.operations).toHaveLength(0);
   });
 
+  it("Ctrl+Shift+C 走后端复制路径：请求无路径、不进文件操作剪贴板（票 #200）", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true, shiftKey: true }));
+    });
+
+    await waitFor(() => expect(client.pathRequests).toHaveLength(1));
+    expect(result.current.hasClipboard).toBe(false);
+    expect(result.current.clipboardKind).toBe(null);
+    expect(JSON.stringify(client.pathRequests[0])).not.toContain("path");
+  });
+
   it("Ctrl+X 记录 move 类型", async () => {
     const { result } = await mountBrowser();
 

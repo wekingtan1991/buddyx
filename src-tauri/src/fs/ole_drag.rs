@@ -148,6 +148,7 @@ unsafe fn run_drag_loop(paths: &[PathBuf]) {
 pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    use windows::Win32::System::Ole::CF_HDROP;
 
     let payload = encode_dropfiles(paths)?;
     // SAFETY: 剪贴板是全局资源——打开失败立即返回；成功路径上无论写入
@@ -157,19 +158,48 @@ pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
             eprintln!("[buddyx][clipboard] 打开剪贴板失败：{error}");
             IpcError::io_error("ipc.error.clipboardCopyFailed")
         })?;
-        let outcome = write_after_open(&payload);
+        let outcome = write_after_open(&payload, CF_HDROP.0 as u32);
+        let _ = CloseClipboard();
+        outcome
+    }
+}
+
+/// 把纯文本写进 OS 剪贴板（`CF_UNICODETEXT`）——「复制路径」的承载（票 #200）。
+///
+/// 与 `copy_paths_to_clipboard` 同一套打开 / 清空 / 写入序列；多选路径由
+/// 调用方按行拼接（行序 = 列表当前排序），本函数只管编码与写入。
+#[cfg(windows)]
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), IpcError> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    // UTF-16LE + 结尾 NUL：CF_UNICODETEXT 的内存约定。
+    let mut wide: Vec<u8> = text
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    wide.extend_from_slice(&[0, 0]);
+    unsafe {
+        OpenClipboard(Some(HWND::default())).map_err(|error| {
+            eprintln!("[buddyx][clipboard] 打开剪贴板失败：{error}");
+            IpcError::io_error("ipc.error.clipboardCopyFailed")
+        })?;
+        let outcome = write_after_open(&wide, CF_UNICODETEXT.0 as u32);
         let _ = CloseClipboard();
         outcome
     }
 }
 
 /// 打开剪贴板之后的写入序列；独立成函数保证早退也走 CloseClipboard。
+///
+/// `format` 是目标剪贴板格式（`CF_HDROP` / `CF_UNICODETEXT`，票 #205 / #200）；
+/// 其余语义（GMEM_MOVEABLE 分配、失败释放、剪贴板接管所有权）不变。
 #[cfg(windows)]
-fn write_after_open(payload: &[u8]) -> Result<(), IpcError> {
+fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, HLOCAL, LocalFree};
     use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_HDROP;
 
     // SAFETY: 剪贴板已由调用方打开；分配的 HGLOBAL 成功时被剪贴板接管，
     // 失败时立即 LocalFree，绝不悬挂。
@@ -192,9 +222,9 @@ fn write_after_open(payload: &[u8]) -> Result<(), IpcError> {
         let _ = GlobalUnlock(handle);
 
         // 剪贴板接管句柄所有权；写入失败时句柄仍归我们，必须释放。
-        if SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(handle.0))).is_err() {
+        if SetClipboardData(format, Some(HANDLE(handle.0))).is_err() {
             let _ = LocalFree(Some(HLOCAL(handle.0)));
-            eprintln!("[buddyx][clipboard] 写入 CF_HDROP 失败");
+            eprintln!("[buddyx][clipboard] 写入剪贴板数据失败（format {format}）");
             return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
         }
         Ok(())
@@ -208,6 +238,11 @@ pub fn launch_external_drag(_paths: Vec<PathBuf>) -> Result<(), IpcError> {
 
 #[cfg(not(windows))]
 pub fn copy_paths_to_clipboard(_paths: &[PathBuf]) -> Result<(), IpcError> {
+    Err(IpcError::not_implemented("ipc.error.clipboardCopyFailed"))
+}
+
+#[cfg(not(windows))]
+pub fn copy_text_to_clipboard(_text: &str) -> Result<(), IpcError> {
     Err(IpcError::not_implemented("ipc.error.clipboardCopyFailed"))
 }
 

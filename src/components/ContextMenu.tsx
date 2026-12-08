@@ -20,7 +20,8 @@ export interface ContextMenuRequest {
 export interface ContextMenuAction {
   id: string;
   labelKey: string;
-  shortcut: string;
+  /** 键盘等价项；无快捷键的命令（如属性对话框）缺省时不渲染 Kbd（票 200）。 */
+  shortcut?: string;
   disabled?: boolean;
   danger?: boolean;
 }
@@ -109,7 +110,7 @@ export function ContextMenu({
             onClick={() => onAction(action.id)}
           >
             <span className="min-w-0 flex-1 truncate">{t(action.labelKey)}</span>
-            <Kbd className="shrink-0">{action.shortcut}</Kbd>
+            {action.shortcut ? <Kbd className="shrink-0">{action.shortcut}</Kbd> : null}
           </MenuItem>
         ))}
       </Menu>

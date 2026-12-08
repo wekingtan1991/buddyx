@@ -13,6 +13,8 @@ import type {
   DirTarget,
   EntryIcon,
   EntryIconRequest,
+  EntryPathsOutcome,
+  EntryPropertiesRequest,
   EntrySummary,
   EntryThumbnail,
   EntryThumbnailRequest,
@@ -22,6 +24,7 @@ import type {
   NavigationTargetView,
   OpenEntryRequest,
   OpenOutcome,
+  PropertiesAccepted,
   OperationAccepted,
   OperationProgress,
   PageRequest,
@@ -446,6 +449,38 @@ export class StubIpcClient implements IpcClient {
       total: selectionSize(request),
       osClipboard: this.osClipboardSucceeds,
     });
+  }
+
+  /** 票 #200：复制路径请求记录，供断言请求体不带路径、回执只有条目名。 */
+  readonly pathRequests: SourceSelectionRequest[] = [];
+  /** 票 #200：属性请求记录，供断言只传单条目 + 逻辑目标。 */
+  readonly propertiesRequests: EntryPropertiesRequest[] = [];
+  /** 设为非空时 show_entry_properties 一律失败。 */
+  failProperties: IpcError | null = null;
+
+  copyEntryPaths(request: SourceSelectionRequest): Promise<EntryPathsOutcome> {
+    this.pathRequests.push(request);
+    if (this.failClipboard) {
+      return Promise.reject(
+        Object.assign(new Error(this.failClipboard.messageKey), this.failClipboard),
+      );
+    }
+    const names = request.entries.map((entry) => entry.name);
+    return Promise.resolve({
+      total: names.length,
+      osClipboard: this.osClipboardSucceeds,
+      names,
+    });
+  }
+
+  showEntryProperties(request: EntryPropertiesRequest): Promise<PropertiesAccepted> {
+    this.propertiesRequests.push(request);
+    if (this.failProperties) {
+      return Promise.reject(
+        Object.assign(new Error(this.failProperties.messageKey), this.failProperties),
+      );
+    }
+    return Promise.resolve({});
   }
 
   /** 票 188：文件打开请求记录，供断言只传逻辑目标 + 条目标识。 */

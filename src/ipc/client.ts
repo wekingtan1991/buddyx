@@ -17,6 +17,8 @@ import type {
   DirTarget,
   EntryIcon,
   EntryIconRequest,
+  EntryPathsOutcome,
+  EntryPropertiesRequest,
   EntryThumbnail,
   EntryThumbnailRequest,
   FileOperationRequest,
@@ -24,6 +26,7 @@ import type {
   NavigationTargetView,
   OpenEntryRequest,
   OpenOutcome,
+  PropertiesAccepted,
   OperationAccepted,
   OperationProgress,
   RenameRequest,
@@ -120,6 +123,16 @@ export interface IpcClient {
    * 重发）；占位文件回 `needsDownload`，不静默水合。
    */
   openEntry(request: OpenEntryRequest): Promise<OpenOutcome>;
+  /**
+   * 复制路径（票 #200）：后端按条目 id 解析真实路径并直接写 OS 剪贴板文本，
+   * 前端只收成功/失败与条目名，回执不带路径（§7）。行序与列表当前排序一致。
+   */
+  copyEntryPaths(request: SourceSelectionRequest): Promise<EntryPathsOutcome>;
+  /**
+   * 打开单条目的系统属性对话框（票 #200）：SHObjectProperties 跑在 Rust 的
+   * 独立 STA 线程，立即回执不冻结 UI；条目过期报结构化错误。
+   */
+  showEntryProperties(request: EntryPropertiesRequest): Promise<PropertiesAccepted>;
   /** 查询最新发布；无更新也明确回 `upToDate`（票 #198）。 */
   checkUpdate(): Promise<UpdateCheckResult>;
   /** 只下载并验签，进度经 Channel 推送；绝不自动安装（票 #198）。 */
@@ -284,6 +297,20 @@ export const ipcClient: IpcClient = {
   openEntry(request: OpenEntryRequest): Promise<OpenOutcome> {
     // 只传逻辑目标 + 条目标识；路径解析、占位判定与 Shell 执行全在 Rust（§7）。
     return invoke<OpenOutcome>(IPC_COMMANDS.openEntry.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  copyEntryPaths(request: SourceSelectionRequest): Promise<EntryPathsOutcome> {
+    // 票 #200：复用源选择描述；真实路径与剪贴板写入全在 Rust，回执只有条目名。
+    return invoke<EntryPathsOutcome>(IPC_COMMANDS.copyEntryPaths.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  showEntryProperties(request: EntryPropertiesRequest): Promise<PropertiesAccepted> {
+    // 票 #200：单条目；路径解析与 SHObjectProperties 全在 Rust（§7）。
+    return invoke<PropertiesAccepted>(IPC_COMMANDS.showEntryProperties.name, {
       [IPC_ARGS.request]: request,
     });
   },

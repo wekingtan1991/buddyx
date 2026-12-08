@@ -481,3 +481,49 @@ describe("requestEntryCount（票 #64 / #83）", () => {
     expect(requestEntryCount({ entries: [], range: { ...range, start: 40, end: 40 } })).toBe(1);
   });
 });
+
+describe("打开文件所在位置（票 #200）", () => {
+  it("beginReveal 登记定位意图，页内命中即选中定位并滚入视口", () => {
+    const state = loaded();
+    const withIntent = browserReducer(state, { type: "beginReveal", name: "a.txt" });
+    expect(withIntent.revealName).toBe("a.txt");
+
+    const next = browserReducer(withIntent, {
+      type: "pageLoaded",
+      generation: withIntent.generation,
+      offset: 0,
+      page: PAGE,
+    });
+
+    // PAGE 里 a.txt 在第 1 行：光标与锚点都落在这里，reveal 意图消费完毕。
+    expect(next.cursor).toBe(1);
+    expect(next.anchor).toBe(1);
+    expect(next.revealName).toBe(null);
+    expect(next.scrollToCursorNonce).toBe(withIntent.scrollToCursorNonce + 1);
+  });
+
+  it("页内未命中保留意图等下一页，光标走常规回退、不滚动", () => {
+    const state = loaded();
+    const withIntent = browserReducer(state, { type: "beginReveal", name: "missing.txt" });
+
+    const next = browserReducer(withIntent, {
+      type: "pageLoaded",
+      generation: withIntent.generation,
+      offset: 0,
+      page: PAGE,
+    });
+
+    expect(next.revealName).toBe("missing.txt");
+    expect(next.cursor).toBe(withIntent.cursor);
+    expect(next.scrollToCursorNonce).toBe(withIntent.scrollToCursorNonce);
+  });
+
+  it("导航换代即作废迟到的定位意图（resetListing）", () => {
+    const withIntent = browserReducer(loaded(), { type: "beginReveal", name: "a.txt" });
+    const navigated = browserReducer(withIntent, {
+      type: "navigate",
+      target: { rootId: "drive-c", segments: ["Users", "docs"] },
+    });
+    expect(navigated.revealName).toBe(null);
+  });
+});

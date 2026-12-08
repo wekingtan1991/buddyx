@@ -82,10 +82,16 @@ describe("全自绘右键菜单（票 #68）", () => {
 
     fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
     expect(screen.getByRole("menu")).toBeDefined();
-    expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(7);
+    expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(10);
     expect(menuItem("open").hasAttribute("disabled")).toBe(false);
     expect(within(menuItem("open")).getByText("Enter")).toBeDefined();
     expect(within(menuItem("copy")).getByText("Ctrl+C")).toBeDefined();
+    // 票 #200 右键基础三项：复制路径带 Ctrl+Shift+C；属性与打开所在位置无键盘等价项。
+    expect(within(menuItem("copyPath")).getByText("Ctrl+Shift+C")).toBeDefined();
+    expect(menuItem("properties").textContent).toBe("属性");
+    expect(menuItem("reveal").textContent).toBe("打开文件所在位置");
+    expect(menuItem("properties").hasAttribute("disabled")).toBe(false);
+    expect(menuItem("reveal").hasAttribute("disabled")).toBe(false);
     expect(within(menuItem("cut")).getByText("Ctrl+X")).toBeDefined();
     expect(within(menuItem("delete")).getByText("Del")).toBeDefined();
     expect(menuItem("delete").className).toContain("text-danger");
@@ -96,13 +102,80 @@ describe("全自绘右键菜单（票 #68）", () => {
     expect(screen.queryByRole("menu")).toBeNull();
 
     // Shift 扩选两行，再右键已选中的行：打开/重命名禁用，选区不变。
+    // 票 #200：复制路径支持多选保持可用；属性与打开所在位置仅单选，禁用。
     fireEvent.keyDown(listbox(), { key: "Home" });
     fireEvent.keyDown(listbox(), { key: "ArrowDown", shiftKey: true });
     fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
     expect(menuItem("open").hasAttribute("disabled")).toBe(true);
     expect(menuItem("rename").hasAttribute("disabled")).toBe(true);
+    expect(menuItem("copyPath").hasAttribute("disabled")).toBe(false);
+    expect(menuItem("properties").hasAttribute("disabled")).toBe(true);
+    expect(menuItem("reveal").hasAttribute("disabled")).toBe(true);
     expect(row("docs").getAttribute("aria-selected")).toBe("true");
     expect(row("a.txt").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("票 #200 三项接线：复制路径请求体无路径、属性只传单条目、打开所在位置导航到父目录并定位", async () => {
+    const client = await mount();
+
+    // 复制路径：请求只带逻辑目标 + 条目 id（§7），多选也一并带上。
+    fireEvent.keyDown(listbox(), { key: "Home" });
+    fireEvent.keyDown(listbox(), { key: "ArrowDown", shiftKey: true });
+    fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
+    fireEvent.click(menuItem("copyPath"));
+    await waitFor(() => expect(client.pathRequests).toHaveLength(1));
+    const pathRequest = client.pathRequests[0];
+    expect(pathRequest.source).toEqual(USERS);
+    expect(pathRequest.entries.map((entry) => entry.id).sort()).toEqual(["dir-docs", "file-a"]);
+    expect(JSON.stringify(pathRequest)).not.toContain("path");
+    // 属性：多选时菜单禁用，不发请求。
+    expect(client.propertiesRequests).toHaveLength(0);
+
+    // 属性：单选时请求只带单条目（逻辑目标 + id/name）。
+    fireEvent.keyDown(listbox(), { key: "Home" });
+    fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
+    fireEvent.click(menuItem("properties"));
+    await waitFor(() => expect(client.propertiesRequests).toHaveLength(1));
+    expect(client.propertiesRequests[0]).toEqual({
+      target: USERS,
+      entry: { id: "file-a", name: "a.txt" },
+    });
+
+    // 打开所在位置：docs 页换成含 a.txt 的清单，进入 docs 后对 a.txt 执行。
+    client.setDirectoryPage(DOCS, {
+      entries: [
+        {
+          id: "file-a",
+          name: "a.txt",
+          kind: "file",
+          sizeBytes: 1_024,
+          modifiedAtMs: 1_796_025_600_000,
+          isPlaceholder: false,
+          isSymlink: false,
+        },
+        {
+          id: "file-inside",
+          name: "inside.txt",
+          kind: "file",
+          sizeBytes: 12,
+          modifiedAtMs: 1_796_112_000_000,
+          isPlaceholder: false,
+          isSymlink: false,
+        },
+      ],
+      total: 2,
+      nextOffset: null,
+      revision: "2211111111111111",
+    });
+    fireEvent.keyDown(listbox(), { key: "Home" });
+    fireEvent.keyDown(listbox(), { key: "Enter" });
+    await screen.findByText("共 2 项");
+    fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
+    fireEvent.click(menuItem("reveal"));
+    await screen.findByText("共 3 项");
+    // 回到父目录 USERS，a.txt 被定位选中并滚动进视口。
+    expect(row("a.txt").getAttribute("aria-selected")).toBe("true");
+    expect(row("docs").getAttribute("aria-selected")).toBe("false");
   });
 
   it("右键未选中的行只选中它，右键已选中的行不改选区；空白处菜单按剪贴板状态禁用粘贴", async () => {

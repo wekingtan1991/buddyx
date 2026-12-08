@@ -305,10 +305,28 @@ function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: A
     if (contextMenu.kind === "row") {
       const single = selectedCount(pane.state) === 1;
       const hasOtherPane = view.isSplit && view.panes.length > 1;
+      // 「打开文件所在位置」（票 200）：根级条目没有父目录，禁用。
+      const atRoot = pane.target === null || pane.target.segments.length === 0;
       return [
         { id: "open", labelKey: "browser.contextMenu.open", shortcut: "Enter", disabled: !single },
         { id: "rename", labelKey: "browser.contextMenu.rename", shortcut: "F2", disabled: !single },
         { id: "copy", labelKey: "browser.contextMenu.copy", shortcut: "Ctrl+C" },
+        // 票 200 右键基础三项：复制路径（多选可用）/ 属性 / 打开所在位置（均单选）。
+        {
+          id: "copyPath",
+          labelKey: "browser.contextMenu.copyPath",
+          shortcut: "Ctrl+Shift+C",
+        },
+        {
+          id: "properties",
+          labelKey: "browser.contextMenu.properties",
+          disabled: !single,
+        },
+        {
+          id: "reveal",
+          labelKey: "browser.contextMenu.reveal",
+          disabled: !single || atRoot,
+        },
         { id: "cut", labelKey: "browser.contextMenu.cut", shortcut: "Ctrl+X" },
         {
           id: "copyToPane",
@@ -367,6 +385,15 @@ function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: A
           break;
         case "cut":
           view.cutSelection();
+          break;
+        case "copyPath":
+          view.copySelectionPaths();
+          break;
+        case "properties":
+          view.showEntryProperties();
+          break;
+        case "reveal":
+          view.revealEntry();
           break;
         case "copyToPane":
           void view.copySelectionToOtherPane();

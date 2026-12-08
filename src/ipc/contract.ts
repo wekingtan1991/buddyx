@@ -357,6 +357,35 @@ export interface OpenOutcome {
   url?: string;
 }
 
+/**
+ * 条目属性请求（票 #200）：单条目（票面拍板：多选禁用入口，结构上只收
+ * 一条）。前端只给逻辑目标 + 条目标识，真实路径由后端解析（§7）。
+ */
+export interface EntryPropertiesRequest {
+  /** 条目所在目录。 */
+  target: DirTarget;
+  /** 要展示属性的条目（一条）。 */
+  entry: OperationEntry;
+}
+
+/**
+ * `show_entry_properties` 回执：解析与校验已通过，属性对话框正在独立
+ * 线程打开。没有字段要回传——对话框本身就是结果。
+ * 镜像 Rust 空结构体，用 `Record<string, never>` 表达「无字段」。
+ */
+export type PropertiesAccepted = Record<string, never>;
+
+/**
+ * 复制路径回执（票 #200）：路径已按行序写进 OS 剪贴板。`names` 是条目名
+ * 清单（顺序与列表一致），供前端提示；真实路径不上线（§7）。
+ * `osClipboard = false` 表示系统剪贴板写入失败（前端据此提示）。
+ */
+export interface EntryPathsOutcome {
+  total: number;
+  osClipboard: boolean;
+  names: string[];
+}
+
 /** 一次文件操作的类型，对应 Rust `contract::OperationKind`（票 #44 加入 delete）。 */
 export type OperationKind = "copy" | "move" | "delete";
 

@@ -38,6 +38,8 @@
 | `start_drag`                 | 对外拖出（票 #205）：源选择交给 Rust 的 OLE 拖出（独立 STA 线程，恒声明 COPY），立即回执            |
 | `copy_entries_to_clipboard`  | 源选择写 OS 剪贴板（票 #205，Ctrl+C 键盘等价）；`osClipboard=false` 表示系统剪贴板写入失败          |
 | `open_entry`                 | 打开文件（票 #188）：双击/Enter/右键共用；`.url` 走两阶段确认，占位回需下载，目录不走本命令         |
+| `copy_entry_paths`           | 复制路径（票 #200）：后端按 id 解析真实路径写 OS 剪贴板文本，回执只带回条目名（不带路径，§7）       |
+| `show_entry_properties`      | 属性（票 #200）：SHObjectProperties 在 Rust 独立 STA 线程打开，立即回执；条目过期回结构化错误       |
 | `probe_delete_target`        | 删除前探测介质：不可回收时前端必须强确认                                                            |
 | `delete_entries`             | 提交删除 Transaction，立即回执；进度走事件（票 #44）                                                |
 | `rename_entry`               | 重命名单个条目（单名称片段）                                                                        |

@@ -247,6 +247,12 @@ export interface BrowserController {
   copySelection: () => void;
   /** 剪切选中项到剪贴板（Ctrl+X）。 */
   cutSelection: () => void;
+  /** 复制选中项的完整路径到 OS 剪贴板（Ctrl+Shift+C，票 200）；路径解析与写入全在后端。 */
+  copySelectionPaths: () => void;
+  /** 打开单选条目的系统属性对话框（票 200）；SHObjectProperties 跑在后端独立线程。 */
+  showEntryProperties: () => void;
+  /** 打开单选条目所在位置（票 200）：导航到父目录并定位选中该条目。 */
+  revealEntry: () => void;
   /** 把剪贴板内容粘贴到当前目录（Ctrl+V）。 */
   pasteIntoCurrent: () => Promise<void>;
   /** 取消面板当前展示的操作；已终结的项不发请求。 */
@@ -1477,6 +1483,84 @@ export function useDirectoryBrowser(
     dispatchClipboard({ type: "cut", source: currentTarget, selection });
   }, [dispatchClipboard]);
 
+  /**
+   * 复制路径（票 200，Ctrl+Shift+C / 右键「复制路径」）：后端按条目 id 解析
+   * 真实路径并直接写 OS 剪贴板文本，多选按行拼接、行序=当前列表排序；回执
+   * 只带回条目名（coding-standards §7）。与文件操作剪贴板（Ctrl+C）互不相干，
+   * 不写 dispatchClipboard。
+   */
+  const copySelectionPaths = useCallback(() => {
+    const currentTarget = targetRef.current;
+    const selection = selectionIntent(stateRef.current);
+    if (selection === null || !currentTarget) {
+      return;
+    }
+    void client
+      .copyEntryPaths({
+        source: currentTarget,
+        entries: selection.entries,
+        range: selection.range,
+      })
+      .then((outcome) => {
+        if (!outcome.osClipboard) {
+          reportError({
+            code: "IO_ERROR",
+            messageKey: "ipc.error.clipboardCopyFailed",
+            params: {},
+          });
+        }
+      })
+      .catch(reportError);
+  }, [client, reportError]);
+
+  /**
+   * 属性（票 200，右键菜单）：仅单选；单条目请求交后端，SHObjectProperties
+   * 跑在独立 STA 线程、立即回执不冻结 UI。解析/验伪失败回结构化错误
+   * （`entryHandleExpired` 会顺带刷新列表）；对话框线程内的失败留在诊断日志。
+   */
+  const showEntryProperties = useCallback(() => {
+    const currentState = stateRef.current;
+    const currentTarget = targetRef.current;
+    const range = selectionRange(currentState);
+    if (!range || range.start !== range.end) {
+      return;
+    }
+    const entry = entryAt(currentState.pages, range.start);
+    if (!entry || !currentTarget) {
+      return;
+    }
+    void client
+      .showEntryProperties({
+        target: currentTarget,
+        entry: { id: entry.id, name: entry.name },
+      })
+      .catch(reportError);
+  }, [client, reportError]);
+
+  /**
+   * 打开文件所在位置（票 200，右键菜单）：纯前端——导航到父目录并定位选中
+   * 该条目，不加 IPC 命令。根级条目没有「所在位置」（菜单项禁用之外这里
+   * 再守一道）。定位意图经 `beginReveal` 交给 pageLoaded：页里命中即选中
+   * 并滚入视口，未命中保留意图等下一页，换代自动作废。
+   */
+  const revealEntry = useCallback(() => {
+    const currentState = stateRef.current;
+    const currentTarget = targetRef.current;
+    const range = selectionRange(currentState);
+    if (!range || range.start !== range.end || !currentTarget) {
+      return;
+    }
+    if (currentTarget.segments.length === 0) {
+      return;
+    }
+    const entry = entryAt(currentState.pages, range.start);
+    if (!entry) {
+      return;
+    }
+    navigateTo({ rootId: currentTarget.rootId, segments: currentTarget.segments.slice(0, -1) });
+    dispatch({ type: "beginReveal", name: entry.name });
+  }, [dispatch, navigateTo]);
+
   /** 真正提交一个 Transaction（探测通过 / 用户决策后用）。 */
   const submitOperation = useCallback(
     async (
@@ -2247,6 +2331,13 @@ export function useDirectoryBrowser(
       // 文件操作快捷键：复制/剪切只记录逻辑目标 + 条目 id，粘贴时才提交 Transaction。
       if (event.ctrlKey && !event.altKey) {
         const key = event.key.toLowerCase();
+        // Ctrl+Shift+C = 复制路径（票 200）：后端解析真实路径写 OS 剪贴板，
+        // 与 Ctrl+C 的文件操作剪贴板是两回事；必须先于无 Shift 的复制判断。
+        if (key === "c" && event.shiftKey) {
+          event.preventDefault();
+          copySelectionPaths();
+          return;
+        }
         if (key === "c") {
           event.preventDefault();
           copySelection();
@@ -2383,6 +2474,7 @@ export function useDirectoryBrowser(
       closeTab,
       cancelOperation,
       copySelection,
+      copySelectionPaths,
       copySelectionToOtherPane,
       createFolder,
       currentOperation,
@@ -2456,6 +2548,9 @@ export function useDirectoryBrowser(
     createFolder,
     undoLast,
     copySelection,
+    copySelectionPaths,
+    showEntryProperties,
+    revealEntry,
     cutSelection,
     pasteIntoCurrent,
     cancelOperation,
