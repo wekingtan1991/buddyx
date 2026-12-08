@@ -157,6 +157,7 @@
 - **落盘管线**：`DropPathsRequest { operationId, destination, handles, effect }`；反查在阻塞线程池逐个 stat，落点必须是真实目录（否则 `ipc.error.dropTargetInvalid`）。反查成功后走与 F5 完全相同的 `launch_operation` 共用管线——进度 / 取消 / 撤销行为与复制/移动一致。冲突策略按 #207 拍板固定「跳过并汇总」，没有逐项对话框，也因此没有冲突策略与网络强确认字段。
 - **整单拒绝的两种防线**：落点落在任一拖入目录之内（含相等；junction 物理包含也算）判 `ipc.error.operationDestinationInsideSource`（同复制管线的子树防线）；拖到来源目录本身（Explorer → 同一目录）按拍板**静默忽略**——回执 `total: 0`，不产生任何 Step。
 - **语义口径**（票 #207 拍板）：拖入默认复制、`Ctrl` 反转为移动；跨卷时 `Ctrl`+移动仍按复制处理；`DragEffect` 只有 `copy` / `move` 两个变体。对外拖出的 `start_drag`（OLE `CF_HDROP`，只声明 COPY）属于票 #205，将复用同一注册表。
+- **前端接线（票 #225）**：Rust 在 `DragDropEvent::Over` / `Leave` 旁转发 `buddyx://drag-over`（`DragOverNotice { position: 物理像素 | null }`，null=离开）；前端换算逻辑坐标后按 `[data-pane-tab-id]` 矩形命中测试——命中栏做落点高亮，`drag-in-summary` 落点未命中任何栏即忽略不调 `drop_paths`。`Ctrl` 按下态由前端全局跟踪（keydown/keyup + blur 清零），drop 时刻判定 effect；跨卷归一仍由 `drop_paths` 管线处理。
 
 ## 改契约的流程
 

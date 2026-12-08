@@ -11,8 +11,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contract::{
-    DragDropPosition, DragEffect, DropPathsRequest, IpcError, OperationAccepted, OperationKind,
-    SourceSelectionRequest, StartDragAccepted,
+    DragDropPosition, DragEffect, DragOverNotice, DropPathsRequest, IpcError, OperationAccepted,
+    OperationKind, SourceSelectionRequest, StartDragAccepted,
 };
 use crate::fs::drag::{self, DragPathRegistry};
 use crate::fs::ole_drag;
@@ -24,6 +24,19 @@ use super::run_blocking;
 
 /// 拖入摘要事件名；与 TS 镜像的 `dragInSummary` 对应。
 pub const DRAG_IN_SUMMARY_EVENT: &str = "buddyx://drag-in-summary";
+
+/// 拖入悬停事件名（票 225）；与 TS 镜像的 `dragOver` 对应。
+pub const DRAG_OVER_EVENT: &str = "buddyx://drag-over";
+
+/// 拦截到的 `DragDrop::Over` / `DragDrop::Leave`（票 225）：只转发落点坐标给
+/// 前端做命中高亮，`None` 表示拖拽已离开（清高亮）。仅坐标，无路径；高频
+/// 事件发不出去只影响高亮及时性，留诊断痕迹即可（§3.3）。
+pub fn emit_drag_over(app: &AppHandle, position: Option<DragDropPosition>) {
+    let notice = DragOverNotice { position };
+    if let Err(error) = app.emit(DRAG_OVER_EVENT, &notice) {
+        eprintln!("[buddyx][drag] 悬停事件发送失败：{error}");
+    }
+}
 
 /// 拦截到的 `DragDrop::Drop`：注册句柄并推送摘要事件（绝不把路径交给前端）。
 ///

@@ -70,4 +70,6 @@ export const IPC_EVENTS = {
   thumbnailsInvalidated: "buddyx://thumbnails-invalidated",
   /** 票 #206：外部拖入摘要——句柄清单 + 汇总要素，真实路径不出 Rust。 */
   dragInSummary: "buddyx://drag-in-summary",
+  /** 票 #225：拖入悬停坐标（物理像素）；position=null 表示拖拽已离开。 */
+  dragOver: "buddyx://drag-over",
 } as const;
