@@ -1,3 +1,4 @@
+import { CircleAlert, CircleCheck, CircleX, Info, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 export type ToastTone = "status" | "success" | "warning" | "danger";
@@ -55,8 +56,16 @@ export function Toast({
       className={`toast-enter fixed bottom-10 right-4 z-[60] w-[min(24rem,calc(100vw-2rem))] rounded-md border px-3 py-2 text-meta shadow-md ${style.shell}`}
     >
       <div className="flex items-start gap-2">
-        <span aria-hidden="true" className={`mt-0.5 shrink-0 font-semibold ${style.icon}`}>
-          ●
+        <span aria-hidden="true" className={`mt-0.5 shrink-0 ${style.icon}`}>
+          {tone === "success" ? (
+            <CircleCheck size={14} strokeWidth={2} aria-hidden="true" />
+          ) : tone === "warning" ? (
+            <CircleAlert size={14} strokeWidth={2} aria-hidden="true" />
+          ) : tone === "danger" ? (
+            <CircleX size={14} strokeWidth={2} aria-hidden="true" />
+          ) : (
+            <Info size={14} strokeWidth={2} aria-hidden="true" />
+          )}
         </span>
         <div className="min-w-0 flex-1">
           <div className="font-medium">{title}</div>
@@ -68,7 +77,7 @@ export function Toast({
           aria-label={dismissLabel}
           className="shrink-0 rounded px-1 py-0.5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
         >
-          ×
+          <X size={14} strokeWidth={2} aria-hidden="true" />
         </button>
       </div>
     </div>

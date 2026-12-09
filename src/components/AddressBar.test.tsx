@@ -217,7 +217,7 @@ describe("面包屑溢出（票 177）", () => {
     expect(screen.getByRole("menuitem", { name: "本地磁盘 (C:)" })).toBeDefined();
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "本地磁盘 (C:)" }));
 
-    fireEvent.keyDown(screen.getByRole("menu", { name: "折叠的上级目录" }), { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("menu", { name: "已折叠 1 级上级目录" }), { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
     });
@@ -233,7 +233,7 @@ describe("面包屑溢出（票 177）", () => {
     await userEvent.click(overflow);
     expect(screen.getByRole("menu")).toBeDefined();
 
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
     });

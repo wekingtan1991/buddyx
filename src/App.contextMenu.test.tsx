@@ -68,6 +68,19 @@ function menuItem(id: string): HTMLElement {
   return node;
 }
 
+/**
+ * Radix MenuItem 禁用时写 `data-disabled` / `aria-disabled`，不是原生 `disabled`
+ * 属性（div 本来也不接受原生禁用态）。断言统一走可访问语义，不认实现字段。
+ */
+function menuItemDisabled(id: string): boolean {
+  const node = menuItem(id);
+  return (
+    node.hasAttribute("disabled") ||
+    node.getAttribute("aria-disabled") === "true" ||
+    node.hasAttribute("data-disabled")
+  );
+}
+
 function paneContainer(index: number): HTMLElement {
   const container = listbox(index).parentElement?.parentElement;
   if (!container) {
@@ -83,20 +96,20 @@ describe("全自绘右键菜单（票 #68）", () => {
     fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
     expect(screen.getByRole("menu")).toBeDefined();
     expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(10);
-    expect(menuItem("open").hasAttribute("disabled")).toBe(false);
+    expect(menuItemDisabled("open")).toBe(false);
     expect(within(menuItem("open")).getByText("Enter")).toBeDefined();
     expect(within(menuItem("copy")).getByText("Ctrl+C")).toBeDefined();
     // 票 #200 右键基础三项：复制路径带 Ctrl+Shift+C；属性与打开所在位置无键盘等价项。
     expect(within(menuItem("copyPath")).getByText("Ctrl+Shift+C")).toBeDefined();
     expect(menuItem("properties").textContent).toBe("属性");
     expect(menuItem("reveal").textContent).toBe("打开文件所在位置");
-    expect(menuItem("properties").hasAttribute("disabled")).toBe(false);
-    expect(menuItem("reveal").hasAttribute("disabled")).toBe(false);
+    expect(menuItemDisabled("properties")).toBe(false);
+    expect(menuItemDisabled("reveal")).toBe(false);
     expect(within(menuItem("cut")).getByText("Ctrl+X")).toBeDefined();
     expect(within(menuItem("delete")).getByText("Del")).toBeDefined();
     expect(menuItem("delete").className).toContain("text-danger");
-    expect(menuItem("copyToPane").hasAttribute("disabled")).toBe(true);
-    expect(menuItem("moveToPane").hasAttribute("disabled")).toBe(true);
+    expect(menuItemDisabled("copyToPane")).toBe(true);
+    expect(menuItemDisabled("moveToPane")).toBe(true);
 
     fireEvent.keyDown(focused(), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
@@ -106,11 +119,11 @@ describe("全自绘右键菜单（票 #68）", () => {
     fireEvent.keyDown(listbox(), { key: "Home" });
     fireEvent.keyDown(listbox(), { key: "ArrowDown", shiftKey: true });
     fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
-    expect(menuItem("open").hasAttribute("disabled")).toBe(true);
-    expect(menuItem("rename").hasAttribute("disabled")).toBe(true);
-    expect(menuItem("copyPath").hasAttribute("disabled")).toBe(false);
-    expect(menuItem("properties").hasAttribute("disabled")).toBe(true);
-    expect(menuItem("reveal").hasAttribute("disabled")).toBe(true);
+    expect(menuItemDisabled("open")).toBe(true);
+    expect(menuItemDisabled("rename")).toBe(true);
+    expect(menuItemDisabled("copyPath")).toBe(false);
+    expect(menuItemDisabled("properties")).toBe(true);
+    expect(menuItemDisabled("reveal")).toBe(true);
     expect(row("docs").getAttribute("aria-selected")).toBe("true");
     expect(row("a.txt").getAttribute("aria-selected")).toBe("true");
   });
@@ -196,7 +209,7 @@ describe("全自绘右键菜单（票 #68）", () => {
 
     fireEvent.contextMenu(listbox(), { clientX: 10, clientY: 200 });
     expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(3);
-    expect(menuItem("paste").hasAttribute("disabled")).toBe(true);
+    expect(menuItemDisabled("paste")).toBe(true);
     expect(within(menuItem("refresh")).getByText("Ctrl+R")).toBeDefined();
     fireEvent.keyDown(focused(), { key: "Escape" });
 
@@ -206,7 +219,7 @@ describe("全自绘右键菜单（票 #68）", () => {
     fireEvent.click(screen.getByRole("button", { name: "下载" }));
     await screen.findByText("共 1 项");
     fireEvent.contextMenu(listbox(), { clientX: 10, clientY: 200 });
-    expect(menuItem("paste").hasAttribute("disabled")).toBe(false);
+    expect(menuItemDisabled("paste")).toBe(false);
     fireEvent.click(menuItem("paste"));
     await waitFor(() => expect(client.operations).toHaveLength(1));
     expect(client.operations[0]?.kind).toBe("copy");
@@ -232,7 +245,7 @@ describe("全自绘右键菜单（票 #68）", () => {
     expect(screen.queryByRole("menu")).toBeNull();
 
     fireEvent.contextMenu(listbox(), { clientX: 10, clientY: 200 });
-    expect(menuItem("paste").hasAttribute("disabled")).toBe(false);
+    expect(menuItemDisabled("paste")).toBe(false);
     fireEvent.keyDown(focused(), { key: "Escape" });
 
     fireEvent.keyDown(window, { key: "ContextMenu" });
@@ -282,8 +295,10 @@ describe("全自绘右键菜单（票 #68）", () => {
     expect(screen.getByRole("menu")).toBeDefined();
     expect(client.calls.length).toBe(before);
 
-    fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole("menu")).toBeNull();
+    // Radix DismissableLayer 认指针事件（pointerdown）而不是旧的 mousedown，
+    // 且外部交互的关闭会延后一拍派发。
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     fireEvent.contextMenu(row("条目-0.txt"), { clientX: 12, clientY: 34 });
     expect(screen.getByRole("menu")).toBeDefined();

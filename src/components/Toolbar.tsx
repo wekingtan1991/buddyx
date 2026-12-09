@@ -1,8 +1,23 @@
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Columns2,
+  FolderPlus,
+  Images,
+  LayoutGrid,
+  Settings,
+  SquarePlus,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
-import { IconButton, ToolbarPrimitive, ToolbarSeparator } from "./primitives";
+import { IconButton } from "./ui/Button";
+import { Toolbar as ToolbarPrimitive, ToolbarSeparator } from "./ui/Toolbar";
 
 /** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
 export function Toolbar({
@@ -38,23 +53,20 @@ export function Toolbar({
           label={t("browser.nav.back")}
           disabled={!controller.canGoBack}
           onClick={controller.goBack}
-        >
-          ←
-        </NavButton>
+          icon={<ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         <NavButton
           label={t("browser.nav.forward")}
           disabled={!controller.canGoForward}
           onClick={controller.goForward}
-        >
-          →
-        </NavButton>
+          icon={<ArrowRight size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         <NavButton
           label={t("browser.nav.up")}
           disabled={!controller.canGoUp}
           onClick={controller.goUp}
-        >
-          ↑
-        </NavButton>
+          icon={<ArrowUp size={14} strokeWidth={2} aria-hidden="true" />}
+        />
       </div>
       <ToolbarSeparator />
       <div
@@ -66,55 +78,53 @@ export function Toolbar({
           label={t("browser.panes.toggle")}
           onClick={controller.toggleSplit}
           pressed={controller.isSplit}
-        >
-          ◫
-        </NavButton>
-        <NavButton label={t("browser.panes.add")} onClick={controller.addPane}>
-          ◫+
-        </NavButton>
+          icon={<Columns2 size={14} strokeWidth={2} aria-hidden="true" />}
+        />
+        <NavButton
+          label={t("browser.panes.add")}
+          onClick={controller.addPane}
+          icon={<SquarePlus size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         <NavButton
           label={t("browser.actions.newFolder")}
           disabled={!hasTarget || busy}
           onClick={() => void controller.createFolder()}
-        >
-          ＋
-        </NavButton>
+          icon={<FolderPlus size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         <NavButton
           label={t("browser.actions.delete")}
           disabled={!hasTarget || busy || controller.selected === 0}
           onClick={() => void controller.deleteSelection()}
-        >
-          ␡
-        </NavButton>
+          icon={<Trash2 size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         <NavButton
           label={t("browser.actions.undo")}
           disabled={!controller.canUndo || busy}
           onClick={() => void controller.undoLast()}
-        >
-          ↶
-        </NavButton>
+          icon={<Undo2 size={14} strokeWidth={2} aria-hidden="true" />}
+        />
         {onToggleView ? (
           <NavButton
             label={t("browser.view.toggle")}
             pressed={viewMode === "grid"}
             onClick={onToggleView}
-          >
-            ⊞
-          </NavButton>
+            icon={<LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />}
+          />
         ) : null}
         {onToggleThumbnails ? (
           <NavButton
             label={t("browser.actions.thumbnails")}
             pressed={thumbnailsEnabled}
             onClick={onToggleThumbnails}
-          >
-            ▦
-          </NavButton>
+            icon={<Images size={14} strokeWidth={2} aria-hidden="true" />}
+          />
         ) : null}
         {onOpenSettings ? (
-          <NavButton label={t("settings.open")} onClick={onOpenSettings}>
-            ⚙
-          </NavButton>
+          <NavButton
+            label={t("settings.open")}
+            onClick={onOpenSettings}
+            icon={<Settings size={16} strokeWidth={1.75} aria-hidden="true" />}
+          />
         ) : null}
       </div>
     </ToolbarPrimitive>
@@ -126,18 +136,18 @@ function NavButton({
   disabled = false,
   pressed = false,
   onClick,
-  children,
+  icon,
 }: {
   label: string;
   disabled?: boolean;
-  /** 开关型按钮（分屏）用 aria-pressed 标记当前状态。 */
+  /** 开关型按钮（分屏 / 视图）用 aria-pressed 标记当前状态。 */
   pressed?: boolean;
   onClick: () => void;
-  children: string;
+  icon: ReactNode;
 }) {
   return (
     <IconButton label={label} disabled={disabled} pressed={pressed} onClick={onClick}>
-      {children}
+      {icon}
     </IconButton>
   );
 }

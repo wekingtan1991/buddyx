@@ -14,8 +14,8 @@ import {
   sortOptionValue,
   withPreference,
 } from "../features/settings/preferences";
-import { Button } from "./primitives";
-import { Dialog } from "./primitives/Dialog";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 const DENSITIES: readonly DensityPreference[] = ["compact", "comfortable", "spacious"];

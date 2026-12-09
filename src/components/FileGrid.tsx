@@ -29,7 +29,7 @@ import {
   rowId,
   useContainerWidth,
 } from "./FileList";
-import { Badge } from "./primitives";
+import { Badge } from "./ui/Badge";
 
 /** 网格单格最小宽度（CSS px）：列数 = floor(容器内宽 / 该值)，至少 1 列。 */
 export const GRID_CELL_MIN_PX = 112;

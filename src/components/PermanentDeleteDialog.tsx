@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 
 import type { StorageMedium } from "../ipc/contract";
-import { Button, Dialog } from "./primitives";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 
 /**
  * 不可回收介质（U 盘 / 网络盘）的删除强确认（票 #12）。

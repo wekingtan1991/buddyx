@@ -1,3 +1,4 @@
+import { Folder, Plus, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
@@ -8,7 +9,8 @@ import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import type { ContextMenuRequest } from "./ContextMenu";
 import { FileGrid } from "./FileGrid";
 import { FileList } from "./FileList";
-import { Badge, IconButton } from "./primitives";
+import { Badge } from "./ui/Badge";
+import { IconButton } from "./ui/Button";
 import { useCrumbPlan } from "./useCrumbPlan";
 
 /**
@@ -82,7 +84,7 @@ export function SplitPanes({
         onClick={controller.addPane}
         className="self-start"
       >
-        +
+        <Plus size={16} strokeWidth={2} aria-hidden="true" />
       </IconButton>
     </div>
   );
@@ -196,12 +198,7 @@ function PaneHeader({
         pane.active ? "bg-accent-soft text-accent-strong" : "bg-surface-raised text-text-muted"
       }`}
     >
-      <svg aria-hidden="true" viewBox="0 0 20 16" className="h-3 w-3.5 shrink-0">
-        <path
-          fill="currentColor"
-          d="M1.5 3A1.5 1.5 0 0 1 3 1.5h4.1l1.6 2H17A1.5 1.5 0 0 1 18.5 5v8A1.5 1.5 0 0 1 17 14.5H3A1.5 1.5 0 0 1 1.5 13z"
-        />
-      </svg>
+      <Folder size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
       <PaneTrail pane={pane} />
       <Badge tone={pane.active ? "accent" : "neutral"} className="shrink-0">
         {t("browser.panes.ordinal", { index })}
@@ -215,7 +212,7 @@ function PaneHeader({
         }}
         className="ml-auto"
       >
-        ✕
+        <X size={14} strokeWidth={2} aria-hidden="true" />
       </IconButton>
     </div>
   );
