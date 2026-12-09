@@ -1,5 +1,10 @@
 # BuddyX 设计规格摘录（票 #56）
 
+> **⚠️ 已废弃（2026-12-09）**：本文件是票 #56「暖纸工作室」时代的历史归档，**不再是现行设计基准**。
+> 现行基准见 [规格 0003](../specs/0003-Linear视觉基准与shadcn迁移.md) 与 [ADR-0009](../adr/0009-视觉基准与交互技术栈.md)（Linear 暗色单一主题 + shadcn/ui + Animate UI）。
+> 下方「四件套」表、令牌用途与实现入口仅作历史追溯，**不要按本文件实现**。
+> 尤其是 `tokens.md` 与 `shots/` 中的暖纸排版（含 50px 行高）已被 36/38/40px 三档取代。
+
 D1 已拍板（#56 评论）：**只取 design-lab 的「暖纸工作室」**，深色按暖纸色相自建并跟随系统
 （`prefers-color-scheme`），云母 / 瑞士网格 / 午夜指挥不进 M2。
 
@@ -18,9 +23,14 @@ D1 已拍板（#56 评论）：**只取 design-lab 的「暖纸工作室」**，
 
 ## 规格来源与重新生成
 
+> **⚠️ 生成链已断，勿执行**：`tools/design/ingest.mjs` 依赖不入库的 `design-lab/src/styles.css`
+> 的 `[data-theme="paper"]` 块，且 `src/App.css` 已切换到 Linear 暗色单一主题（无 `light-dark()` /
+> `data-theme` 三态）。当前工作区虽仍有本机 design-lab 源码，但生成物的口径与现行基准冲突——
+> 除非专门维护旧稿，否则不要重跑。现行令牌真相源是 `src/App.css` 与规格 0003 §2。
+
 ```bash
-# 在本机有 design-lab/ 源码的前提下（design-lab 不入库）
-node tools/design/ingest.mjs
+# 历史命令（票 #56 时代，现已不适用）
+# node tools/design/ingest.mjs
 ```
 
 脚本读取 `design-lab/src/styles.css` 的 `[data-theme="paper"]` 块与 `src/App.css` 的
