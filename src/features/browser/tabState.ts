@@ -25,11 +25,12 @@ export interface TabsState {
   activeId: string;
   nextTabNumber: number;
   /**
-   * 分屏 = 标签的排列状态：按显示顺序被钉成栏的标签 id。
-   * 空数组表示未分屏；长度 ≥2 时 `activeId` 必须是某一栏的标签
-   * （活动栏驱动顶栏与工具栏），这是 reducer 维护的不变量。
+   * 分屏 = 标签的排列状态：全部标签按 `tabs` 顺序平铺成栏。
+   *
+   * 栏不单独记 id 清单——`paneTabIds` 从 `tabs` 推导，两者不可能不一致。
+   * 不变量：`splitMode ⇒ tabs.length ≥ 2`（只剩一个标签即自动退出分屏）。
    */
-  panes: string[];
+  splitMode: boolean;
   /** 应用级默认排序；新标签从这里起步，会话内表头排序仍可临时覆盖。 */
   defaultSort: SortSpec;
 }
@@ -41,13 +42,9 @@ export type TabsAction =
   | { type: "tabOpened" }
   | { type: "tabClosed"; id: string }
   | { type: "tabActivated"; id: string }
-  /** 钉住活动标签进入分屏：克隆一个同起点新标签作第二栏。 */
-  | { type: "panePinned" }
-  /** 已分屏时追加一栏（新标签），并把它设为活动栏。 */
-  | { type: "paneAdded" }
-  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
-  | { type: "paneHidden"; id: string }
-  /** 退出分屏：全部栏标签回到标签条，活动标签不变。 */
+  /** 进入分屏：全部标签平铺；只有一个标签时克隆一个同起点新标签作第二栏。 */
+  | { type: "splitEntered" }
+  /** 退出分屏：标签集合与活动标签不变，栏按顺序回到标签条。 */
   | { type: "splitExited" };
 
 /** 会话从单一标签起步；启动信息随后由 `browser` action 落进这个标签。 */
@@ -61,33 +58,39 @@ export function createTabsState(defaultSort: SortSpec = DEFAULT_SORT): TabsState
     ],
     activeId: "tab-1",
     nextTabNumber: 2,
-    panes: [],
+    splitMode: false,
     defaultSort,
   };
 }
 
-/** 是否处于分屏形态（≥2 栏）。 */
+/** 是否处于分屏形态（全部标签平铺为栏）。 */
 export function isSplit(state: TabsState): boolean {
-  return state.panes.length >= 2;
+  return state.splitMode;
+}
+
+/**
+ * 可见栏的标签 id，顺序即显示顺序。
+ *
+ * 分屏态下全部标签平铺（与 `tabs` 等长且同序），不存在「只活在标签条里的
+ * 标签」；未分屏时唯一的可见栏是活动标签。
+ */
+export function paneTabIds(state: TabsState): readonly string[] {
+  return state.splitMode ? state.tabs.map((tab) => tab.id) : [state.activeId];
 }
 
 /** 活动栏的下标；未分屏时为 -1。 */
 export function activePaneIndex(state: TabsState): number {
-  return state.panes.indexOf(state.activeId);
+  return state.splitMode ? state.tabs.findIndex((tab) => tab.id === state.activeId) : -1;
 }
 
-/** 跨栏搬运的目的地：下一栏（2 栏时即「对栏」），未分屏或找不到时为 null。 */
+/** 跨栏搬运的目的地：下一栏（末栏回到首栏），未分屏时为 null。 */
 export function transferDestinationId(state: TabsState): string | null {
   const index = activePaneIndex(state);
   if (index < 0) {
     return null;
   }
-  return state.panes[(index + 1) % state.panes.length] ?? null;
-}
-
-/** 已被钉成栏的标签 id 集合；顶部标签条只显示其余标签。 */
-export function pinnedTabIds(state: TabsState): ReadonlySet<string> {
-  return new Set(state.panes);
+  const panes = paneTabIds(state);
+  return panes[(index + 1) % panes.length] ?? null;
 }
 
 /** 当前活动标签；reducer 保证至少有一个标签。 */
@@ -98,16 +101,6 @@ export function activeTab(state: TabsState): TabRecord {
 /** reducer 与调用方共用的下一个标签 id，避免两边各拼一次字符串。 */
 export function nextTabId(state: TabsState): string {
   return `tab-${state.nextTabNumber}`;
-}
-
-/** 关闭指定标签后接管的标签；关闭最后一个时返回 undefined。 */
-export function closingTabNeighbour(state: TabsState, id: string): TabRecord | undefined {
-  const index = state.tabs.findIndex((tab) => tab.id === id);
-  if (index < 0) {
-    return undefined;
-  }
-  const remaining = state.tabs.filter((tab) => tab.id !== id);
-  return remaining[Math.min(index, remaining.length - 1)];
 }
 
 /** 标签名取当前目录名；根目录用后端的盘符标签，前端不拼路径。 */
@@ -171,16 +164,12 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         id,
         browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
       };
-      // 分屏下每个可见标签都必须在某一栏里：新标签顶进活动栏，
-      // 原活动栏标签带着完整状态回到顶部标签条。
-      const panes = isSplit(state)
-        ? state.panes.map((paneTabId) => (paneTabId === source.id ? id : paneTabId))
-        : state.panes;
+      // 追加在末尾并激活：未分屏时追加到标签条尾部，分屏时末尾即最右栏。
       return {
         tabs: [...state.tabs, tab],
         activeId: id,
         nextTabNumber: state.nextTabNumber + 1,
-        panes,
+        splitMode: state.splitMode,
         defaultSort: state.defaultSort,
       };
     }
@@ -207,53 +196,39 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
           ],
           activeId: id,
           nextTabNumber: state.nextTabNumber + 1,
-          panes: [],
+          splitMode: false,
           defaultSort: state.defaultSort,
         };
       }
 
       const tabs = state.tabs.filter((tab) => tab.id !== action.id);
-      // 被关闭的是栏标签：先摘掉这一栏，只剩一栏即退出分屏。
-      const remainingPanes = state.panes.filter((paneTabId) => paneTabId !== action.id);
-      const exitsSplit = remainingPanes.length === 1;
-      const panes = exitsSplit ? [] : remainingPanes;
-      let activeId = state.activeId;
-      if (state.activeId === action.id) {
-        // 关闭的是活动标签：退出分屏时由留下的那栏接管；
-        // 分屏继续时让最后一栏接管；否则交给邻居标签。
-        if (exitsSplit) {
-          activeId = remainingPanes[0] ?? activeId;
-        } else if (panes.length > 0) {
-          activeId = panes[panes.length - 1];
-        } else {
-          const neighbour = tabs[Math.min(index, tabs.length - 1)];
-          activeId = neighbour?.id ?? activeId;
-        }
-      }
-      return { ...state, tabs, activeId, panes };
+      // 栏与标签一一对应：删掉标签即删掉那一栏，关到只剩一个标签自动退出分屏。
+      const splitMode = state.splitMode && tabs.length >= 2;
+      // 关闭活动标签时由邻居接管：同下标的下一项，末项则前移一项。
+      const neighbour = tabs[Math.min(index, tabs.length - 1)];
+      const activeId =
+        state.activeId === action.id ? (neighbour?.id ?? state.activeId) : state.activeId;
+      return { ...state, tabs, activeId, splitMode };
     }
 
     case "tabActivated": {
       if (!state.tabs.some((tab) => tab.id === action.id)) {
         return state;
       }
-      // 分屏下激活标签条上的标签：它顶进活动栏，原栏标签回到标签条。
-      const panes =
-        isSplit(state) && !state.panes.includes(action.id)
-          ? state.panes.map((paneTabId) => (paneTabId === state.activeId ? action.id : paneTabId))
-          : state.panes;
-      return {
-        ...state,
-        activeId: action.id,
-        panes,
-      };
+      // 只换活动标签：分屏下即切换活动栏，栏的顺序与集合都不变。
+      return { ...state, activeId: action.id };
     }
 
-    case "panePinned": {
-      // 已分屏时 Ctrl+\ 是退出开关（splitExited），这里只负责从单栏进入。
-      if (isSplit(state)) {
+    case "splitEntered": {
+      // 已分屏时开关由 splitExited 接管，这里只负责从单栏进入。
+      if (state.splitMode) {
         return state;
       }
+      if (state.tabs.length >= 2) {
+        // 标签集合与活动标签都不变，只把堆叠排列换成平铺。
+        return { ...state, splitMode: true };
+      }
+      // 只剩一个标签：克隆当前标签作第二栏，活动标签仍是原来那个。
       const source = activeTab(state);
       const id = nextTabId(state);
       const companion: TabRecord = {
@@ -264,61 +239,16 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         tabs: [...state.tabs, companion],
         activeId: source.id,
         nextTabNumber: state.nextTabNumber + 1,
-        panes: [source.id, id],
+        splitMode: true,
         defaultSort: state.defaultSort,
-      };
-    }
-
-    case "paneAdded": {
-      if (!isSplit(state)) {
-        return state;
-      }
-      const source = activeTab(state);
-      const id = nextTabId(state);
-      const pane: TabRecord = {
-        id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
-      };
-      return {
-        tabs: [...state.tabs, pane],
-        activeId: id,
-        nextTabNumber: state.nextTabNumber + 1,
-        panes: [...state.panes, id],
-        defaultSort: state.defaultSort,
-      };
-    }
-
-    case "paneHidden": {
-      if (!state.panes.includes(action.id)) {
-        return state;
-      }
-      const remaining = state.panes.filter((paneTabId) => paneTabId !== action.id);
-      if (remaining.length <= 1) {
-        // 只剩一栏即退出分屏：那一栏的标签回到标签条并保持活动。
-        return {
-          ...state,
-          panes: [],
-          activeId: remaining[0] ?? state.activeId,
-        };
-      }
-      const panes = remaining;
-      const activeId =
-        state.activeId === action.id ? (panes[panes.length - 1] ?? state.activeId) : state.activeId;
-      return {
-        ...state,
-        panes,
-        activeId,
       };
     }
 
     case "splitExited": {
-      if (!isSplit(state)) {
+      if (!state.splitMode) {
         return state;
       }
-      return {
-        ...state,
-        panes: [],
-      };
+      return { ...state, splitMode: false };
     }
 
     default:

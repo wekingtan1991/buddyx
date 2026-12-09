@@ -22,10 +22,10 @@
     },
     "panes": {
       "group": "分屏栏",
-      "toggle": "分屏开关：钉住当前标签（Ctrl+\\）",
+      "toggle": "分屏开关：平铺全部标签（Ctrl+\\）",
       "add": "添加分屏栏（Ctrl+Shift+\\）",
       "addAtEnd": "在末尾添加一栏（F5/F6 作用于下一栏）",
-      "hide": "隐藏该栏（其标签回到标签条）",
+      "close": "关闭该标签（栏随之消失）",
       "active": "活动栏",
       "ordinal": "第 {{index}} 栏",
       "dragItems": "{{items}} 个项目"

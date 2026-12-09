@@ -63,7 +63,7 @@ import {
   activeTab,
   createTabsState,
   isSplit,
-  pinnedTabIds,
+  paneTabIds,
   tabTitle,
   tabsReducer,
   transferDestinationId,
@@ -311,15 +311,13 @@ export interface BrowserController {
   panes: PaneController[];
   /** Ctrl+R：刷新可见栏并重试降级监听（右键菜单的「刷新」也走这里）。 */
   refresh: () => void;
-  /** Ctrl+\ / 工具栏按钮：未分屏时钉活动栏，已分屏时退出分屏。 */
+  /** Ctrl+\ / 工具栏按钮：切换「堆叠 ↔ 平铺」；单标签平铺时克隆一个同起点标签。 */
   toggleSplit: () => void;
-  /** 追加一栏（新标签），并把它设为活动栏。 */
+  /** 追加一栏（新标签，落在最右），并把它设为活动栏；未分屏时等同进入分屏。 */
   addPane: () => void;
-  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
-  hidePane: (tabId: string) => void;
-  /** F5：把活动栏选区复制到对栏。 */
+  /** F5：把活动栏选区复制到下一栏。 */
   copySelectionToOtherPane: () => Promise<void>;
-  /** F6：把活动栏选区移动到对栏。 */
+  /** F6：把活动栏选区移动到下一栏。 */
   moveSelectionToOtherPane: () => Promise<void>;
   /** 拖放跨栏：copy=true 为复制（Ctrl+拖拽），否则移动。 */
   dropIntoPane: (destTabId: string, payload: PaneDropPayload, effect: PaneDragEffect) => void;
@@ -765,18 +763,14 @@ export function useDirectoryBrowser(
    * 这个回调，身份稳定后订阅才不会被每一次 dispatch 拆掉重装（票 #34 第 6 项）。
    */
   const refreshVisible = useCallback(() => {
-    const current = tabsStateRef.current;
-    const visible = isSplit(current) ? current.panes : [current.activeId];
-    for (const tabId of visible) {
+    for (const tabId of paneTabIds(tabsStateRef.current)) {
       refreshTab(tabId);
     }
   }, [refreshTab]);
 
   /** 清掉所有可见栏的选区：自己的变更落盘后，旧行号不再指向原条目。 */
   const clearVisibleSelection = useCallback(() => {
-    const current = tabsStateRef.current;
-    const visible = isSplit(current) ? current.panes : [current.activeId];
-    for (const tabId of visible) {
+    for (const tabId of paneTabIds(tabsStateRef.current)) {
       dispatchAt(tabId, { type: "clearSelection" });
     }
   }, [dispatchAt]);
@@ -795,9 +789,7 @@ export function useDirectoryBrowser(
         setOperationError(null);
         // 后端已明确判行号过期：这里必须整表重拉（连带清选区与回顶），
         // 不能走「同目录刷新」的指纹比对——那会给过期行号第二次机会。
-        const current = tabsStateRef.current;
-        const visible = isSplit(current) ? current.panes : [current.activeId];
-        for (const tabId of visible) {
+        for (const tabId of paneTabIds(tabsStateRef.current)) {
           dispatchAt(tabId, { type: "refreshExpired" });
         }
         showNotice("browser.notice.selectionExpired", [], []);
@@ -1038,7 +1030,7 @@ export function useDirectoryBrowser(
   // 只监听可见栏所在目录（票 #14）：不在清单里的目录会被后端摘掉订阅，
   // 既不多占句柄，也不会因为看不到的目录在变而反复刷新。
   useEffect(() => {
-    const visible = isSplit(tabsState) ? tabsState.panes : [tabsState.activeId];
+    const visible = paneTabIds(tabsState);
     const targets: DirTarget[] = [];
     const seen = new Set<string>();
     for (const tabId of visible) {
@@ -2016,30 +2008,17 @@ export function useDirectoryBrowser(
     [activeId, cancelRename, tabsState],
   );
 
-  /** 分屏开关：未分屏时钉活动栏，已分屏时全部栏标签回到标签条。 */
+  /** 分屏开关：只切换排列方式（堆叠 ↔ 平铺），标签集合与活动标签都不变。 */
   const toggleSplit = useCallback(() => {
     cancelRename();
-    dispatchTabs({ type: isSplit(tabsState) ? "splitExited" : "panePinned" });
+    dispatchTabs({ type: isSplit(tabsState) ? "splitExited" : "splitEntered" });
   }, [cancelRename, tabsState]);
 
-  /** 追加一栏（新标签），未分屏时等同进入分屏。 */
+  /** 追加一栏 = 新建标签（落最右并激活）；未分屏时等同进入分屏。 */
   const addPane = useCallback(() => {
     cancelRename();
-    if (!isSplit(tabsState)) {
-      dispatchTabs({ type: "panePinned" });
-      return;
-    }
-    dispatchTabs({ type: "paneAdded" });
+    dispatchTabs({ type: isSplit(tabsState) ? "tabOpened" : "splitEntered" });
   }, [cancelRename, tabsState]);
-
-  /** 隐藏一栏：其标签回到标签条；只剩一栏即退出分屏。 */
-  const hidePane = useCallback(
-    (tabId: string) => {
-      cancelRename();
-      dispatchTabs({ type: "paneHidden", id: tabId });
-    },
-    [cancelRename],
-  );
 
   const cycleTab = useCallback(
     (delta: number) => {
@@ -2240,21 +2219,19 @@ export function useDirectoryBrowser(
     };
   }, [client, submitDragIn]);
 
+  // 标签条在分屏态不渲染，但这份投影仍是标签条的唯一数据源（顺序 = tabs 顺序）。
   const tabs = useMemo<TabSummary[]>(
     () =>
-      tabsState.tabs
-        .filter((tab) => !pinnedTabIds(tabsState).has(tab.id))
-        .map((tab) => ({
-          id: tab.id,
-          label: tabTitle(tabsState, tab.id),
-          active: tab.id === activeId,
-        })),
+      tabsState.tabs.map((tab) => ({
+        id: tab.id,
+        label: tabTitle(tabsState, tab.id),
+        active: tab.id === activeId,
+      })),
     [activeId, tabsState],
   );
 
   const panes = useMemo<PaneController[]>(() => {
-    const visible = isSplit(tabsState) ? tabsState.panes : [activeId];
-    return visible.flatMap((tabId) => {
+    return paneTabIds(tabsState).flatMap((tabId) => {
       const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
       if (!tab) {
         return [];
@@ -2672,7 +2649,6 @@ export function useDirectoryBrowser(
     panes,
     toggleSplit,
     addPane,
-    hidePane,
     copySelectionToOtherPane,
     moveSelectionToOtherPane,
     dropIntoPane,

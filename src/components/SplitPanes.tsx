@@ -14,11 +14,12 @@ import { IconButton } from "./ui/Button";
 import { useCrumbPlan } from "./useCrumbPlan";
 
 /**
- * 分屏 = 标签的排列状态（票 #13）。
+ * 分屏 = 标签的排列状态（票 #13 / #253）。
  *
- * 每栏一个被钉标签：栏头显示后端格式化的路径与活动标记，✕ 隐藏该栏；
- * 点击任意处激活该栏，活动栏驱动顶部的地址栏/工具栏/侧栏。跨栏拖拽
- * 默认移动、按住 Ctrl 复制，与 F5/F6 一致。
+ * 全部标签按顺序平铺成栏，栏与标签一一对应：栏头显示后端格式化的路径与
+ * 活动标记（路径尾段就是标签名——分屏态没有标签条，栏头即标签身份），
+ * ✕ 关闭该标签、栏随之消失。点击任意处激活该栏，活动栏驱动顶部的
+ * 地址栏/工具栏/侧栏。跨栏拖拽默认移动、按住 Ctrl 复制，与 F5/F6 一致。
  *
  * 跨栏拖拽（票 203，票 208 拍板 D 路线）：内部拖拽走前端指针（状态机在
  * paneDrag.ts；provider 自票 205 起提升到 App 主区，单栏也能起手拖出），
@@ -60,7 +61,8 @@ export function SplitPanes({
     <div
       role="group"
       aria-label={t("browser.panes.group")}
-      className="flex min-h-0 flex-1 items-stretch gap-1 px-1 pt-1"
+      // 栏数不设上限：每栏保底 320px（min-w-80），放不下就横向滚动。
+      className="flex min-h-0 flex-1 items-stretch gap-1 overflow-x-auto px-1 pt-1"
     >
       {controller.panes.map((pane, index) => (
         <PaneSurface
@@ -151,7 +153,7 @@ function PaneSurface({
       // 文件上落到其所在目录 = 该栏当前目录，高亮落栏不落行）。
       onPointerEnter={() => drag.hoverPane(pane.tabId)}
       onPointerLeave={() => drag.hoverPane(null)}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col rounded-md border ${
+      className={`flex min-h-0 min-w-80 flex-1 flex-col rounded-md border ${
         pane.active ? "border-accent" : "border-border"
       } ${canDrop ? "ring-1 ring-accent" : ""} ${dropCursor}`}
     >
@@ -205,10 +207,10 @@ function PaneHeader({
         {pane.active ? ` · ${t("browser.panes.active")}` : ""}
       </Badge>
       <IconButton
-        label={t("browser.panes.hide")}
+        label={t("browser.panes.close")}
         onClick={(event) => {
           event.stopPropagation();
-          controller.hidePane(pane.tabId);
+          controller.closeTab(pane.tabId);
         }}
         className="ml-auto"
       >
