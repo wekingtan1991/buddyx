@@ -122,7 +122,7 @@ jobs:
           ./tools/release/verify-release-binary.ps1 -SelfTest
           ./tools/release/verify-release-artifacts.ps1 -SelfTest
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: buddyx-debug-exe
           path: src-tauri/target/debug/buddyx.exe
@@ -171,7 +171,7 @@ jobs:
           ./tools/perf/verify-sampling-observability.ps1
           ./tools/perf/verify-perf-integrity.ps1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: perf-smoke-result
@@ -219,7 +219,7 @@ jobs:
         run: |
           node tools/ui-e2e/harness.mjs --fps observe --artifacts fps-observe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fps-observe-result

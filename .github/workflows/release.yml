@@ -131,7 +131,7 @@ jobs:
 
       - name: 上传 notes 给 build
         if: steps.meta.outputs.mode != 'publish-only'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -313,7 +313,7 @@ jobs:
           '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: 上传发布载荷
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-payload
           path: release-payload/
