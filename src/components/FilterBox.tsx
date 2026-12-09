@@ -101,7 +101,7 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
       />
       {applied !== "" ? (
         <IconButton
-          className="absolute top-1/2 right-0.5 -translate-y-1/2"
+          className="absolute top-1/2 right-0.5 -mt-3.5"
           label={t("browser.filter.clear")}
           onClick={() => {
             clearFilter();

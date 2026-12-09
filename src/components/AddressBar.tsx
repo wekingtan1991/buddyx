@@ -195,7 +195,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                     event.stopPropagation();
                     controller.navigateTo(crumb.target);
                   }}
-                  className="shrink-0 rounded px-2 py-1 text-body text-text hover:bg-accent-soft"
+                  className="shrink-0 rounded px-2 py-1 text-body text-text transition-colors duration-[var(--motion-fast)] hover:bg-accent-soft motion-reduce:transition-none"
                 >
                   {crumb.label}
                 </button>
@@ -263,7 +263,7 @@ function OverflowMenu({
           aria-label={label}
           title={label}
           onClick={(event) => event.stopPropagation()}
-          className="shrink-0 rounded px-2 py-1 text-body text-text hover:bg-accent-soft data-[state=open]:bg-accent-soft data-[state=open]:text-accent-strong"
+          className="shrink-0 rounded px-2 py-1 text-body text-text transition-colors duration-[var(--motion-fast)] hover:bg-accent-soft motion-reduce:transition-none data-[state=open]:bg-accent-soft data-[state=open]:text-accent-strong"
         >
           …
         </button>

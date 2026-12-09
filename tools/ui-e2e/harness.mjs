@@ -401,10 +401,56 @@ async function smokePaneDrag(page, sessionInfo) {
   }
 }
 
+/**
+ * 票 #243：进场动画只播一次，滚动复用不重播。
+ *
+ * jsdom 测不了真滚动，所以这条只能在这里验：首屏行必须带 `row-enter`（证明动画
+ * 接线成立），滚走再滚回后同一 `data-entry-index` 的行**不许**再带 `row-enter`
+ * （证明 `useEntryEntrance` 的已见集合真的拦住了重播）。
+ */
+async function smokeRowEnterNoReplay(page) {
+  const listbox = page.locator('[role="listbox"]').first();
+  await expect(listbox).toBeVisible({ timeout: 15000 });
+  const firstRow = () => listbox.locator('[role="option"][data-entry-index]').first();
+  await expect.poll(() => firstRow().count(), { timeout: 15000 }).toBe(1);
+
+  const firstIndex = await firstRow().getAttribute("data-entry-index");
+  await expect
+    .poll(() => firstRow().getAttribute("class"), {
+      timeout: 15000,
+      message: "首屏行没有进场动画（动画未接线）",
+    })
+    .toContain("row-enter");
+
+  const scrollTo = (top) =>
+    listbox.evaluate((el, value) => {
+      el.scrollTop = value;
+    }, top);
+
+  await scrollTo(2000);
+  await expect
+    .poll(() => firstRow().getAttribute("data-entry-index"), {
+      timeout: 10000,
+      message: "滚动后首行未更新，视口没动",
+    })
+    .not.toBe(firstIndex);
+
+  await scrollTo(0);
+  const returned = listbox.locator(`[role="option"][data-entry-index="${firstIndex}"]`).first();
+  await expect.poll(() => returned.count(), { timeout: 10000 }).toBe(1);
+  await expect
+    .poll(() => returned.getAttribute("class"), {
+      timeout: 5000,
+      message: "滚动复用行重播了进场动画",
+    })
+    .not.toContain("row-enter");
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
+  { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
 ];
 

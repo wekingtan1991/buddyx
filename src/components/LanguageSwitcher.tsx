@@ -33,7 +33,7 @@ export function LanguageSwitcher({
             void i18n.changeLanguage(next);
           }
         }}
-        className="min-h-7 rounded-md border border-border bg-surface-2 px-2 text-meta text-text focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
+        className="min-h-7 rounded-md border border-border bg-surface-2 px-2 text-meta text-text transition-[border-color,background-color] duration-[var(--motion-fast)] hover:border-border-strong motion-reduce:transition-none focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
       >
         {SUPPORTED_LANGUAGES.map((language) => (
           <option key={language} value={language}>

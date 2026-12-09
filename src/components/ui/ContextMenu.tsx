@@ -1,4 +1,4 @@
-import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
+import { ContextMenu as ContextMenuPrimitive } from "@animate-ui/react/primitives/radix-ui";
 import type { ComponentProps } from "react";
 
 import { cn } from "../../lib/utils";
