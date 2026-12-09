@@ -14,6 +14,7 @@ import {
   selectedCount,
   selectionIntent,
   selectionRange,
+  singleSelectedIndex,
   type BrowserState,
 } from "./browserState";
 
@@ -525,5 +526,136 @@ describe("打开文件所在位置（票 #200）", () => {
       target: { rootId: "drive-c", segments: ["Users", "docs"] },
     });
     expect(navigated.revealName).toBe(null);
+  });
+});
+
+describe("离散多选（票 #229）", () => {
+  /** 只加载第 0 页、总数 500 的目录：第 0 页外全是占位行。 */
+  function partial(): BrowserState {
+    return browserReducer(browserReducer(initialBrowserState, { type: "homeLoaded", home: HOME }), {
+      type: "pageLoaded",
+      generation: 1,
+      offset: 0,
+      page: { entries: PAGE.entries, total: 500, nextOffset: PAGE_SIZE, revision: PAGE.revision },
+    });
+  }
+
+  it("togglePicked 冻结当前选区再翻转目标（追加语义）", () => {
+    let state = browserReducer(loaded(), { type: "setCursor", index: 0, extend: false });
+    state = browserReducer(state, { type: "setCursor", index: 1, extend: true });
+    expect(state.anchor).not.toBeNull();
+
+    // 区段 0..1 上 Ctrl+点击 1：1 退场，0 冻结为离散项。
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+    expect(state.anchor).toBeNull();
+    expect(selectedCount(state)).toBe(1);
+    expect(isIndexSelected(state, 0)).toBe(true);
+    expect(isIndexSelected(state, 1)).toBe(false);
+
+    // 再 Ctrl+点击 1：追加回来。
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+    expect(selectedCount(state)).toBe(2);
+    expect(isIndexSelected(state, 1)).toBe(true);
+
+    // 普通单击后 Ctrl+点击另一行：原选中行保留，目标行追加。
+    state = browserReducer(state, { type: "setCursor", index: 0, extend: false });
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+    expect(selectedCount(state)).toBe(2);
+    expect(state.cursor).toBe(1);
+  });
+
+  it("占位行不进集合：拿不到条目就整个动作不起（票 #33 丢行口径）", () => {
+    const state = partial();
+    expect(browserReducer(state, { type: "togglePicked", index: 250 })).toBe(state);
+  });
+
+  it("Shift 扩展替换离散集合，无修饰导航同样清场", () => {
+    let state = browserReducer(loaded(), { type: "togglePicked", index: 0 });
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+    expect(selectedCount(state)).toBe(2);
+
+    // Shift+点击从最后交互行扩展：离散集合退场，回到纯区段。
+    state = browserReducer(state, { type: "setCursor", index: 0, extend: true });
+    expect(state.anchor).toBe(1);
+    expect(state.cursor).toBe(0);
+    expect(selectionRange(state)).toEqual({ start: 0, end: 1 });
+
+    state = browserReducer(state, { type: "moveCursor", delta: 1, extend: false });
+    expect(selectedCount(state)).toBe(1);
+  });
+
+  it("全选与清空都收走离散集合", () => {
+    let state = browserReducer(loaded(), { type: "togglePicked", index: 1 });
+    state = browserReducer(state, { type: "selectAll" });
+    expect(selectedCount(state)).toBe(2);
+    expect(state.picked.size).toBe(0);
+
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+    state = browserReducer(state, { type: "clearSelection" });
+    expect(selectedCount(state)).toBe(0);
+    expect(state.cursor).toBeNull();
+    expect(state.picked.size).toBe(0);
+  });
+
+  it("离散选区意图恒走 entries：跨页目录也不退化成区间", () => {
+    // 关键判别：500 行只加载第 0 页，离散选中第 0 行——区间形态表达不了
+    // 「只要这一行」，entries 形态天然覆盖（picked 只收已加载行）。
+    let state = browserReducer(partial(), { type: "togglePicked", index: 0 });
+    state = browserReducer(state, { type: "togglePicked", index: 1 });
+
+    expect(selectionIntent(state)).toEqual({
+      entries: [
+        { id: "dir-docs", name: "docs" },
+        { id: "file-a", name: "a.txt" },
+      ],
+      range: null,
+    });
+
+    // 无离散选区不发意图；指纹缺失同样不发（宁可不发也不拿空指纹撞后端）。
+    const emptied = browserReducer(state, { type: "togglePicked", index: 0 });
+    expect(selectionIntent(emptied)).toEqual({
+      entries: [{ id: "file-a", name: "a.txt" }],
+      range: null,
+    });
+    const cleared = browserReducer(state, { type: "clearSelection" });
+    expect(selectionIntent(cleared)).toBeNull();
+    expect(selectionIntent({ ...cleared, picked: new Set([1]), revision: null })).toBeNull();
+  });
+
+  it("单选判定两种形态同口径（rename/properties/reveal 共用）", () => {
+    const ranged = browserReducer(loaded(), { type: "setCursor", index: 1, extend: false });
+    expect(singleSelectedIndex(ranged)).toBe(1);
+
+    const rangedMulti = browserReducer(ranged, { type: "setCursor", index: 0, extend: true });
+    expect(singleSelectedIndex(rangedMulti)).toBeNull();
+
+    const discrete = browserReducer(loaded(), { type: "togglePicked", index: 1 });
+    expect(singleSelectedIndex(discrete)).toBe(1);
+
+    const discreteMulti = browserReducer(discrete, { type: "togglePicked", index: 0 });
+    expect(singleSelectedIndex(discreteMulti)).toBeNull();
+  });
+
+  it("同指纹刷新保留离散集合，换代失效一起清空", () => {
+    let state = browserReducer(loaded(), { type: "togglePicked", index: 1 });
+    state = browserReducer(state, { type: "refresh" });
+
+    const kept = browserReducer(state, {
+      type: "pageLoaded",
+      generation: state.generation,
+      offset: 0,
+      page: PAGE,
+    });
+    expect(kept.picked.size).toBe(1);
+    expect(kept.anchor).toBeNull();
+
+    const invalidated = browserReducer(state, {
+      type: "pageLoaded",
+      generation: state.generation,
+      offset: 0,
+      page: { ...PAGE, revision: "2222222222222222" },
+    });
+    expect(invalidated.picked.size).toBe(0);
+    expect(invalidated.cursor).toBeNull();
   });
 });

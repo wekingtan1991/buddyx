@@ -115,6 +115,15 @@ export interface BrowserState {
   cursor: number | null;
   /** 多选锚点：与 cursor 组成连续选区。 */
   anchor: number | null;
+  /**
+   * 离散多选集合（票 #229）：Ctrl+点击 / Ctrl+Space 逐项增删的行号。
+   *
+   * toggle 是「冻结 + 翻转」：把当前选区（区段或已有离散）整体收进集合再翻转
+   * 目标行，然后 anchor 退场。不变式：离散与区段从不同时活跃——toggle 清
+   * anchor，extend 与无修饰导航清 picked，选区解析永远是「二选一」。集合里
+   * 可能带未加载页的行号（区段冻结所致），意图层逐条校验兜底。
+   */
+  picked: ReadonlySet<number>;
   /** 键盘导航把光标滚进视口的一次性意图；选区变化不递增。 */
   scrollToCursorNonce: number;
   /**
@@ -148,6 +157,11 @@ export type BrowserAction =
   /** `reveal` 只由键盘导航置位：请求列表把移动后的光标滚进视口（票 #73）。 */
   | { type: "moveCursor"; delta: number; extend: boolean; reveal?: boolean }
   | { type: "setCursor"; index: number; extend: boolean; reveal?: boolean }
+  /**
+   * 离散多选逐项增删（票 #229）：Ctrl+点击 / Ctrl+Space 共用。只对已加载
+   * 条目生效（占位行没有身份）；同时清 anchor——离散与区段从不同时活跃。
+   */
+  | { type: "togglePicked"; index: number }
   /** 「打开文件所在位置」进入父目录后按名定位（票 #200）；换代即清。 */
   | { type: "beginReveal"; name: string }
   | { type: "selectAll" }
@@ -157,6 +171,9 @@ export type BrowserAction =
 
 /** 没有持久化偏好时的排序；与 Rust `AppPreferences::default()` 一致。 */
 export const DEFAULT_SORT: SortSpec = { key: "name", direction: "asc" };
+
+/** 共享空集合：清离散选区时不新建对象，reducer 引用比较能吃住幂等路径。 */
+const EMPTY_PICKED: ReadonlySet<number> = new Set();
 
 export const initialBrowserState: BrowserState = {
   boot: "loading",
@@ -178,6 +195,7 @@ export const initialBrowserState: BrowserState = {
   error: null,
   cursor: null,
   anchor: null,
+  picked: EMPTY_PICKED,
   scrollToCursorNonce: 0,
   revealName: null,
   filter: initialFilterState,
@@ -321,6 +339,8 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       const fallbackAnchor = selectionInvalidated
         ? null
         : clampToTotal(state.anchor, action.page.total);
+      // 选区失效或被定位意图接管时离散集合一起退场；选区保住时集合原样保留。
+      const picked = selectionInvalidated || revealCursor !== null ? EMPTY_PICKED : state.picked;
 
       return {
         ...state,
@@ -335,6 +355,7 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         phase: "ready",
         cursor: revealCursor ?? fallbackCursor,
         anchor: revealCursor ?? fallbackAnchor,
+        picked,
         scrollToCursorNonce:
           revealCursor !== null ? state.scrollToCursorNonce + 1 : state.scrollToCursorNonce,
         revealName,
@@ -387,7 +408,14 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       const base = state.cursor ?? (action.delta > 0 ? -1 : state.total);
       const cursor = clamp(base + action.delta, 0, state.total - 1);
       const anchor = action.extend ? (state.anchor ?? state.cursor ?? cursor) : cursor;
-      return { ...state, cursor, anchor, scrollToCursorNonce: revealNonce(state, action, cursor) };
+      // 区段语义接管：无论扩展与否，离散集合都退场（票 #229）。
+      return {
+        ...state,
+        cursor,
+        anchor,
+        picked: EMPTY_PICKED,
+        scrollToCursorNonce: revealNonce(state, action, cursor),
+      };
     }
 
     case "setCursor": {
@@ -396,14 +424,52 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
       }
       const cursor = clamp(action.index, 0, state.total - 1);
       const anchor = action.extend ? (state.anchor ?? state.cursor ?? cursor) : cursor;
-      return { ...state, cursor, anchor, scrollToCursorNonce: revealNonce(state, action, cursor) };
+      return {
+        ...state,
+        cursor,
+        anchor,
+        picked: EMPTY_PICKED,
+        scrollToCursorNonce: revealNonce(state, action, cursor),
+      };
+    }
+
+    case "togglePicked": {
+      if (state.total === 0) {
+        return state;
+      }
+      const index = clamp(action.index, 0, state.total - 1);
+      // 占位行没有身份：拿不到条目就不能作为 toggle 目标（票 #33 口径）。
+      if (!entryAt(state.pages, index)) {
+        return state;
+      }
+      // 追加语义（票 #229）：把当前选区整体冻结成离散集合，再只翻转目标行。
+      // 区段里其余行保留为离散项；冻结可能带上未加载页的行号，意图层逐条
+      // 校验兜底——宁可动作暂时不可用，也不静默缩水选区。
+      const picked = new Set<number>(
+        state.anchor === null ? state.picked : selectionIndices(state),
+      );
+      if (picked.has(index)) {
+        picked.delete(index);
+      } else {
+        picked.add(index);
+      }
+      return {
+        ...state,
+        cursor: index,
+        anchor: null,
+        picked,
+        scrollToCursorNonce:
+          index !== state.cursor ? state.scrollToCursorNonce + 1 : state.scrollToCursorNonce,
+      };
     }
 
     case "selectAll":
-      return state.total === 0 ? state : { ...state, anchor: 0, cursor: state.total - 1 };
+      return state.total === 0
+        ? state
+        : { ...state, anchor: 0, cursor: state.total - 1, picked: EMPTY_PICKED };
 
     case "clearSelection":
-      return { ...state, cursor: null, anchor: null };
+      return { ...state, cursor: null, anchor: null, picked: EMPTY_PICKED };
 
     case "beginReveal":
       return { ...state, revealName: action.name };
@@ -444,11 +510,15 @@ export function currentTarget(state: BrowserState): DirTarget | null {
 }
 
 export function selectedCount(state: BrowserState): number {
+  // 离散与区段从不同时活跃（不变式见 `picked`）：看 anchor 就能分流。
+  if (state.anchor === null) {
+    return state.picked.size;
+  }
   const range = selectionRange(state);
   return range ? range.end - range.start + 1 : 0;
 }
 
-/** 连续选区（含端点）；多选在 M0 是「锚点 + 焦点」的区段，不做离散多选。 */
+/** 连续选区（含端点）；离散多选见 `picked`（票 #229），两种形态不并存。 */
 export function selectionRange(state: BrowserState): { start: number; end: number } | null {
   if (state.cursor === null || state.anchor === null) {
     return null;
@@ -459,9 +529,54 @@ export function selectionRange(state: BrowserState): { start: number; end: numbe
   };
 }
 
+/** 离散选区的升序行号；区段活跃时返回空（意图走区段路径）。 */
+export function pickedIndices(state: BrowserState): number[] {
+  return state.anchor === null ? [...state.picked].sort((a, b) => a - b) : [];
+}
+
+/** 当前选区全部行号（区段展开为区间，离散给集合）；toggle 冻结选区时用。 */
+function selectionIndices(state: BrowserState): number[] {
+  if (state.anchor === null) {
+    return [...state.picked];
+  }
+  const range = selectionRange(state);
+  if (!range) {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let index = range.start; index <= range.end; index += 1) {
+    indices.push(index);
+  }
+  return indices;
+}
+
 export function isIndexSelected(state: BrowserState, index: number): boolean {
+  if (state.anchor === null) {
+    return state.picked.has(index);
+  }
   const range = selectionRange(state);
   return range !== null && index >= range.start && index <= range.end;
+}
+
+/**
+ * 单选判定（票 #229 两种形态共用）：恰好选中一行时返回该行号，否则 `null`。
+ *
+ * rename / properties / reveal 这类「只对单条目有意义」的动作都用它，离散
+ * 单选与区段单选同口径——右键菜单按 `selectedCount === 1` 启用项，这里必须
+ * 认账，否则会出现「菜单亮着、按了没反应」的裂缝。
+ */
+export function singleSelectedIndex(state: BrowserState): number | null {
+  if (state.anchor === null) {
+    if (state.picked.size !== 1) {
+      return null;
+    }
+    for (const index of state.picked) {
+      return index;
+    }
+    return null;
+  }
+  const range = selectionRange(state);
+  return range !== null && range.start === range.end ? range.start : null;
 }
 
 /**
@@ -475,6 +590,25 @@ export function isIndexSelected(state: BrowserState, index: number): boolean {
  * 返回 `null` 表示当前没有选区。
  */
 export function selectionIntent(state: BrowserState): SelectionIntent | null {
+  // 离散选区（票 #229）：`range` 只能表达连续区间，离散集合没有区间兜底，
+  // 恒走 entries 形态。集合可能带未加载页的行号（区段冻结所致）——拿不到
+  // 条目就整体不发：宁可动作暂时不可用，也不静默缩水选区（票 #33 口径）。
+  if (state.anchor === null) {
+    const indices = pickedIndices(state);
+    if (indices.length === 0 || state.revision === null) {
+      return null;
+    }
+    const entries: OperationEntry[] = [];
+    for (const index of indices) {
+      const entry = entryAt(state.pages, index);
+      if (!entry) {
+        return null;
+      }
+      entries.push({ id: entry.id, name: entry.name });
+    }
+    return { entries, range: null };
+  }
+
   const range = selectionRange(state);
   if (!range || state.total === 0) {
     return null;
@@ -611,6 +745,7 @@ function resetListing(state: BrowserState): BrowserState {
     error: null,
     cursor: null,
     anchor: null,
+    picked: EMPTY_PICKED,
     // 换代作废待定位意图：用户已经去了别处，迟到命中只会跳错行（票 #200）。
     revealName: null,
   };

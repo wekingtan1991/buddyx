@@ -421,8 +421,13 @@ export function FileGrid({
                           onRenameCommit={pane.commitRename}
                           onRenameCancel={pane.cancelRename}
                           onPressCell={(event) => handlePressStart(index, entry, event)}
-                          onSelect={(extend) => {
-                            pane.selectIndex(index, extend);
+                          onSelect={(extend, toggle) => {
+                            // Ctrl+点击逐项增删（票 #229）；Shift 同按仍走区段扩展。
+                            if (toggle && !extend) {
+                              pane.toggleIndex(index);
+                            } else {
+                              pane.selectIndex(index, extend);
+                            }
                             scrollRef.current?.focus();
                           }}
                           onOpen={() => pane.openIndex(index)}
@@ -475,7 +480,8 @@ function EntryCell({
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
   onPressCell: (event: ReactPointerEvent) => void;
-  onSelect: (extend: boolean) => void;
+  /** `toggle` = Ctrl+点击：逐项增删离散选区（票 #229）；Shift 同按时优先区段扩展。 */
+  onSelect: (extend: boolean, toggle: boolean) => void;
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
@@ -502,7 +508,7 @@ function EntryCell({
         if (editing) {
           return;
         }
-        onSelect(event.shiftKey);
+        onSelect(event.shiftKey, event.ctrlKey || event.metaKey);
       }}
       onDoubleClick={() => {
         if (!editing) {
