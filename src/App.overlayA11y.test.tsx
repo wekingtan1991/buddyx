@@ -48,7 +48,7 @@ async function openConflictDialog(stub: StubIpcClient) {
 }
 
 describe("强确认对话框的键盘收口（2026-12-02 评审）", () => {
-  it("焦点在取消按钮上按 Enter 是取消，不在按钮上按 Enter 才提交", async () => {
+  it("焦点在取消按钮上按 Enter 是取消，焦点在单选上按 Enter 才提交（票 #230）", async () => {
     const user = userEvent.setup();
     const onResolve = vi.fn();
     const onCancel = vi.fn();
@@ -60,7 +60,9 @@ describe("强确认对话框的键盘收口（2026-12-02 评审）", () => {
     expect(onCancel).toHaveBeenCalledOnce();
     expect(onResolve).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
+    // 真实交互路径：焦点回到单选（对话框打开时的默认落点），Enter 提交。
+    screen.getAllByRole("radio")[0].focus();
+    await user.keyboard("{Enter}");
     expect(onResolve).toHaveBeenCalledOnce();
   });
 

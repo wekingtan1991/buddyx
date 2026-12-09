@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ConflictEntry, ConflictResolution } from "../ipc/contract";
@@ -9,8 +9,8 @@ import { Dialog } from "./ui/Dialog";
  * 同名冲突对话框（票 #12）。
  *
  * 每个冲突项可单独选「跳过 / 覆盖 / 保留两者」，另有「应用到全部」把当前
- * 选择铺开到所有条目。全程键盘可完成：Tab 在控件间移动、方向键在单选组内
- * 切换、Enter 确认、Esc 取消。
+ * 选择铺开到所有条目。全程键盘可完成：Tab 在控件间移动、方向键在冲突行间
+ * 移动真实焦点（同列单选，票 #230）、Enter 确认、Esc 取消。
  *
  * 网络目的地（`permanentOverwrite`）上的覆盖不可撤销（票 #55）：对话框列出
  * 告警，且只有显式勾选「我明白不可恢复」之后才允许确认——覆盖 = 旧文件直接
@@ -44,6 +44,8 @@ export function ConflictDialog({
   const anyOverwrite = Object.values(selected).includes("overwrite");
   const requiresAck = permanentOverwrite && anyOverwrite;
   const [focused, setFocused] = useState(0);
+  /** 各冲突行 DOM 引用：方向键换行时把真实焦点带过去（票 #230）。 */
+  const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
 
   const applyToAll = (resolution: ConflictResolution) => {
     setSelected(Object.fromEntries(conflicts.map((entry) => [entry.entryId, resolution])));
@@ -57,12 +59,15 @@ export function ConflictDialog({
   };
 
   /**
-   * Enter 只在焦点位于容器本体时提交；落在按钮 / 单选上时交还原生激活。
-   * 焦点陷阱把焦点必然带进某个控件，无条件 preventDefault 会让「取消」键提交覆盖
-   * （2026-12-02 评审收口）。方向键同理，避免抢走单选组的原生行为。
+   * 焦点在单选（或面板本体）上时：Enter 提交、方向键把真实焦点移到相邻行同列
+   * 单选（票 #230——Radix 打开即聚焦面板内首个 radio，旧的「焦点必须落在面板
+   * 本体」判定让这两个分支在真实浏览器中永不可达）。焦点在按钮 / 非单选输入上
+   * 时交还原生行为：Enter 点按钮（取消 / 确认 / 应用到全部）、确认勾选框不劫持
+   * ——「取消按钮上的 Enter 不得提交覆盖」（2026-12-02 评审收口）由此保留。
    */
   const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) {
+    const target = event.target as HTMLElement;
+    if (target.closest("button, a, input:not([type=radio])")) {
       return;
     }
     if (event.key === "Enter") {
@@ -71,7 +76,22 @@ export function ConflictDialog({
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setFocused((current) => (current + delta + conflicts.length) % conflicts.length);
+      const next = (focused + delta + conflicts.length) % conflicts.length;
+      setFocused(next);
+      const nextRow = rowRefs.current[next];
+      const nextRadios = nextRow?.querySelectorAll<HTMLInputElement>("input[type=radio]");
+      if (!nextRadios || nextRadios.length === 0) {
+        return;
+      }
+      // 同列优先：当前焦点是某个单选时，目标行落同一列；否则落第一个单选。
+      const fromRadio =
+        target instanceof HTMLInputElement && target.type === "radio" ? target : null;
+      const column = fromRadio
+        ? Array.from(
+            fromRadio.closest("li")?.querySelectorAll<HTMLInputElement>("input[type=radio]") ?? [],
+          ).indexOf(fromRadio)
+        : 0;
+      nextRadios[Math.min(Math.max(column, 0), nextRadios.length - 1)]?.focus();
     }
   };
 
@@ -114,6 +134,9 @@ export function ConflictDialog({
         {conflicts.map((entry, index) => (
           <li
             key={entry.entryId}
+            ref={(node) => {
+              rowRefs.current[index] = node;
+            }}
             className={`rounded border px-3 py-2 ${index === focused ? "border-accent" : "border-border"}`}
             onFocus={() => setFocused(index)}
           >
