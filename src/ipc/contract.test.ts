@@ -827,3 +827,55 @@ describe("IPC 契约镜像的边界（票 #38）", () => {
     ).toEqual([]);
   });
 });
+
+// ── 票 #245：架构红线形状断言（ADR-0005 / ADR-0008 §9.3）────────────
+// 10 万项硬门禁从验收线摘除后，架构红线（禁一次性返回整目录、前端只持
+// 可见窗口）失去自动兜底。这里把红线的「接口形状」锁进测试：整目录 API
+// 想回来，必须先改掉这些断言——评审时想藏都藏不住。
+
+describe("架构红线形状（票 #245 / ADR-0008 §9.3）", () => {
+  it("目录枚举只有 list_directory_page 一条命令，且它必须以分页形态出现", () => {
+    // 任何「一次拿全目录」的新命令（list / scan / enumerate / read_dir 家族）
+    // 都会在这里现形；分页形态的 list_directory_page 是唯一白名单。
+    const listingNames = Object.values(IPC_COMMANDS)
+      .map(({ name }) => name)
+      .filter((name) => /list|scan|enumerate|read_dir/i.test(name));
+    expect(listingNames).toEqual(["list_directory_page"]);
+  });
+
+  it("目录请求的 page 窗口必填且有界——窗口不是摆设", () => {
+    // 编译期锁：page 不是可选字段。谁把 page 改成可选，这条 @ts-expect-error
+    // 会因为「没有错误却标注了错误」而变红。
+    // @ts-expect-error 分页窗口必填：缺 page 的目录请求在类型层不存在
+    const malformed: DirListingRequest = {
+      target: { rootId: "drive-c", segments: [] },
+      sort: { key: "name", direction: "asc" },
+      filter: null,
+    };
+    expect(malformed.target).toBeDefined();
+
+    // 运行期锁：前端发出的窗口有界——limit 是契约常量且不超过后端上限。
+    const request: DirListingRequest = {
+      target: { rootId: "drive-c", segments: [] },
+      page: { offset: 0, limit: DEFAULT_PAGE_SIZE },
+      sort: { key: "name", direction: "asc" },
+      filter: null,
+    };
+    expect(request.page.limit).toBeGreaterThanOrEqual(1);
+    expect(DEFAULT_PAGE_SIZE).toBeLessThanOrEqual(MAX_PAGE_SIZE);
+  });
+
+  it("目录响应保留 nextOffset 续读字段——整目录返回不需要它", () => {
+    // DirListingPage 的 nextOffset 是「还有下一页」的契约载体；一次返回
+    // 整目录的形态没有「下一页」概念，加回整目录 API 时这个字段必然形同
+    // 虚设或被删——两者都会让 fixture 镜像断言与这条一起红。
+    const page: DirListingPage = {
+      entries: [],
+      total: 0,
+      nextOffset: null,
+      revision: "0000000000000000",
+    };
+    expect("nextOffset" in page).toBe(true);
+    expect("entries" in page).toBe(true);
+  });
+});
