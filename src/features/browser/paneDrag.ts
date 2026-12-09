@@ -1,4 +1,4 @@
-import { selectionIntent, selectionRange, type BrowserState } from "./browserState";
+import { isIndexSelected, selectionIntent, type BrowserState } from "./browserState";
 import type { DirTarget, EntrySummary, OperationEntry } from "../../ipc/contract";
 import type { PaneDropPayload } from "./useDirectoryBrowser";
 
@@ -61,7 +61,8 @@ export function destinationInsideDraggedEntries(
 
 /**
  * 拖拽选区构造（列表行与网格格同一份口径）：拖选中行带走整个选区，拖未
- * 选中的行只带该行；选区跨过未加载页时只能带视图行号（票 #33）。
+ * 选中的行只带该行；选区跨过未加载页时只能带视图行号（票 #33）。离散
+ * 选区（票 #229）与区段共用 `isIndexSelected` 判定与 `selectionIntent` 出口。
  */
 export function paneDragSelection(
   state: BrowserState,
@@ -70,11 +71,9 @@ export function paneDragSelection(
   sourceTabId: string,
   source: DirTarget,
 ): PaneDropPayload | null {
-  const range = selectionRange(state);
-  const dragSelection =
-    range !== null && index >= range.start && index <= range.end
-      ? selectionIntent(state)
-      : { entries: [{ id: entry.id, name: entry.name }] satisfies OperationEntry[], range: null };
+  const dragSelection = isIndexSelected(state, index)
+    ? selectionIntent(state)
+    : { entries: [{ id: entry.id, name: entry.name }] satisfies OperationEntry[], range: null };
   if (dragSelection === null) {
     return null;
   }

@@ -9,12 +9,26 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import type { DirListingRequest } from "./ipc/contract";
 import { createBrowserStub } from "./test/browserStub";
+
+// 离散多选（票 #229）要点击真实行、断言 aria-selected：jsdom 没有布局，
+// 虚拟器量不到视口高度就不渲染行——换成「全部渲染」替身，只绕过测量。
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => ({
+      getVirtualItems: () => Array.from({ length: count }, (_, index) => virtualItem(index)),
+      getTotalSize: () => virtualTotal(count),
+      scrollToIndex: () => undefined,
+      scrollToOffset: () => undefined,
+    }),
+  };
+});
 
 afterEach(async () => {
   cleanup();
@@ -158,5 +172,55 @@ describe("键盘命令的焦点归属（票 #63）", () => {
 
     fireEvent.keyDown(listbox(), { key: "w", ctrlKey: true });
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+  });
+});
+
+describe("离散多选（票 #229）", () => {
+  function row(index: number) {
+    return document.getElementById(`entry-row-${index}`)!;
+  }
+
+  it("Ctrl+点击逐项增删；Shift+点击回到区段", async () => {
+    await mount();
+    fireEvent.click(row(0));
+    expect(row(0).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(row(2), { ctrlKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("true");
+    expect(row(2).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(row(0), { ctrlKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("false");
+    expect(row(2).getAttribute("aria-selected")).toBe("true");
+
+    // Shift+点击从最后交互行（Ctrl+点击落在 row0）扩展：离散集合退场，
+    // 回到纯区段 0..1；row2 不在区段内，退场。
+    fireEvent.click(row(1), { shiftKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("true");
+    expect(row(1).getAttribute("aria-selected")).toBe("true");
+    expect(row(2).getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("Ctrl+Space 在光标处逐项切换；Shift+方向键恢复区段语义", async () => {
+    await mount();
+    // 方向键本身选中光标行：第一次 Ctrl+Space 是 toggle 掉，再按是 toggle 回来。
+    fireEvent.keyDown(listbox(), { key: "ArrowDown" });
+    expect(row(0).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(listbox(), { key: " ", ctrlKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("false");
+
+    fireEvent.keyDown(listbox(), { key: " ", ctrlKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("true");
+
+    // 无修饰移动清掉离散集合；Shift+方向键从光标处恢复区段扩展。
+    fireEvent.keyDown(listbox(), { key: "ArrowDown" });
+    expect(row(0).getAttribute("aria-selected")).toBe("false");
+    expect(row(1).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(listbox(), { key: "ArrowDown", shiftKey: true });
+    expect(row(0).getAttribute("aria-selected")).toBe("false");
+    expect(row(1).getAttribute("aria-selected")).toBe("true");
+    expect(row(2).getAttribute("aria-selected")).toBe("true");
   });
 });

@@ -53,7 +53,7 @@ import {
   requestEntryCount,
   selectedCount,
   selectionIntent,
-  selectionRange,
+  singleSelectedIndex,
   sameTarget,
   targetKey,
 } from "./browserState";
@@ -136,6 +136,8 @@ export interface PaneController {
    */
   retryPages: () => void;
   selectIndex: (index: number, extend: boolean) => void;
+  /** 离散多选逐项增删（票 #229）：Ctrl+点击 / Ctrl+Space 共用入口。 */
+  toggleIndex: (index: number) => void;
   openIndex: (index: number) => void;
   sortBy: (key: SortKey) => void;
   commitRename: (name: string) => Promise<void>;
@@ -1547,11 +1549,11 @@ export function useDirectoryBrowser(
   const showEntryProperties = useCallback(() => {
     const currentState = stateRef.current;
     const currentTarget = targetRef.current;
-    const range = selectionRange(currentState);
-    if (!range || range.start !== range.end) {
+    const index = singleSelectedIndex(currentState);
+    if (index === null) {
       return;
     }
-    const entry = entryAt(currentState.pages, range.start);
+    const entry = entryAt(currentState.pages, index);
     if (!entry || !currentTarget) {
       return;
     }
@@ -1572,14 +1574,14 @@ export function useDirectoryBrowser(
   const revealEntry = useCallback(() => {
     const currentState = stateRef.current;
     const currentTarget = targetRef.current;
-    const range = selectionRange(currentState);
-    if (!range || range.start !== range.end || !currentTarget) {
+    const index = singleSelectedIndex(currentState);
+    if (index === null || !currentTarget) {
       return;
     }
     if (currentTarget.segments.length === 0) {
       return;
     }
-    const entry = entryAt(currentState.pages, range.start);
+    const entry = entryAt(currentState.pages, index);
     if (!entry) {
       return;
     }
@@ -1919,11 +1921,11 @@ export function useDirectoryBrowser(
 
   const beginRename = useCallback(() => {
     const currentState = stateRef.current;
-    const range = selectionRange(currentState);
-    if (!range || range.start !== range.end) {
+    const index = singleSelectedIndex(currentState);
+    if (index === null) {
       return;
     }
-    const entry = entryAt(currentState.pages, range.start);
+    const entry = entryAt(currentState.pages, index);
     if (!entry) {
       return;
     }
@@ -2331,6 +2333,9 @@ export function useDirectoryBrowser(
         selectIndex: (index: number, extend: boolean) => {
           dispatchAt(tabId, { type: "setCursor", index, extend });
         },
+        toggleIndex: (index: number) => {
+          dispatchAt(tabId, { type: "togglePicked", index });
+        },
         openIndex: (index: number) => openIndexAt(tabId, index),
         sortBy: (key: SortKey) => {
           dispatchAt(tabId, { type: "setSort", key });
@@ -2543,6 +2548,14 @@ export function useDirectoryBrowser(
         case "F2":
           event.preventDefault();
           beginRename();
+          break;
+        case " ":
+          // Ctrl+Space 在光标处逐项增删（票 #229）；不带 Ctrl 的空格不拦，
+          // 保留原生行为（滚动 / 按钮激活）。
+          if (event.ctrlKey && !event.shiftKey && state.cursor !== null) {
+            event.preventDefault();
+            dispatch({ type: "togglePicked", index: state.cursor });
+          }
           break;
         case "ArrowDown":
           event.preventDefault();
