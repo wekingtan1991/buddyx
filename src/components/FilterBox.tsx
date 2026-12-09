@@ -1,8 +1,10 @@
+import { Search, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
-import { IconButton, Input } from "./primitives";
+import { IconButton } from "./ui/Button";
+import { Input } from "./ui/Input";
 
 /**
  * 输入停顿多久才真正筛选。
@@ -52,8 +54,11 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
 
   return (
     <div className="relative flex w-56 shrink-0 items-center">
-      <span aria-hidden="true" className="pointer-events-none absolute left-2 text-text-muted">
-        ⌕
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute left-2 grid place-items-center text-text-muted"
+      >
+        <Search size={14} strokeWidth={2} aria-hidden="true" />
       </span>
       <Input
         ref={inputRef}
@@ -104,7 +109,7 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
             focusList();
           }}
         >
-          ×
+          <X size={14} strokeWidth={2} aria-hidden="true" />
         </IconButton>
       ) : null}
     </div>

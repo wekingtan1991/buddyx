@@ -21,7 +21,7 @@ import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
 import { TabStrip } from "./components/TabStrip";
 import { Toast, type ToastTone } from "./components/Toast";
-import { Button } from "./components/primitives";
+import { Button } from "./components/ui/Button";
 import { Toolbar } from "./components/Toolbar";
 import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";

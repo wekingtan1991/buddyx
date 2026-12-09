@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { OperationView } from "../features/browser/useDirectoryBrowser";
-import { Button } from "./primitives";
+import { Button } from "./ui/Button";
 
 /**
  * 文件操作进度面板：显示当前 Transaction 的完成/跳过计数与当前条目名。

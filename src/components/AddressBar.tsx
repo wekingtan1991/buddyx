@@ -1,17 +1,17 @@
-import {
-  useEffect,
-  useReducer,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
-import { createPortal } from "react-dom";
+import { CornerDownLeft, Pencil, X } from "lucide-react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { addressBarReducer, initialAddressBarState } from "../features/browser/addressBarState";
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 import { fallbackMessageKey } from "../ipc/errors";
-import { IconButton } from "./primitives";
+import { IconButton } from "./ui/Button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/DropdownMenu";
 import { useCrumbPlan } from "./useCrumbPlan";
 
 /** 面包屑只读态 ↔ 地址栏编辑态；显示文本始终来自后端。 */
@@ -132,13 +132,13 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
             onClick={() => void submit()}
             className="text-accent-strong hover:bg-accent-soft"
           >
-            ↵
+            <CornerDownLeft size={14} strokeWidth={2} aria-hidden="true" />
           </IconButton>
           <IconButton
             label={t("browser.address.cancel")}
             onClick={() => dispatch({ type: "cancel", text: controller.addressText })}
           >
-            ✕
+            <X size={14} strokeWidth={2} aria-hidden="true" />
           </IconButton>
         </div>
         {address.error ? (
@@ -230,18 +230,17 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
         }}
         className="shrink-0"
       >
-        ✎
+        <Pencil size={14} strokeWidth={2} aria-hidden="true" />
       </IconButton>
     </div>
   );
 }
 
 /**
- * 被折叠层级的 `…` 菜单（票 177）。
+ * 被折叠层级的 `…` 菜单（票 177 / #231-4）。
  *
- * 根 → 上级顺序列出全部被折叠层级；键盘可达（Enter/Space 开、方向键移动、
- * Esc 关并归还焦点、点击外部关），点击不会误入地址栏编辑态。菜单经
- * portal 挂到 body，避免被面包屑容器的 overflow-hidden 裁掉。
+ * 根 → 上级顺序列出全部被折叠层级；Radix DropdownMenu 负责定位翻转、portal、
+ * 方向键 / Home / End / Esc 与关闭后的焦点归还，点击不会误入地址栏编辑态。
  */
 function OverflowMenu({
   crumbs,
@@ -255,125 +254,31 @@ function OverflowMenu({
   menuLabel: string;
 }) {
   const [open, setOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-
-  const openMenu = () => {
-    const rect = buttonRef.current?.getBoundingClientRect();
-    if (rect) {
-      setPosition({ top: rect.bottom + 4, left: rect.left });
-    }
-    setOpen(true);
-  };
-  const close = (refocus: boolean) => {
-    setOpen(false);
-    if (refocus) {
-      buttonRef.current?.focus();
-    }
-  };
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    // 打开后焦点进菜单首项，方向键即可移动。
-    menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const onMouseDown = (event: MouseEvent) => {
-      const targetNode = event.target as Node;
-      if (!menuRef.current?.contains(targetNode) && !buttonRef.current?.contains(targetNode)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [open]);
-
-  const moveFocus = (step: number) => {
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
-    const index = items.findIndex((item) => item === document.activeElement);
-    if (items.length === 0) {
-      return;
-    }
-    const next = (index + step + items.length) % items.length;
-    items[next].focus();
-  };
-
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      // 阻断到原生事件，避免窗口级快捷键（controller.onKeyDown）同时响应。
-      event.nativeEvent.stopPropagation();
-      close(true);
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      event.nativeEvent.stopPropagation();
-      moveFocus(event.key === "ArrowDown" ? 1 : -1);
-    }
-  };
 
   return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={label}
-        title={label}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (open) {
-            close(true);
-          } else {
-            openMenu();
-          }
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!open) {
-              openMenu();
-            }
-          }
-        }}
-        className={`shrink-0 rounded px-2 py-1 text-body hover:bg-accent-soft ${
-          open ? "bg-accent-soft text-accent-strong" : "text-text"
-        }`}
-      >
-        …
-      </button>
-      {open && position
-        ? createPortal(
-            <div
-              ref={menuRef}
-              role="menu"
-              aria-label={menuLabel}
-              onKeyDown={onKeyDown}
-              style={{ position: "fixed", top: position.top, left: position.left }}
-              className="z-50 max-h-64 min-w-48 overflow-auto rounded-md border border-border bg-surface py-1 shadow-lg"
-            >
-              {crumbs.map((crumb) => (
-                <button
-                  key={crumb.key}
-                  type="button"
-                  role="menuitem"
-                  title={crumb.label}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    close(false);
-                    onNavigate(crumb.target);
-                  }}
-                  className="flex w-full items-center truncate px-2 py-1 text-left text-body text-text hover:bg-accent-soft"
-                >
-                  {crumb.label}
-                </button>
-              ))}
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={(event) => event.stopPropagation()}
+          className="shrink-0 rounded px-2 py-1 text-body text-text hover:bg-accent-soft data-[state=open]:bg-accent-soft data-[state=open]:text-accent-strong"
+        >
+          …
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent aria-label={menuLabel} className="min-w-48 py-1">
+        {crumbs.map((crumb) => (
+          <DropdownMenuItem
+            key={crumb.key}
+            title={crumb.label}
+            onSelect={() => onNavigate(crumb.target)}
+          >
+            <span className="min-w-0 truncate">{crumb.label}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

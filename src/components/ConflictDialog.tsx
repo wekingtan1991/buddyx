@@ -2,7 +2,8 @@ import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ConflictEntry, ConflictResolution } from "../ipc/contract";
-import { Button, Dialog } from "./primitives";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 
 /**
  * 同名冲突对话框（票 #12）。

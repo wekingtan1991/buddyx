@@ -1,7 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Kbd, Menu, MenuItem } from "./primitives";
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuRoot,
+  ContextMenuTrigger,
+} from "./ui/ContextMenu";
+import { Kbd } from "./ui/Kbd";
 
 /**
  * 右键菜单请求：只带逻辑标识（标签 id / 视图行号）与操作意图，不带路径。
@@ -26,9 +32,14 @@ export interface ContextMenuAction {
   danger?: boolean;
 }
 
-const EDGE_MARGIN = 8;
-
-/** 贴边翻转按实际尺寸算：先量 DOM，再夹进视口，不写死菜单宽高。 */
+/**
+ * 全自绘右键菜单的 shadcn（Radix ContextMenu）版（票 #68 / #231-3）。
+ *
+ * 菜单经 Radix portal 到 body、自带显式 z 序与栈顶 Esc 语义；打开即聚焦首个
+ * 可用项，方向键 / Home / End / Enter 由 Radix 接管。受控 open 让 App 仍按
+ * 「逻辑标识 + 操作意图」驱动菜单，不引入第二套命令路径。滚动与窗口缩放仍
+ * 按旧口径收起菜单（Radix 只处理外部指针与 Esc）。
+ */
 export function ContextMenu({
   request,
   actions,
@@ -41,79 +52,91 @@ export function ContextMenu({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ left: request.x, top: request.y });
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
+  // Radix ContextMenu 的锚点是「最后一次 contextmenu 事件的坐标」，受控 open
+  // 在挂载时还没有交互，会落到视口左上角。这里把请求里的逻辑坐标回放成一次
+  // contextmenu 事件，让 Radix 自己算贴边翻转，业务侧不再手写 clamp。
   useLayoutEffect(() => {
-    const node = containerRef.current;
-    if (!node) {
-      return;
-    }
-    const rect = node.getBoundingClientRect();
-    const maxLeft = Math.max(EDGE_MARGIN, window.innerWidth - rect.width - EDGE_MARGIN);
-    const maxTop = Math.max(EDGE_MARGIN, window.innerHeight - rect.height - EDGE_MARGIN);
-    setPosition({
-      left: Math.min(Math.max(request.x, EDGE_MARGIN), maxLeft),
-      top: Math.min(Math.max(request.y, EDGE_MARGIN), maxTop),
-    });
+    anchorRef.current?.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: request.x,
+        clientY: request.y,
+      }),
+    );
   }, [request.x, request.y]);
 
-  // Shift+F10 唤起后直接停在第一个可用项，方向键 / Enter 就能继续走。
+  // 菜单打开期间：外部指针按下、列表滚动、窗口缩放都立即收起。
+  // 外部按下仍自己兜一层：Radix 的非模态菜单在 jsdom 里对合成 pointerdown 的
+  // 判定不稳，这条监听让「点别处关菜单」在真实输入与测试里走同一条路。
   useEffect(() => {
-    const first = containerRef.current?.querySelector<HTMLButtonElement>(
-      '[role="menuitem"]:not([disabled])',
-    );
-    first?.focus();
-  }, [actions.length, request]);
-
-  // 只在菜单打开期间挂一份文档级监听：外部按下与任意滚动都收起菜单。
-  useEffect(() => {
-    const handleMouseDown = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) {
-        onClose();
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
       }
+      if (contentRef.current?.contains(target) || anchorRef.current?.contains(target)) {
+        return;
+      }
+      onClose();
     };
     const handleScroll = () => onClose();
-    document.addEventListener("mousedown", handleMouseDown, true);
+    const handleResize = () => onClose();
+    document.addEventListener("pointerdown", handlePointerDown, true);
     document.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
     return () => {
-      document.removeEventListener("mousedown", handleMouseDown, true);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
       document.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
     };
   }, [onClose]);
 
   return (
-    <div
-      ref={containerRef}
-      data-context-menu={request.kind}
-      className="fixed"
-      style={{ left: position.left, top: position.top }}
+    <ContextMenuRoot
+      open
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
     >
-      <Menu
-        label={t(
+      <ContextMenuTrigger asChild>
+        {/* 零尺寸锚点：Radix 以触发元素为基准定位并在贴边时自动翻转。 */}
+        <div
+          ref={anchorRef}
+          data-context-menu={request.kind}
+          className="fixed size-0"
+          style={{ left: request.x, top: request.y }}
+        />
+      </ContextMenuTrigger>
+      <ContextMenuContent
+        ref={contentRef}
+        aria-label={t(
           request.kind === "row"
             ? "browser.contextMenu.rowLabel"
             : "browser.contextMenu.blankLabel",
         )}
-        onClose={() => {
-          // Esc 关菜单后焦点回到原行；外部点击与执行命令不抢焦点。
-          request.restoreFocus?.focus();
-          onClose();
-        }}
+        // Esc 关闭时同步把焦点还给原行；外部点击与执行命令不抢焦点。
+        onEscapeKeyDown={() => request.restoreFocus?.focus()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
       >
         {actions.map((action) => (
-          <MenuItem
+          <ContextMenuItem
             key={action.id}
             disabled={action.disabled}
             danger={action.danger}
             data-context-action={action.id}
-            onClick={() => onAction(action.id)}
+            onSelect={() => onAction(action.id)}
           >
             <span className="min-w-0 flex-1 truncate">{t(action.labelKey)}</span>
             {action.shortcut ? <Kbd className="shrink-0">{action.shortcut}</Kbd> : null}
-          </MenuItem>
+          </ContextMenuItem>
         ))}
-      </Menu>
-    </div>
+      </ContextMenuContent>
+    </ContextMenuRoot>
   );
 }

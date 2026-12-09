@@ -1,7 +1,7 @@
 import React from "react";
 import { withTranslation, type WithTranslation } from "react-i18next";
 
-import { Button } from "./primitives";
+import { Button } from "./ui/Button";
 
 interface ErrorBoundaryOwnProps {
   children: React.ReactNode;

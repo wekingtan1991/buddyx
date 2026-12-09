@@ -3,7 +3,9 @@
 import { useTranslation } from "react-i18next";
 
 import { downloadProgressPercent, type UpdateState } from "../features/update/updateState";
-import { Button, Dialog, Progress } from "./primitives";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
+import { Progress } from "./ui/Progress";
 
 export interface UpdateDialogProps {
   state: UpdateState;

@@ -23,10 +23,13 @@ import {
 import { paneDragSelection } from "../features/browser/paneDrag";
 import { usePaneDrag } from "../features/browser/paneDragContext";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
+import { ArrowDown, ArrowUp } from "lucide-react";
+
 import { extensionOf, formatModified, formatSize } from "../lib/format";
 import { useRowHeight } from "../lib/useRowHeight";
 import type { ContextMenuRequest } from "./ContextMenu";
-import { Badge, Input } from "./primitives";
+import { Badge } from "./ui/Badge";
+import { Input } from "./ui/Input";
 
 /**
  * 窄栏档位（票 #93）：按单栏内容宽度收列，顺序固定 类型 → 大小 → 修改日期，
@@ -415,7 +418,6 @@ export function FileList({
         ) : null}
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
-          const indicator = active ? (state.sort.direction === "asc" ? "↑" : "↓") : "";
           return (
             <div
               key={column.key}
@@ -433,8 +435,17 @@ export function FileList({
                 title={t("browser.sort.by", { column: t(column.labelKey) })}
               >
                 <span className="truncate">{t(column.labelKey)}</span>
-                <span aria-hidden="true" className="w-3 shrink-0 text-accent-strong">
-                  {indicator}
+                <span
+                  aria-hidden="true"
+                  className="grid w-4 shrink-0 place-items-center text-accent-strong"
+                >
+                  {active ? (
+                    state.sort.direction === "asc" ? (
+                      <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
+                    ) : (
+                      <ArrowDown size={14} strokeWidth={2} aria-hidden="true" />
+                    )
+                  ) : null}
                 </span>
               </button>
             </div>
