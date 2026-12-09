@@ -1,4 +1,4 @@
-/* global process */
+/* global process, performance, requestAnimationFrame, setTimeout */
 // 票 #171：把一次性 CDP 探针升格为常驻 harness —— 真 WebView2 + 真 Rust 后端 + 真输入。
 // 会话前置（锁屏守卫、孤儿清理、调试口激活）在 session.ps1；本文件只做连接与断言。
 import { spawnSync } from "node:child_process";
@@ -34,6 +34,9 @@ const HELP = [
   "  --fixture <dir>         覆盖 typical-1000 夹具路径",
   "  --build                 强制重新构建 CDP 测试二进制（默认复用 manifest）",
   "  --build-port <number>   重建时偏好端口；被占则自动另挑，跳过 9222",
+  "  --fps <gate|observe|off>  1000 项滚动帧率探针（票 #245）。gate=本地硬门禁",
+  "                          （p95 超标判红，pnpm perf:fps）；observe=只出报告不判红",
+  "                          （CI 观测 job）；off=不跑（默认，test:ui 行为不变）",
   "",
   "调试口端口在构建期由 build-cdp-bin.mjs 用 tauri --config 烘焙进测试二进制，",
   "运行时从 manifest 读取；端口被占会明确拒绝，绝不盲连他人实例（9222 永久跳过）。",
@@ -48,6 +51,7 @@ function parseArgs(argv) {
     fixture: null,
     build: false,
     buildPort: null,
+    fpsMode: "off",
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -74,6 +78,17 @@ function parseArgs(argv) {
       if (flag === "--result-json") options.resultJson = value;
       if (flag === "--fixture") options.fixture = value;
       if (flag === "--build-port") options.buildPort = Number(value);
+      continue;
+    }
+    if (flag === "--fps") {
+      if (!value || value.startsWith("--")) {
+        throw new Error(`${flag} 缺少取值`);
+      }
+      if (!["gate", "observe", "off"].includes(value)) {
+        throw new Error(`--fps 只接受 gate / observe / off，收到：${value}`);
+      }
+      index += 1;
+      options.fpsMode = value;
       continue;
     }
     throw new Error(`未知参数：${flag}`);
@@ -446,6 +461,79 @@ async function smokeRowEnterNoReplay(page) {
     .not.toContain("row-enter");
 }
 
+/**
+ * 票 #245：1000 项 + 动画全开的滚动帧率探针（ADR-0008 §9.1）。
+ *
+ * CDP 真滚轮持续滚动夹具目录，页内 rAF 采样帧间隔；p95 ≤ 16.7ms（60fps）
+ * 是新的本地硬门禁口径，CI 先非阻塞观测。方向每 250ms 翻一次，保证采样
+ * 窗口内始终有真实滚动工作（滚到底还往下滚不产生渲染工作，帧率会假绿）。
+ */
+const FPS_BUDGET_MS = 16.7;
+const FPS_SAMPLE_MS = 2500;
+const FPS_WHEEL_STEP = 400;
+
+async function fpsScrollProbe(page) {
+  const listbox = page.locator('[role="listbox"]').first();
+  await expect(listbox).toBeVisible({ timeout: 15000 });
+  const box = await listbox.boundingBox();
+  if (!box) {
+    throw new Error("列表无包围盒，帧率探针无法定位滚动区");
+  }
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  const sampling = page.evaluate(
+    ({ sampleMs }) =>
+      new Promise((resolve) => {
+        const intervals = [];
+        let last = performance.now();
+        const startedAt = last;
+        const tick = (now) => {
+          intervals.push(now - last);
+          last = now;
+          if (now - startedAt >= sampleMs) {
+            const sorted = [...intervals.slice(1)].sort((a, b) => a - b);
+            const percentile = (ratio) => sorted[Math.ceil(ratio * sorted.length) - 1] ?? sorted[0];
+            resolve({
+              frames: sorted.length,
+              medianMs: percentile(0.5),
+              p95Ms: percentile(0.95),
+              maxMs: sorted.at(-1),
+            });
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { sampleMs: FPS_SAMPLE_MS },
+  );
+
+  const session = await page.context().newCDPSession(page);
+  const startedAt = Date.now();
+  let downward = true;
+  try {
+    while (Date.now() - startedAt < FPS_SAMPLE_MS) {
+      await session.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: point.x,
+        y: point.y,
+        deltaX: 0,
+        deltaY: downward ? FPS_WHEEL_STEP : -FPS_WHEEL_STEP,
+      });
+      downward = !downward;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  } finally {
+    await session.detach().catch(() => {});
+  }
+
+  const stats = await sampling;
+  if (!stats || stats.frames < 50) {
+    throw new Error(`帧率采样不足（${stats ? stats.frames : 0} 帧），数据不可信`);
+  }
+  return stats;
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
@@ -510,6 +598,39 @@ async function runChecks(options, sessionInfo, result) {
           }
         }
       }
+    }
+
+    // 票 #245：帧率探针独立于 smoke —— gate 模式超预算判红（pnpm perf:fps），
+    // observe 模式只把数字与警告写进 result.json（CI 观测 job），不影响退出码。
+    if (options.fpsMode !== "off") {
+      const startedAt = Date.now();
+      const entry = { name: "fps-scroll-1000", status: "pass", durationMs: 0, fps: null };
+      try {
+        const stats = await fpsScrollProbe(page);
+        const ok = stats.p95Ms <= FPS_BUDGET_MS;
+        entry.durationMs = Date.now() - startedAt;
+        entry.fps = { ...stats, budgetMs: FPS_BUDGET_MS, mode: options.fpsMode, pass: ok };
+        if (!ok) {
+          const detail = `p95 帧间隔 ${stats.p95Ms.toFixed(1)}ms 超 ${FPS_BUDGET_MS}ms（1000 项 + 动画全开，ADR-0008 §9.1）`;
+          if (options.fpsMode === "gate") {
+            entry.status = "fail";
+            entry.error = detail;
+          } else {
+            result.warnings.push(`帧率观测不达标：${detail}——观测模式不判红`);
+          }
+        }
+      } catch (error) {
+        const detail = `帧率探针测量失败：${error instanceof Error ? error.message : String(error)}`;
+        entry.durationMs = Date.now() - startedAt;
+        if (options.fpsMode === "gate") {
+          entry.status = "fail";
+          entry.error = detail;
+        } else {
+          // 测量失败在观测模式下也不判红，但必须留痕到 warnings。
+          result.warnings.push(`${detail}——观测模式不判红`);
+        }
+      }
+      result.checks.push(entry);
     }
 
     if (tracingStarted) {

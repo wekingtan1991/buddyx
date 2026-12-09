@@ -178,3 +178,47 @@ jobs:
           path: perf-smoke.json
           if-no-files-found: ignore
           retention-days: 7
+
+  # 票 #245：1000 项 + 动画全开的滚动帧率观测（ADR-0008 §9.1）。
+  # 非阻塞观测：continue-on-error 让任何失败只留注解不挡合并；连续稳定后再升
+  # required check。报告（result.json，含 p95 / median / 帧数）随 artifact 落盘。
+  fps-observe:
+    name: fps-observe
+    continue-on-error: true
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # harness 自建 CDP 测试二进制与 typical-1000 夹具（缺省就地生成），
+      # 观测模式跑完全部 smoke 后附加帧率探针，超预算只写 warnings 不判红。
+      - name: 帧率观测（1000 项 + 动画全开，非阻塞）
+        shell: pwsh
+        run: |
+          node tools/ui-e2e/harness.mjs --fps observe --artifacts fps-observe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fps-observe-result
+          path: |
+            fps-observe/result.json
+          if-no-files-found: ignore
+          retention-days: 14

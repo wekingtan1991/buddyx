@@ -5,12 +5,12 @@
 
 ## 1. 三层门禁
 
-| 层   | 触发           | 内容                                                    | 目标耗时         |
-| ---- | -------------- | ------------------------------------------------------- | ---------------- |
-| 内环 | 写码中         | `cargo check` / `pnpm typecheck`                        | 秒级             |
-| 守门 | `git commit`   | prettier --write + rustfmt（只碰 staged 文件）          | 秒级（实测 ~4s） |
-| 守门 | `git push`     | eslint（类型感知）+ `pnpm typecheck` + `pnpm lint:rust` | 十秒级           |
-| CI   | PR / push main | lint / test / build / perf-smoke 四 job                 | 分钟级           |
+| 层   | 触发           | 内容                                                                                  | 目标耗时         |
+| ---- | -------------- | ------------------------------------------------------------------------------------- | ---------------- |
+| 内环 | 写码中         | `cargo check` / `pnpm typecheck`                                                      | 秒级             |
+| 守门 | `git commit`   | prettier --write + rustfmt（只碰 staged 文件）                                        | 秒级（实测 ~4s） |
+| 守门 | `git push`     | eslint（类型感知）+ `pnpm typecheck` + `pnpm lint:rust`                               | 十秒级           |
+| CI   | PR / push main | lint / test / build / perf-smoke 四 required + fps-observe（帧率非阻塞观测，票 #245） | 分钟级           |
 
 **为什么 eslint 不在 pre-commit**：带类型信息的 ESLint 每次启动都要构建 TS program，
 本机实测单文件 10s+、整仓 16s——光它就超过「钩子 10 秒」的红线。所以 pre-commit 只做
@@ -55,12 +55,20 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 `hookTimeout: 15s`，`src/test/setup.ts` 设 `asyncUtilTimeout: 5s`——**只放宽等待，不改断言、
 不加重试**。真回归照样红；重试与 flake 隔离归 #174 的 UI E2E 闭环，不要拿来骗绿。
 
-## 3. 本地硬门禁（唯一算数的性能判定）
+## 3. 本地门禁与观测口径（ADR-0008 §9，票 #245 起）
+
+**2026-12-09 用户重新拍板：美观 + 流畅优先，10 万项极限规模不再作为验收线。**
+新的本地硬门禁是「1000 项 + 动画全开的滚动帧率」；内存 MB / 冷启动降为观测口径
+（对外参考区间，不判门禁）；10 万项口径（`perf:check:large`、`listing_perf` 大批量
+基准、三档判定）从验收线摘除——脚本与夹具保留，未来要规模验证仍可用。接口形状
+断言（`src/ipc/contract.test.ts`「架构红线形状」）守住「禁一次性返回整目录」的红线，
+补上硬门禁摘除后的兜底空缺。
 
 ```bash
 pnpm tauri build --no-bundle     # release，首次较慢
-pnpm perf:check                  # 典型目录（1000 项夹具）：空闲 ≤130MB（预警 120MB）、冷启动 ≤1500ms
-pnpm perf:check:large            # 10 万项夹具：核心分页口径，空闲 ≤150MB 架构硬上限（夹具见下）
+pnpm perf:fps                    # 硬门禁：1000 项 + 动画全开，滚动帧率 p95 ≤16.7ms（CDP 真滚轮，ADR-0008 §9.1）
+pnpm perf:check                  # 观测：典型目录（1000 项夹具）空闲内存 ≤130MB（参考区间，预警 120MB）、冷启动 ≤1500ms
+pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径（原 150MB 架构硬上限不再是验收线）
 ```
 
 **两套口径（票 #129 / ADR-0007）**：

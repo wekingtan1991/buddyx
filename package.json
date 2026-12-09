@@ -13,6 +13,7 @@
     "test:ui": "node tools/ui-e2e/harness.mjs",
     "test:ui:build": "node tools/ui-e2e/build-cdp-bin.mjs",
     "test:ui:verify": "node tools/ui-e2e/verify-harness.mjs",
+    "perf:fps": "node tools/ui-e2e/harness.mjs --fps gate",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "lint": "eslint . --cache --max-warnings=0",
     "lint:fix": "eslint . --cache --fix",
