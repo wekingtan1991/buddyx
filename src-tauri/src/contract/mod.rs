@@ -184,17 +184,6 @@ pub enum SortDirection {
     Desc,
 }
 
-/// 应用级主题选择：默认跟随系统，用户可显式覆盖明暗（票 #60 拍板）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ThemePreference {
-    /// 跟随 `prefers-color-scheme`；不写 `data-theme`，由系统决定。
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
 /// 应用级行高密度；档位对应 `App.css` 里的 `.density-*` 令牌覆盖。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,14 +213,15 @@ pub enum ViewModePreference {
     Grid,
 }
 
-/// 写盘的应用级偏好：只有这六项，per-tab 会话态一律不在其中（ADR-0003）。
+/// 写盘的应用级偏好：只有这五项，per-tab 会话态一律不在其中（ADR-0003）。
 ///
 /// 标签页 / 分屏 / 选区 / 撤销栈属于 Undo Scope 与浏览会话状态，重启即丢；
 /// 新增字段必须先过「不是会话态」这一关，并有测试锁死字段名集合。
+/// 主题偏好已随单一暗色基准删除（票 #238 / #244）；旧配置里的 `theme` 键
+/// 在 [`AppPreferences::from_store_value`] 剔除，不整份回默认。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppPreferences {
-    pub theme: ThemePreference,
     pub density: DensityPreference,
     /// 新标签的初始排序；会话内表头排序仍可临时覆盖。
     pub default_sort: SortSpec,
@@ -243,7 +233,6 @@ pub struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
-            theme: ThemePreference::System,
             density: DensityPreference::Comfortable,
             default_sort: SortSpec {
                 key: SortKey::Name,

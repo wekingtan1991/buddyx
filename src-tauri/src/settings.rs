@@ -38,7 +38,7 @@ impl SettingsService {
         AppPreferences::from_store_value(self.store.get(PREFERENCES_KEY).as_ref())
     }
 
-    /// 写入全部六项偏好并立即落盘；写失败返回结构化错误（不含路径）。
+    /// 写入全部五项偏好并立即落盘；写失败返回结构化错误（不含路径）。
     pub fn update(&self, preferences: AppPreferences) -> Result<(), IpcError> {
         let value = serde_json::to_value(preferences).map_err(|error| {
             eprintln!("[buddyx][settings] 偏好序列化失败：{error}");
@@ -88,9 +88,18 @@ impl AppPreferences {
     ///
     /// `deny_unknown_fields` 让「版本回退时多出未知字段」也落回默认值，避免
     /// 半个配置悄悄生效。这里是全局唯一解码入口，单测直接覆盖。
+    ///
+    /// 迁移（票 #244）：主题偏好已删除，旧配置的 `theme` 键在解码前剔除——
+    /// 否则 `deny_unknown_fields` 会让老用户整份偏好回默认，丢掉其余五项。
     pub fn from_store_value(value: Option<&JsonValue>) -> Self {
         value
-            .and_then(|raw| serde_json::from_value::<Self>(raw.clone()).ok())
+            .and_then(|raw| {
+                let mut candidate = raw.clone();
+                if let Some(object) = candidate.as_object_mut() {
+                    object.remove("theme");
+                }
+                serde_json::from_value::<Self>(candidate).ok()
+            })
             .unwrap_or_default()
     }
 }
@@ -160,8 +169,7 @@ mod tests {
     #[test]
     fn unknown_fields_or_bad_enum_values_fall_back_to_defaults() {
         let junk = serde_json::json!({
-            "theme": "neon",
-            "density": "comfortable",
+            "density": "neon",
             "defaultSort": { "key": "name", "direction": "asc" },
             "language": "zh-CN",
             "sidebarVisible": true,
@@ -173,8 +181,21 @@ mod tests {
             "未识别的枚举值整份回默认"
         );
 
+        let with_unknown_key = serde_json::json!({
+            "density": "compact",
+            "defaultSort": { "key": "name", "direction": "asc" },
+            "language": "zh-CN",
+            "sidebarVisible": true,
+            "defaultView": "list",
+            "volume": 11,
+        });
+        assert_eq!(
+            AppPreferences::from_store_value(Some(&with_unknown_key)),
+            AppPreferences::default(),
+            "未知字段整份回默认，避免半个配置悄悄生效"
+        );
+
         let with_session = serde_json::json!({
-            "theme": "dark",
             "density": "compact",
             "defaultSort": { "key": "modified", "direction": "desc" },
             "language": "en-US",
@@ -191,7 +212,33 @@ mod tests {
     }
 
     #[test]
-    fn only_six_app_level_fields_are_persisted() {
+    fn legacy_theme_key_is_stripped_and_other_fields_survive() {
+        // 旧版配置带 `theme`（票 #244 删除前写盘的形状）；其余五项必须原样保留。
+        let legacy = serde_json::json!({
+            "theme": "dark",
+            "density": "compact",
+            "defaultSort": { "key": "modified", "direction": "desc" },
+            "language": "en-US",
+            "sidebarVisible": false,
+            "defaultView": "grid",
+        });
+        let expected = serde_json::json!({
+            "density": "compact",
+            "defaultSort": { "key": "modified", "direction": "desc" },
+            "language": "en-US",
+            "sidebarVisible": false,
+            "defaultView": "grid",
+        });
+        let decoded = AppPreferences::from_store_value(Some(&legacy));
+        assert_eq!(
+            serde_json::to_value(decoded).expect("可序列化"),
+            expected,
+            "旧 theme 键剔除后其余偏好不得丢失"
+        );
+    }
+
+    #[test]
+    fn only_five_app_level_fields_are_persisted() {
         let value = serde_json::to_value(AppPreferences::default()).expect("默认偏好必须可序列化");
         let keys: BTreeSet<&str> = value
             .as_object()
@@ -202,7 +249,6 @@ mod tests {
         assert_eq!(
             keys,
             BTreeSet::from([
-                "theme",
                 "density",
                 "defaultSort",
                 "language",
@@ -211,7 +257,14 @@ mod tests {
             ]),
             "新增持久字段必须先过「不是会话态」这一关"
         );
-        for session_key in ["tabs", "panes", "selection", "undoStack", "clipboard"] {
+        for session_key in [
+            "tabs",
+            "panes",
+            "selection",
+            "undoStack",
+            "clipboard",
+            "theme",
+        ] {
             assert!(!keys.contains(session_key), "{session_key} 不得写盘");
         }
     }
@@ -219,7 +272,6 @@ mod tests {
     #[test]
     fn valid_preferences_round_trip_through_store_value() {
         let sample = serde_json::json!({
-            "theme": "dark",
             "density": "compact",
             "defaultSort": { "key": "modified", "direction": "desc" },
             "language": "en-US",
@@ -230,7 +282,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(decoded).expect("可序列化"),
             sample,
-            "写盘和读回必须是同一份六项偏好"
+            "写盘和读回必须是同一份五项偏好"
         );
     }
 }

@@ -93,7 +93,6 @@ import {
   type RootKind,
   type SourceSelectionRequest,
   type StartDragAccepted,
-  type ThemePreference,
   type UndoOutcome,
   type UndoState,
   type UpdateAvailability,
@@ -116,7 +115,6 @@ const sampleRequest: DirListingRequest = {
 };
 
 const sampleAppPreferences: AppPreferences = {
-  theme: "dark",
   density: "compact",
   defaultSort: { key: "modified", direction: "desc" },
   language: "en-US",
@@ -709,11 +707,6 @@ describe("IPC 传输表面（票 #71）", () => {
         true
       >,
       SortDirection: { asc: true, desc: true } satisfies Record<SortDirection, true>,
-      ThemePreference: {
-        system: true,
-        light: true,
-        dark: true,
-      } satisfies Record<ThemePreference, true>,
       DensityPreference: {
         compact: true,
         comfortable: true,

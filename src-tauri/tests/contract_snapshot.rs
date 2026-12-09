@@ -17,9 +17,9 @@ use buddyx_lib::contract::{
     PageRequest, PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename,
     RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
     SortDirection, SortKey, SortSpec, SourceSelectionRequest, StartDragAccepted, StorageMedium,
-    ThemePreference, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
-    UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent,
-    UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
+    TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState,
+    UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent, UpdateDownloadEventKind,
+    UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -205,7 +205,6 @@ fn sample_home() -> BrowserHome {
 
 fn sample_app_preferences() -> AppPreferences {
     AppPreferences {
-        theme: ThemePreference::Dark,
         density: DensityPreference::Compact,
         default_sort: SortSpec {
             key: SortKey::Modified,
@@ -1534,10 +1533,6 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
         (
             "SortDirection".to_owned(),
             enum_tags!(SortDirection: Asc, Desc),
-        ),
-        (
-            "ThemePreference".to_owned(),
-            enum_tags!(ThemePreference: System, Light, Dark),
         ),
         (
             "DensityPreference".to_owned(),
