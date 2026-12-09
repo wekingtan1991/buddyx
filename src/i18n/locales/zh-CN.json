@@ -215,7 +215,10 @@
     "open": {
       "noAssociation": "系统没有关联程序，无法打开此文件。",
       "needsDownload": "这是云占位文件，先下载后才能打开。",
-      "externalConfirm": "这个快捷方式将打开外部链接：\n{{url}}\n\n确定要继续吗？"
+      "externalTitle": "打开外部链接？",
+      "externalBody": "这个快捷方式将打开外部链接：",
+      "externalAccept": "确认打开",
+      "externalCancel": "取消"
     },
     "error": {
       "contractViolation": "请求格式不合法，已被拒绝。",

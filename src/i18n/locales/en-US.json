@@ -215,7 +215,10 @@
     "open": {
       "noAssociation": "Windows has no app associated with this file type.",
       "needsDownload": "This is a cloud placeholder — download it first to open it.",
-      "externalConfirm": "This shortcut will open an external link:\n{{url}}\n\nContinue?"
+      "externalTitle": "Open external link?",
+      "externalBody": "This shortcut will open an external link:",
+      "externalAccept": "Open anyway",
+      "externalCancel": "Cancel"
     },
     "error": {
       "contractViolation": "The request was rejected as malformed.",
