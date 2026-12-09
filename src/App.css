@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "shadcn/tailwind.css";
 
 /*
  * 暖纸（paper）主题令牌层 —— 票 #56。

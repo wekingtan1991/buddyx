@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 
 import tailwindcss from "@tailwindcss/vite";
@@ -9,6 +10,13 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
+
+  // 与 tsconfig.json 的 paths 对齐：源码只用 @/ 逻辑别名，不写相对穿层路径。
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
+  },
 
   // Vite 选项只为 Tauri 开发/构建服务：
   // 1. 不清屏，避免 Rust 编译错误被覆盖
