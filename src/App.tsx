@@ -93,19 +93,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   const languageTouchedRef = useRef(false);
   const viewTouchedRef = useRef(false);
 
-  // 票 #60：偏好异步读回后逐项生效；主题三态只切明暗，不引入第二套风格。
-  useEffect(() => {
-    const root = document.documentElement;
-    if (preferences.theme === "system") {
-      root.removeAttribute("data-theme");
-    } else {
-      root.setAttribute("data-theme", preferences.theme);
-    }
-    return () => {
-      root.removeAttribute("data-theme");
-    };
-  }, [preferences.theme]);
-
   useEffect(() => {
     if (languageTouchedRef.current) {
       return;

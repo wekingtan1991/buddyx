@@ -2,7 +2,6 @@ import type { AppPreferences, SortSpec } from "../../ipc/contract";
 
 /** 与 Rust `AppPreferences::default()` 对应的前端默认值。 */
 export const DEFAULT_PREFERENCES: AppPreferences = {
-  theme: "system",
   density: "comfortable",
   defaultSort: { key: "name", direction: "asc" },
   language: "zh-CN",

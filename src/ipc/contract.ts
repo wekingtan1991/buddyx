@@ -61,9 +61,6 @@ export interface SortSpec {
   direction: SortDirection;
 }
 
-/** 应用级主题：默认跟随系统，用户可显式覆盖明暗（票 #60）。 */
-export type ThemePreference = "system" | "light" | "dark";
-
 /** 应用级行高密度档位。 */
 export type DensityPreference = "compact" | "comfortable" | "spacious";
 
@@ -74,12 +71,12 @@ export type AppLanguage = "zh-CN" | "en-US";
 export type ViewModePreference = "list" | "grid";
 
 /**
- * 写盘的应用级偏好：只有六项。
+ * 写盘的应用级偏好：只有五项（主题偏好已删，票 #238 / #244）。
  *
  * 标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），不在此结构里。
+ * 旧配置的 `theme` 键由后端解码前剔除。
  */
 export interface AppPreferences {
-  theme: ThemePreference;
   density: DensityPreference;
   defaultSort: SortSpec;
   language: AppLanguage;

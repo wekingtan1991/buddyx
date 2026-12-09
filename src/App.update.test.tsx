@@ -16,7 +16,6 @@ const AVAILABLE = {
 
 afterEach(async () => {
   cleanup();
-  document.documentElement.removeAttribute("data-theme");
   await i18n.changeLanguage(DEFAULT_LANGUAGE);
 });
 

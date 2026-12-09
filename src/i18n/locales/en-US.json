@@ -284,12 +284,6 @@
     "description": "Changes are saved immediately and kept after restart.",
     "close": "Close",
     "open": "Settings (Ctrl+,)",
-    "theme": {
-      "label": "Theme",
-      "system": "Follow system",
-      "light": "Light",
-      "dark": "Dark"
-    },
     "density": {
       "label": "Row density",
       "compact": "Compact",

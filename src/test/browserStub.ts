@@ -115,7 +115,6 @@ export class StubIpcClient implements IpcClient {
   private readonly largeDirectories = new Map<string, number>();
   /** 票 #60：启动读回的偏好；测试可直接预置来模拟「重启后保留」。 */
   appPreferences: AppPreferences = {
-    theme: "system",
     density: "comfortable",
     defaultSort: { key: "name", direction: "asc" },
     language: "zh-CN",

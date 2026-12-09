@@ -284,12 +284,6 @@
     "description": "改动立即保存，重启后保留。",
     "close": "关闭",
     "open": "设置（Ctrl+,）",
-    "theme": {
-      "label": "主题",
-      "system": "跟随系统",
-      "light": "浅色",
-      "dark": "深色"
-    },
     "density": {
       "label": "行高密度",
       "compact": "紧凑",

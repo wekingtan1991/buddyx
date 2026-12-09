@@ -13,11 +13,6 @@
     "Asc": "asc",
     "Desc": "desc"
   },
-  "ThemePreference": {
-    "System": "system",
-    "Light": "light",
-    "Dark": "dark"
-  },
   "DensityPreference": {
     "Compact": "compact",
     "Comfortable": "comfortable",

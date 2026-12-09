@@ -5,7 +5,6 @@ import type {
   AppLanguage,
   AppPreferences,
   DensityPreference,
-  ThemePreference,
   ViewModePreference,
 } from "../ipc/contract";
 import {
@@ -17,7 +16,6 @@ import {
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 
-const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 const DENSITIES: readonly DensityPreference[] = ["compact", "comfortable", "spacious"];
 const LANGUAGES: readonly AppLanguage[] = ["zh-CN", "en-US"];
 const VIEWS: readonly ViewModePreference[] = ["list", "grid"];
@@ -26,8 +24,8 @@ const SELECT_CLASS =
   "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text transition-[border-color,background-color] duration-[var(--motion-fast)] hover:border-border-strong motion-reduce:transition-none focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
 
 /**
- * 最小设置面板：六项应用级偏好，控件变化即刻交给调用方写盘。
- * Esc / Tab 焦点循环由 `Dialog` 统一处理，全程无需鼠标。
+ * 最小设置面板：五项应用级偏好（主题已随单一暗色删除，票 #244），
+ * 控件变化即刻交给调用方写盘。Esc / Tab 焦点循环由 `Dialog` 统一处理，全程无需鼠标。
  */
 export function SettingsDialog({
   open,
@@ -60,25 +58,6 @@ export function SettingsDialog({
       }
     >
       <div className="grid gap-3">
-        <Field label={t("settings.theme.label")} htmlFor={fieldId("theme")}>
-          <select
-            id={fieldId("theme")}
-            className={SELECT_CLASS}
-            value={preferences.theme}
-            onChange={(event) =>
-              onChange(
-                withPreference(preferences, "theme", event.currentTarget.value as ThemePreference),
-              )
-            }
-          >
-            {THEMES.map((theme) => (
-              <option key={theme} value={theme}>
-                {t(`settings.theme.${theme}`)}
-              </option>
-            ))}
-          </select>
-        </Field>
-
         <Field label={t("settings.density.label")} htmlFor={fieldId("density")}>
           <select
             id={fieldId("density")}
