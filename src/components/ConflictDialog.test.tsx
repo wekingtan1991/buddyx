@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConflictPolicy } from "../ipc/contract";
@@ -18,7 +19,8 @@ const conflicts = [
 ];
 
 describe("同名冲突对话框", () => {
-  it("逐项选择 + 应用到全部 + Enter 确认", () => {
+  it("逐项选择 + 应用到全部 + 焦点在单选上按 Enter 提交（票 #230 真实交互路径）", async () => {
+    const user = userEvent.setup();
     const onResolve = vi.fn<(policy: ConflictPolicy) => void>();
     const onCancel = vi.fn();
     render(<ConflictDialog conflicts={conflicts} onResolve={onResolve} onCancel={onCancel} />);
@@ -29,12 +31,43 @@ describe("同名冲突对话框", () => {
     const radios = screen.getAllByRole("radio");
     fireEvent.click(radios[2]); // 第一项的 keepBoth
 
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
+    // Radix 打开即聚焦面板内首个 radio；Enter 从单选上提交（票 #230）。
+    radios[2].focus();
+    await user.keyboard("{Enter}");
 
     expect(onResolve).toHaveBeenCalledTimes(1);
     const policy = onResolve.mock.calls[0][0];
     expect(policy.default).toBe("skip");
     expect(policy.overrides).toEqual({ e1: "keepBoth", e2: "overwrite" });
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it("方向键在冲突行间移动真实焦点，落在同列单选上（票 #230）", async () => {
+    const user = userEvent.setup();
+    render(<ConflictDialog conflicts={conflicts} onResolve={vi.fn()} onCancel={vi.fn()} />);
+
+    const radios = screen.getAllByRole("radio");
+    radios[2].focus(); // 第一行第三列（保留两者）
+    await user.keyboard("{ArrowDown}");
+
+    const entry2Radios = screen.getAllByRole("radio").slice(3);
+    expect(document.activeElement).toBe(entry2Radios[2]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(radios[2]);
+  });
+
+  it("焦点在取消按钮上按 Enter 只取消，不提交覆盖（2026-12-02 收口语义保留）", async () => {
+    const user = userEvent.setup();
+    const onResolve = vi.fn();
+    const onCancel = vi.fn();
+    render(<ConflictDialog conflicts={conflicts} onResolve={onResolve} onCancel={onCancel} />);
+
+    screen.getByRole("button", { name: "取消粘贴" }).focus();
+    await user.keyboard("{Enter}");
+
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onResolve).not.toHaveBeenCalled();
   });
 
   it("Esc 取消，不提交任何决策", () => {
