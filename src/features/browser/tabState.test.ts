@@ -7,9 +7,11 @@ import {
   activeTab,
   createTabsState,
   isSplit,
+  paneTabIds,
   tabTitle,
   tabsReducer,
   transferDestinationId,
+  type TabsState,
 } from "./tabState";
 
 const HOME: BrowserHome = {
@@ -150,17 +152,17 @@ describe("标签状态机", () => {
   });
 });
 
-describe("分屏布局状态机", () => {
+describe("分屏布局状态机（票 #253：全标签平铺）", () => {
+  /** 进入分屏凑够 count 个标签：单标签靠克隆起手，之后每次新建标签落最右栏。 */
   function splitWith(count: number) {
-    let state = booted();
-    state = tabsReducer(state, { type: "panePinned" });
-    for (let added = 1; added < count - 1; added += 1) {
-      state = tabsReducer(state, { type: "paneAdded" });
+    let state = tabsReducer(booted(), { type: "splitEntered" });
+    for (let opened = 2; opened < count; opened += 1) {
+      state = tabsReducer(state, { type: "tabOpened" });
     }
     return state;
   }
 
-  it("钉住活动标签进入分屏：两栏同起点，克隆栏的历史、选区、分页窗口全新", () => {
+  it("单标签点分屏：克隆当前标签作第二栏，活动标签不变，克隆栏状态全新", () => {
     let state = booted();
     state = tabsReducer(state, {
       type: "browser",
@@ -175,198 +177,157 @@ describe("分屏布局状态机", () => {
       action: { type: "setCursor", index: 0, extend: false },
     });
 
-    const pinned = tabsReducer(state, { type: "panePinned" });
+    const split = tabsReducer(state, { type: "splitEntered" });
 
-    expect(pinned.panes).toHaveLength(2);
-    expect(pinned.panes[0]).toBe(state.activeId);
-    expect(isSplit(pinned)).toBe(true);
-    expect(pinned.activeId).toBe(state.activeId);
-    const clone = pinned.tabs.find((tab) => tab.id === pinned.panes[1]);
+    expect(isSplit(split)).toBe(true);
+    expect(paneTabIds(split)).toEqual(split.tabs.map((tab) => tab.id));
+    expect(paneTabIds(split)[0]).toBe(state.activeId);
+    expect(split.activeId).toBe(state.activeId);
+    const clone = split.tabs.find((tab) => tab.id === paneTabIds(split)[1]);
     expect(clone?.browser.history).toHaveLength(1);
-    expect(currentTarget(clone?.browser ?? pinned.tabs[0].browser)).toEqual(
-      target("Users", "docs"),
-    );
+    expect(currentTarget(clone?.browser ?? split.tabs[0].browser)).toEqual(target("Users", "docs"));
     expect(clone?.browser.cursor).toBeNull();
     expect(clone?.browser.pages.size).toBe(0);
   });
 
-  it("已分屏时 panePinned 不重复钉栏，退出分屏走 splitExited", () => {
-    const state = splitWith(2);
-    const guarded = tabsReducer(state, { type: "panePinned" });
-    expect(guarded.panes).toHaveLength(2);
+  it("多个标签时开关只换排列：标签集合、顺序与活动标签都不变", () => {
+    let state = booted();
+    state = tabsReducer(state, { type: "tabOpened" });
+    state = tabsReducer(state, { type: "tabOpened" });
+    const ids = state.tabs.map((tab) => tab.id);
 
-    const exited = tabsReducer(state, { type: "splitExited" });
-    expect(exited.panes).toHaveLength(0);
-    expect(exited.activeId).toBe(state.activeId);
+    const tiled = tabsReducer(state, { type: "splitEntered" });
+    expect(isSplit(tiled)).toBe(true);
+    expect(tiled.tabs.map((tab) => tab.id)).toEqual(ids);
+    expect(paneTabIds(tiled)).toEqual(ids);
+    expect(tiled.activeId).toBe(state.activeId);
+
+    const stacked = tabsReducer(tiled, { type: "splitExited" });
+    expect(isSplit(stacked)).toBe(false);
+    expect(stacked.tabs.map((tab) => tab.id)).toEqual(ids);
+    expect(stacked.activeId).toBe(state.activeId);
   });
 
-  it("两栏加到三栏、逐栏隐藏回两栏 / 一栏：状态机全程可逆", () => {
-    let state = splitWith(2);
+  it("5 个标签平铺成 5 栏，顺序即标签顺序，没有看不见的标签", () => {
+    const state = splitWith(5);
+
+    expect(state.tabs).toHaveLength(5);
+    expect(paneTabIds(state)).toEqual(state.tabs.map((tab) => tab.id));
+    expect(new Set(paneTabIds(state)).size).toBe(5);
     expect(isSplit(state)).toBe(true);
-
-    state = tabsReducer(state, { type: "paneAdded" });
-    expect(state.panes).toHaveLength(3);
-    expect(activePaneIndex(state)).toBe(2);
-
-    // 活动栏（第三栏）换目录：另外两栏的浏览状态不受影响。
-    state = tabsReducer(state, {
-      type: "browser",
-      action: { type: "navigate", target: target("Users", "docs") },
-    });
-    expect(currentTarget(activeTab(state).browser)).toEqual(target("Users", "docs"));
-    const firstPaneTab = state.tabs.find((tab) => tab.id === state.panes[0]);
-    expect(currentTarget(firstPaneTab?.browser ?? state.tabs[0].browser)).toEqual(target("Users"));
-
-    // 隐藏活动栏：最后一栏接管，仍是三栏减一。
-    state = tabsReducer(state, { type: "paneHidden", id: state.activeId });
-    expect(state.panes).toHaveLength(2);
-    expect(state.activeId).toBe(state.panes[1]);
-
-    // 再隐藏一栏：只剩一栏，退出分屏并保持活动。
-    const survivor = state.panes[0];
-    const activeBefore = state.activeId;
-    state = tabsReducer(state, { type: "paneHidden", id: activeBefore });
-    expect(state.panes).toHaveLength(0);
-    expect(isSplit(state)).toBe(false);
-    expect(state.activeId).toBe(survivor);
+    expect(activePaneIndex(state)).toBe(4);
   });
 
-  it("paneAdded 追加一栏并把它设为活动栏，N 栏按顺序排列", () => {
-    let state = splitWith(2);
-    const firstActive = state.activeId;
-    state = tabsReducer(state, { type: "paneAdded" });
-    expect(state.panes).toHaveLength(3);
-    expect(state.panes[2]).toBe(state.activeId);
-    expect(state.activeId).not.toBe(firstActive);
-    expect(currentTarget(activeTab(state).browser)).toEqual(target("Users"));
+  it("分屏态新建标签追加为最右栏并激活，原栏标签留在原位", () => {
+    const state = splitWith(2);
+    const opened = tabsReducer(state, { type: "tabOpened" });
 
-    state = tabsReducer(state, { type: "paneAdded" });
-    expect(state.panes).toHaveLength(4);
-    expect(activePaneIndex(state)).toBe(3);
+    expect(paneTabIds(opened)).toHaveLength(3);
+    expect(paneTabIds(opened)[2]).toBe(opened.activeId);
+    expect(activePaneIndex(opened)).toBe(2);
+    expect(paneTabIds(opened).slice(0, 2)).toEqual(paneTabIds(state));
+    expect(currentTarget(activeTab(opened).browser)).toEqual(target("Users"));
   });
 
-  it("隐藏非活动栏：该栏标签回到标签条，其余栏不变", () => {
+  it("切换活动栏只换活动标签，栏的顺序与集合不变", () => {
     const state = splitWith(3);
-    const hiddenId = state.panes[1];
-    const hidden = tabsReducer(state, { type: "paneHidden", id: hiddenId });
+    const first = paneTabIds(state)[0];
 
-    expect(hidden.panes).toHaveLength(2);
-    expect(hidden.panes).not.toContain(hiddenId);
-    expect(hidden.tabs.some((tab) => tab.id === hiddenId)).toBe(true);
-    expect(hidden.activeId).toBe(state.activeId);
+    const switched = tabsReducer(state, { type: "tabActivated", id: first });
+
+    expect(switched.activeId).toBe(first);
+    expect(activePaneIndex(switched)).toBe(0);
+    expect(paneTabIds(switched)).toEqual(paneTabIds(state));
   });
 
-  it("隐藏活动栏：最后一栏接管；只剩一栏即退出分屏且该栏保持活动", () => {
-    let state = splitWith(3);
-    const firstPane = state.panes[0];
-    state = tabsReducer(state, { type: "paneHidden", id: state.activeId });
-    expect(state.activeId).toBe(state.panes[state.panes.length - 1]);
+  it("关闭非活动栏：标签消失、栏随之消失，活动栏不变", () => {
+    const state = splitWith(3);
+    const closedId = paneTabIds(state)[0];
 
-    // 从 3 栏隐藏到 2 栏，再隐藏一栏 → 只剩 1 栏，退出分屏。
-    const twoLeft = state;
-    const exited = tabsReducer(twoLeft, {
-      type: "paneHidden",
-      id: twoLeft.activeId,
-    });
-    expect(exited.panes).toHaveLength(0);
-    expect(exited.activeId).toBe(twoLeft.panes.find((id) => id !== twoLeft.activeId));
-    expect(exited.tabs.some((tab) => tab.id === firstPane)).toBe(true);
+    const closed = tabsReducer(state, { type: "tabClosed", id: closedId });
 
-    // 两栏时直接隐藏活动栏同样退出分屏。
-    const pair = splitWith(2);
-    const pairOther = pair.panes[1];
-    const pairExited = tabsReducer(pair, { type: "paneHidden", id: pair.activeId });
-    expect(pairExited.panes).toHaveLength(0);
-    expect(pairExited.activeId).toBe(pairOther);
+    expect(closed.tabs.some((tab) => tab.id === closedId)).toBe(false);
+    expect(paneTabIds(closed)).toHaveLength(2);
+    expect(closed.activeId).toBe(state.activeId);
+    expect(isSplit(closed)).toBe(true);
   });
 
-  it("激活栏内标签只切换活动栏，激活标签条标签则顶进活动栏", () => {
+  it("关闭活动栏：邻居接管；只剩一个标签时自动退出分屏", () => {
     const state = splitWith(2);
-    const otherPane = state.panes[1];
-    const paneSwitch = tabsReducer(state, { type: "tabActivated", id: otherPane });
-    expect(paneSwitch.activeId).toBe(otherPane);
-    expect(activePaneIndex(paneSwitch)).toBe(1);
+    const survivor = paneTabIds(state)[1];
 
-    // 新建一个标签（分屏下顶进活动栏）再激活标签条上的旧标签：同样顶进活动栏。
-    const opened = tabsReducer(paneSwitch, { type: "tabOpened" });
-    expect(opened.activeId).toBe(opened.panes[activePaneIndex(paneSwitch)]);
-    expect(opened.panes).toHaveLength(2);
-    expect(opened.tabs.some((tab) => tab.id === paneSwitch.activeId)).toBe(true);
-
-    const stripTab = opened.tabs.find((tab) => !opened.panes.includes(tab.id));
-    expect(stripTab).toBeDefined();
-    const swapped = tabsReducer(opened, {
-      type: "tabActivated",
-      id: stripTab?.id ?? "",
-    });
-    expect(swapped.activeId).toBe(stripTab?.id);
-    expect(swapped.panes).toContain(stripTab?.id);
-    expect(swapped.tabs.some((tab) => tab.id === opened.activeId)).toBe(true);
-  });
-
-  it("关闭栏标签：该栏消失；关闭到只剩一栏时退出分屏", () => {
-    const state = splitWith(2);
-    const survivor = state.panes[1];
     const closed = tabsReducer(state, { type: "tabClosed", id: state.activeId });
-    expect(closed.panes).toHaveLength(0);
+
+    expect(paneTabIds(closed)).toEqual([survivor]);
+    expect(isSplit(closed)).toBe(false);
     expect(closed.activeId).toBe(survivor);
     expect(closed.tabs.some((tab) => tab.id === state.activeId)).toBe(false);
   });
 
-  it("关闭标签条标签不影响分屏", () => {
-    let state = splitWith(2);
-    state = tabsReducer(state, { type: "tabOpened" });
-    const stripTab = state.tabs.find((tab) => !state.panes.includes(tab.id));
-    expect(stripTab).toBeDefined();
-    const closed = tabsReducer(state, {
-      type: "tabClosed",
-      id: stripTab?.id ?? "",
-    });
-    expect(closed.panes).toHaveLength(2);
-    expect(closed.panes).toEqual(state.panes);
+  it("关到只剩一个标签即回单栏；关闭最后一个标签重建初始标签并退出分屏", () => {
+    let state = splitWith(3);
+    state = tabsReducer(state, { type: "tabClosed", id: paneTabIds(state)[0] });
+    expect(paneTabIds(state)).toHaveLength(2);
+
+    const survivor = paneTabIds(state)[0];
+    state = tabsReducer(state, { type: "tabClosed", id: state.activeId });
+    expect(isSplit(state)).toBe(false);
+    expect(state.activeId).toBe(survivor);
+    expect(paneTabIds(state)).toEqual([survivor]);
+
+    const restarted = tabsReducer(state, { type: "tabClosed", id: survivor });
+    expect(restarted.tabs).toHaveLength(1);
+    expect(restarted.splitMode).toBe(false);
+    expect(currentTarget(activeTab(restarted).browser)).toEqual(target("Users"));
+    expect(activeTab(restarted).browser.pages.size).toBe(0);
   });
 
-  it("跨栏搬运目的地：两栏取对栏，三栏取下一栏，未分屏为 null", () => {
+  it("跨栏搬运目的地：两栏取对栏，三栏取下一栏，末栏循环回首栏，未分屏为 null", () => {
     expect(transferDestinationId(booted())).toBeNull();
 
     const pair = splitWith(2);
-    expect(transferDestinationId(pair)).toBe(pair.panes[1]);
+    expect(transferDestinationId(pair)).toBe(paneTabIds(pair)[1]);
 
-    const switched = tabsReducer(pair, { type: "tabActivated", id: pair.panes[1] });
-    expect(transferDestinationId(switched)).toBe(pair.panes[0]);
+    const switched = tabsReducer(pair, { type: "tabActivated", id: paneTabIds(pair)[1] });
+    expect(transferDestinationId(switched)).toBe(paneTabIds(pair)[0]);
 
     const triple = splitWith(3);
-    expect(transferDestinationId(triple)).toBe(triple.panes[(activePaneIndex(triple) + 1) % 3]);
+    // 活动栏是最右一栏（下标 2）：目的地按顺序循环回第 1 栏。
+    expect(activePaneIndex(triple)).toBe(2);
+    expect(transferDestinationId(triple)).toBe(paneTabIds(triple)[0]);
   });
 
-  it("分屏下的所有动作都维持「活动标签必在某一栏」的不变量", () => {
-    function expectInvariant(current: ReturnType<typeof createTabsState>) {
-      if (isSplit(current)) {
-        expect(current.panes).toContain(current.activeId);
+  it("分屏下的所有动作都维持「栏与标签一一对应」的不变量", () => {
+    function expectInvariant(current: TabsState) {
+      expect(current.tabs.some((tab) => tab.id === current.activeId)).toBe(true);
+      if (current.splitMode) {
+        expect(current.tabs.length).toBeGreaterThanOrEqual(2);
+        expect(paneTabIds(current)).toEqual(current.tabs.map((tab) => tab.id));
+      } else {
+        expect(paneTabIds(current)).toEqual([current.activeId]);
       }
       return current;
     }
 
-    let state = splitWith(3);
-    state = expectInvariant(tabsReducer(state, { type: "paneAdded" }));
+    let state = expectInvariant(splitWith(3));
     state = expectInvariant(tabsReducer(state, { type: "tabOpened" }));
+    state = expectInvariant(tabsReducer(state, { type: "tabActivated", id: paneTabIds(state)[0] }));
     state = expectInvariant(
       tabsReducer(state, {
         type: "browser",
         action: { type: "navigate", target: target("Users", "docs") },
       }),
     );
-    state = expectInvariant(tabsReducer(state, { type: "paneHidden", id: state.panes[0] }));
-    state = expectInvariant(tabsReducer(state, { type: "paneHidden", id: state.activeId }));
-    state = expectInvariant(tabsReducer(state, { type: "paneHidden", id: state.activeId }));
-    // 只剩一栏的隐藏已退出分屏；重新钉栏后再关掉非活动栏，同样回到单栏。
-    expect(state.panes).toHaveLength(0);
+    state = expectInvariant(tabsReducer(state, { type: "tabClosed", id: paneTabIds(state)[1] }));
+    state = expectInvariant(tabsReducer(state, { type: "tabClosed", id: paneTabIds(state)[0] }));
+    // 2 个标签再关一个：只剩一个标签，自动退出分屏。
+    state = expectInvariant(tabsReducer(state, { type: "tabClosed", id: state.activeId }));
+    expect(isSplit(state)).toBe(false);
 
-    state = expectInvariant(tabsReducer(state, { type: "panePinned" }));
-    const activeBefore = state.activeId;
-    const otherPane = state.panes.find((id) => id !== activeBefore);
-    state = expectInvariant(tabsReducer(state, { type: "tabClosed", id: otherPane ?? "" }));
-    expect(state.panes).toHaveLength(0);
-    expect(state.activeId).toBe(activeBefore);
+    // 单标签重新进入分屏走克隆路径，退出分屏回到堆叠。
+    state = expectInvariant(tabsReducer(state, { type: "splitEntered" }));
+    expect(isSplit(state)).toBe(true);
+    state = expectInvariant(tabsReducer(state, { type: "splitExited" }));
+    expect(isSplit(state)).toBe(false);
   });
 });

@@ -427,12 +427,15 @@ function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: A
     <div
       className={`flex h-full min-h-0 flex-col bg-surface text-body text-text density-${preferences.density}`}
     >
-      <TabStrip
-        tabs={browser.tabs}
-        onActivate={browser.activateTab}
-        onClose={(id) => browser.closeTab(id)}
-        onNew={browser.newTab}
-      />
+      {/* 分屏态标签条隐藏：全部标签已平铺成栏，标签身份由各栏栏头表达（票 #253）。 */}
+      {browser.isSplit ? null : (
+        <TabStrip
+          tabs={browser.tabs}
+          onActivate={browser.activateTab}
+          onClose={(id) => browser.closeTab(id)}
+          onNew={browser.newTab}
+        />
+      )}
       <header className="flex shrink-0 items-center gap-3 overflow-hidden border-b border-border bg-surface-raised px-3 py-2 text-body">
         <span className="shrink-0 text-body font-semibold tracking-tight">{t("app.name")}</span>
         <Toolbar

@@ -121,4 +121,18 @@ describe("多标签主窗口", () => {
     fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
     expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
   });
+
+  it("分屏态隐藏标签条：全部标签平铺成栏，退出分屏后按顺序回到标签条（票 #253）", async () => {
+    await mount();
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    expect(tabs()).toHaveLength(2);
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByRole("listbox")).toHaveLength(2));
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getAllByRole("listbox")).toHaveLength(1);
+  });
 });

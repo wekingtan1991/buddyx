@@ -50,9 +50,9 @@ function panes() {
   return screen.getAllByRole("listbox");
 }
 
-function hideButtons() {
+function closeButtons() {
   // query 版本：退出分屏后栏头 ✕ 消失，getAllByRole 会直接抛错。
-  return screen.queryAllByRole("button", { name: "隐藏该栏（其标签回到标签条）" });
+  return screen.queryAllByRole("button", { name: "关闭该标签（栏随之消失）" });
 }
 
 /** 等到 n 栏都渲染出行（克隆栏首页异步加载）。 */
@@ -141,32 +141,55 @@ async function tabToPaneList(user: ReturnType<typeof userEvent.setup>, index: nu
 }
 
 describe("分屏与跨栏操作", () => {
-  it("Ctrl+\\ 钉住当前标签进入分屏：两栏同起点渲染，再按一次退出", async () => {
+  it("Ctrl+\\ 进入分屏：单标签克隆成两栏并平铺，再按一次退出", async () => {
     await mount();
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
     // 克隆栏的首页是异步加载的：等两栏都渲染出行再断言。
     await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
     expect(panes()).toHaveLength(2);
-    expect(hideButtons()).toHaveLength(2);
+    expect(closeButtons()).toHaveLength(2);
+    // 分屏态标签条隐藏：标签身份由栏头表达。
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
     const toggle = screen.getByRole("button", { name: /分屏开关/ });
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
     expect(panes()).toHaveLength(1);
-    expect(hideButtons()).toHaveLength(0);
+    expect(closeButtons()).toHaveLength(0);
   });
 
-  it("栏头 ✕ 隐藏该栏，其标签回到标签条；只剩一栏即退出分屏", async () => {
+  it("分屏态不渲染标签条；退出分屏后全部标签按顺序回到标签条", async () => {
+    await mount();
+
+    // 三个标签，都在同一目录起步。
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(3);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    expect(panes()).toHaveLength(1);
+    const stacked = screen.getAllByRole("tab");
+    expect(stacked).toHaveLength(3);
+    expect(stacked[0]?.textContent).toContain("Users");
+    expect(stacked[2]?.textContent).toContain("Users");
+  });
+
+  it("栏头 ✕ 关闭该标签，栏随之消失；只剩一栏即退出分屏", async () => {
     await mount();
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
     await waitFor(() => expect(screen.getAllByText("a.txt")).toHaveLength(2));
 
-    fireEvent.click(hideButtons()[1]);
+    fireEvent.click(closeButtons()[1]);
+    // 栏随标签一起消失，分屏随之退出：剩下的标签回到标签条，栏头 ✕ 不再存在。
     expect(panes()).toHaveLength(1);
-    // 被钉标签回到顶部标签条：此时有两个标签。
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(closeButtons()).toHaveLength(0);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
   });
 
   it("点击切换活动栏：地址栏面包屑随之指向活动栏目录", async () => {
@@ -591,12 +614,12 @@ describe("分屏与跨栏操作", () => {
 
     await waitPanesLoaded(3);
     expect(panes()).toHaveLength(3);
-    expect(hideButtons()).toHaveLength(3);
+    expect(closeButtons()).toHaveLength(3);
     // 第 3 栏成为活动栏且渲染同一份列表。
     expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
   });
 
-  it("分屏下 Ctrl+T 新标签顶进活动栏，原栏标签回到标签条", async () => {
+  it("分屏态 Ctrl+T 新建标签落最右栏并激活，标签条仍然隐藏", async () => {
     await mount();
 
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
@@ -604,9 +627,41 @@ describe("分屏与跨栏操作", () => {
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
 
     fireEvent.keyDown(window, { key: "t", ctrlKey: true });
-    // 分屏仍是两栏：新标签占了活动栏，被替换的标签回到标签条。
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
-    await waitPanesLoaded(2);
+    // 新标签追加为最右一栏：原有两栏不被替换，三栏都在。
+    await waitPanesLoaded(3);
+    expect(panes()).toHaveLength(3);
+    expect(closeButtons()).toHaveLength(3);
+    expect(screen.getByText(/第 3 栏 · 活动栏/)).toBeDefined();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+});
+
+describe("N 栏平铺（票 #253）", () => {
+  it("5 个标签 → 分屏 → 5 栏平铺：全部可见、每栏保底 320px、放不下横向滚动", async () => {
+    await mount();
+
+    for (let opened = 1; opened < 5; opened += 1) {
+      fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    }
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(5));
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(5);
+    expect(panes()).toHaveLength(5);
+    expect(closeButtons()).toHaveLength(5);
+    // 栏与标签一一对应：最后一栏就是最后打开的标签，没有留在标签条里的标签。
+    expect(screen.getByText(/第 5 栏 · 活动栏/)).toBeDefined();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+
+    const group = screen.getByRole("group", { name: "分屏栏" });
+    expect(group.className).toContain("overflow-x-auto");
+    expect(paneContainer(0).className).toContain("min-w-80");
+
+    // 再点开关退出分屏：5 个标签按顺序回到标签条，活动标签不变。
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    const stacked = screen.getAllByRole("tab");
+    expect(stacked).toHaveLength(5);
+    expect(stacked[4]?.getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -664,19 +719,21 @@ describe("三栏稳定化（票 #61）", () => {
     expect(panes()).toHaveLength(3);
   });
 
-  it("第 3 栏栏头 ✕ 按 Enter 隐藏：3 栏 → 2 栏 → 1 栏全程键盘", async () => {
+  it("第 3 栏栏头 ✕ 按 Enter 关闭标签：3 栏 → 2 栏 → 1 栏全程键盘", async () => {
     const user = userEvent.setup();
     await mountThreePanes();
 
-    await tabUntil(user, () => document.activeElement === hideButtons()[2]);
+    await tabUntil(user, () => document.activeElement === closeButtons()[2]);
     await user.keyboard("{Enter}");
     expect(panes()).toHaveLength(2);
 
-    // 被隐藏栏的按钮随组件卸载，焦点回到 body：重新 Tab 到剩下的活动栏。
-    await tabUntil(user, () => document.activeElement === hideButtons()[1]);
+    // 被关闭栏的按钮随组件卸载，焦点回到 body：重新 Tab 到剩下的活动栏。
+    await tabUntil(user, () => document.activeElement === closeButtons()[1]);
     await user.keyboard("{Enter}");
     expect(panes()).toHaveLength(1);
-    expect(hideButtons()).toHaveLength(0);
+    expect(closeButtons()).toHaveLength(0);
+    // 只剩一个标签：自动退出分屏，标签条重新出现。
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
   });
 
   it("3 栏下 Tab 切换活动栏：第 3 栏拿到活动标记，地址栏随动", async () => {
