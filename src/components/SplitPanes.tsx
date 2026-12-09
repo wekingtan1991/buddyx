@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
 import { resolvePaneDragEffect, type PaneDragEffect } from "../features/browser/paneDrag";
 import { usePaneDragStrict } from "../features/browser/paneDragContext";
+import { paneHeaderId } from "../features/browser/tabA11y";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import type { ContextMenuRequest } from "./ContextMenu";
@@ -146,6 +147,8 @@ function PaneSurface({
 
   return (
     <div
+      role="tabpanel"
+      aria-labelledby={paneHeaderId(pane.tabId)}
       onMouseDown={() => pane.activate()}
       // Tab 进栏时走同一激活路径；onFocus 冒泡覆盖列表与栏头控件（票 137）。
       onFocus={() => pane.activate()}
@@ -196,7 +199,10 @@ function PaneHeader({
 
   return (
     <div
-      className={`flex min-h-8 shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 py-1 text-meta ${
+      id={paneHeaderId(pane.tabId)}
+      // 栏头与标签条同高（36px，规格 0003 §11）：分屏态栏头就是标签身份，
+      // 两者高度不一致会在进出分屏时「跳一下」（票 #254）。
+      className={`flex h-9 shrink-0 items-center gap-2 rounded-t-md border-b border-border px-2 text-meta ${
         pane.active ? "bg-accent-soft text-accent-strong" : "bg-surface-raised text-text-muted"
       }`}
     >

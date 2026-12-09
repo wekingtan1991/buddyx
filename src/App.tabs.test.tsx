@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it } from "vitest";
 
 import App from "./App";
+import { TAB_PANEL_ID } from "./features/browser/tabA11y";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import { createBrowserStub } from "./test/browserStub";
 
@@ -134,5 +135,26 @@ describe("多标签主窗口", () => {
     fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
     expect(screen.getAllByRole("tab")).toHaveLength(2);
     expect(screen.getAllByRole("listbox")).toHaveLength(1);
+  });
+
+  it("trigger 的 aria-controls 指向当前面板，面板按活动 trigger 命名（票 #254）", async () => {
+    await mount();
+
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.getAttribute("id")).toBe(TAB_PANEL_ID);
+    const first = tabs()[0];
+    expect(first.getAttribute("aria-controls")).toBe(TAB_PANEL_ID);
+    expect(panel.getAttribute("aria-labelledby")).toBe(first.getAttribute("id"));
+
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    const second = tabs()[1];
+    // 面板不重挂载（id 不变），只把命名权交给新的活动 trigger。
+    await waitFor(() =>
+      expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+        second.getAttribute("id"),
+      ),
+    );
+    expect(second.getAttribute("aria-controls")).toBe(TAB_PANEL_ID);
+    expect(screen.getByRole("tabpanel").getAttribute("id")).toBe(TAB_PANEL_ID);
   });
 });

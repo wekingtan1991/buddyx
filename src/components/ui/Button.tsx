@@ -1,5 +1,5 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 
 import { cn } from "../../lib/utils";
 
@@ -39,6 +39,8 @@ export const buttonVariants = cva(
 export interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
   children?: ReactNode;
+  /** React 19 起 ref 可当普通 prop 透传；标签条按焦点落点聚焦「新建」时用它。 */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({
@@ -46,20 +48,23 @@ export function Button({
   size = "default",
   className,
   type = "button",
+  ref,
   children,
   ...rest
 }: ButtonProps) {
   return (
-    <button {...rest} type={type} className={cn(buttonVariants({ variant, size }), className)}>
+    <button
+      {...rest}
+      ref={ref}
+      type={type}
+      className={cn(buttonVariants({ variant, size }), className)}
+    >
       {children}
     </button>
   );
 }
 
-export interface IconButtonProps extends Omit<
-  ButtonHTMLAttributes<HTMLButtonElement>,
-  "children" | "aria-label"
-> {
+export interface IconButtonProps extends Omit<ButtonProps, "children" | "aria-label"> {
   /** 纯图标按钮的可访问名称，同时用作缺省 title。 */
   label: string;
   /** 开关型按钮：aria-pressed 标记当前状态并回显选中底色。 */
@@ -73,12 +78,14 @@ export function IconButton({
   pressed,
   className,
   title,
+  ref,
   children,
   ...rest
 }: IconButtonProps) {
   return (
     <Button
       {...rest}
+      ref={ref}
       variant="ghost"
       size="icon"
       aria-label={label}
