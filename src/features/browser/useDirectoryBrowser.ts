@@ -557,6 +557,14 @@ export function useDirectoryBrowser(
   const trashOperationIds = useRef<Set<string>>(new Set());
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const renamingRef = useRef<RenameTarget | null>(null);
+  /**
+   * 票 #233：「新建文件夹后直接改名」的待兑现意图。新建成功后记下目标名，
+   * 等 reveal（定位意图）被 pageLoaded 消费、光标落到新行时进入改名态；
+   * 换代、导航等场景 reveal 作废，这里随之留在原地等待被下一次消费或覆盖。
+   */
+  const pendingRenameRef = useRef<{ tabId: string; name: string } | null>(null);
+  /** 上一渲染的 revealName：只在「有 → 无」的边界认定 reveal 被消费（票 #233）。 */
+  const prevRevealRef = useRef<string | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
   const [permanentDeletePrompt, setPermanentDeletePrompt] = useState<PermanentDeletePrompt | null>(
     null,
@@ -1890,6 +1898,24 @@ export function useDirectoryBrowser(
     setRenaming(null);
   }, []);
 
+  // 票 #233：reveal 意图被 pageLoaded 消费的瞬间（revealName 有 → 无，光标
+  // 已落到命中行），若挂着「新建后改名」的待兑现意图且仍指向本栏，就地进入
+  // 改名态。消费判定放在 effect 而不是镜像进 requestPage：reducer 里 reveal
+  // 的全部细节（换代作废、跨页等待、指纹丢弃）不用抄第二遍。
+  useEffect(() => {
+    const consumed = prevRevealRef.current !== null && state.revealName === null;
+    prevRevealRef.current = state.revealName;
+    if (!consumed) {
+      return;
+    }
+    const pending = pendingRenameRef.current;
+    pendingRenameRef.current = null;
+    const entry = state.cursor === null ? undefined : entryAt(state.pages, state.cursor);
+    if (pending?.tabId === activeId && entry?.name === pending.name) {
+      beginRename();
+    }
+  }, [activeId, beginRename, state]);
+
   /**
    * 提交过滤词（去抖到期 / Enter）。
    *
@@ -1937,10 +1963,20 @@ export function useDirectoryBrowser(
     }
     const suggested = t("browser.actions.newFolderName");
     await runMutation("createFolder", async () => {
+      // 过滤生效时新文件夹可能被筛掉，改名目标就看不见了（票 #233）：建前
+      // 先清过滤。用 reset 不动焦点——「清掉并还给列表焦点」是 Esc（clear）
+      // 的语义。放在 runMutation 里：busy 挡下的连按不该顺带清掉过滤词。
+      dispatch({ type: "filter", action: { type: "reset" } });
       const outcome = await client.createFolder({ target: currentTarget, name: suggested });
       afterMutation(outcome);
+      if (outcome.createdName) {
+        pendingRenameRef.current = { tabId: activeId, name: outcome.createdName };
+        // reveal 意图在刷新换代之后登记才有效：refresh 分支不动 revealName，
+        // 新一代的页到达时正好消费它（beginReveal 只写意图，不触发换代）。
+        dispatch({ type: "beginReveal", name: outcome.createdName });
+      }
     });
-  }, [afterMutation, client, runMutation, t]);
+  }, [activeId, afterMutation, client, dispatch, runMutation, t]);
 
   const undoLast = useCallback(async () => {
     if (!undoState?.canUndo) {
