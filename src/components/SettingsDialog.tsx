@@ -23,7 +23,7 @@ const LANGUAGES: readonly AppLanguage[] = ["zh-CN", "en-US"];
 const VIEWS: readonly ViewModePreference[] = ["list", "grid"];
 
 const SELECT_CLASS =
-  "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
+  "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text transition-[border-color,background-color] duration-[var(--motion-fast)] hover:border-border-strong motion-reduce:transition-none focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
 
 /**
  * 最小设置面板：六项应用级偏好，控件变化即刻交给调用方写盘。

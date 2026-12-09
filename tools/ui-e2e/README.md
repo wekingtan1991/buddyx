@@ -41,13 +41,17 @@ pnpm test:ui:verify                # 契约自检：不启应用，任意环境�
 其他选项：`--artifacts <dir>`、`--result-json <path>`、`--help`。
 端口由构建期烘焙，运行时不接受 `--port` 覆盖（避免连错实例）。
 
-## 四条 smoke
+## 五条 smoke
 
 1. `typical-1000-rows`：面包屑指向 `typical-1000`，虚拟列表渲染出 `[role="option"]`。
 2. `wheel-scroll-viewport`：真实滚轮滚动后，视口首行的 `data-entry-index` 更新。
 3. `cdp-key-navigation`：`Input.dispatchKeyEvent` 发真 ArrowDown，
    `[role="listbox"]` 的 `aria-activedescendant` 跟随变化。
-4. `pane-drag-move-cross-pane`（票 203）：Ctrl+\ 进分屏 → 第 2 栏经地址栏跳到夹具
+4. `row-enter-no-replay`（票 #243）：首屏行带 `row-enter`（进场动画真的接线）→
+   滚到 2000px 再滚回 → 同一 `data-entry-index` 的行**不带** `row-enter`
+   （`useEntryEntrance` 的已见集合拦住了滚动复用行的重播）。jsdom 测不了真滚动，
+   这条只能在真机验。
+5. `pane-drag-move-cross-pane`（票 203）：Ctrl+\ 进分屏 → 第 2 栏经地址栏跳到夹具
    同卷的空目标目录（`perf-fixtures/ui-e2e-drag-target`，同 rootId 默认移动）→
    CDP 合成鼠标按下第 1 栏首行、分段移动过阈值（断言自绘拖影在场）→ 松手落第 2 栏，
    以文件系统为真相核对移动落盘 + 两栏 UI 反映。断言后自动把文件搬回夹具并删目标

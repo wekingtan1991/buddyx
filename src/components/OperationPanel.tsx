@@ -51,7 +51,7 @@ export function OperationPanel({
                 role="tab"
                 aria-selected={selected}
                 onClick={() => onSelect(item.operationId)}
-                className={`rounded border px-2 py-0.5 tabular-nums ${
+                className={`rounded border px-2 py-0.5 tabular-nums transition-colors duration-[var(--motion-fast)] motion-reduce:transition-none ${
                   selected
                     ? "border-border-strong bg-accent-soft text-accent-strong"
                     : "border-border text-text-muted hover:bg-surface-hover"

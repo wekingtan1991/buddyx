@@ -70,6 +70,8 @@
   --motion-fast: 120ms;
   --motion-base: 200ms;
   --motion-slow: 320ms;
+  /* 列表行 / 卡片进场：规格 0003 §4 L1 的 120–180ms 窗口取中段（票 #243）。 */
+  --motion-enter: 140ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* 行高唯一真相源：JS 只经 getComputedStyle 读取，不在 src/ 写死像素。 */
@@ -184,8 +186,29 @@
   animation: toast-in var(--motion-fast) var(--ease) both;
 }
 
+/*
+ * 列表行 / 网格卡片的首次挂载进场（票 #243）：只走 opacity + 4px 位移，
+ * 不碰 filter / box-shadow。滚动复用行由 useEntryEntrance 的已见集合拦下，
+ * 不重播——CSS 的 animation 只在挂载那一次启动，重渲染不会重放。
+ */
+@keyframes row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.row-enter {
+  animation: row-enter var(--motion-enter) var(--ease) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .toast-enter {
+  .toast-enter,
+  .row-enter {
     animation: none;
   }
 }

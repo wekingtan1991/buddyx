@@ -22,6 +22,7 @@ import {
 } from "../features/browser/browserState";
 import { paneDragSelection } from "../features/browser/paneDrag";
 import { usePaneDrag } from "../features/browser/paneDragContext";
+import { useEntryEntrance } from "../features/browser/useEntryEntrance";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { ArrowDown, ArrowUp } from "lucide-react";
 
@@ -204,6 +205,8 @@ export function FileList({
   paneRef.current = pane;
   const status = resolveStatus(state);
   const paneTargetKey = pane.target ? targetKey(pane.target) : "";
+  /** 票 #243：本栏已挂载过的条目 id；滚动复用行据此不重播进场动画。 */
+  const seenEntriesRef = useRef(new Set<string>());
 
   // 虚拟列表靠 hook 自身的订阅驱动重渲染，不依赖本组件被记忆化（React Compiler
   // 尚未接线），因此豁免 incompatible-library 规则。
@@ -429,7 +432,7 @@ export function FileList({
               <button
                 type="button"
                 onClick={() => pane.sortBy(column.key)}
-                className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 hover:text-text ${
+                className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 transition-colors duration-[var(--motion-fast)] hover:text-text motion-reduce:transition-none ${
                   active ? "font-medium text-text" : ""
                 }`}
                 title={t("browser.sort.by", { column: t(column.labelKey) })}
@@ -476,7 +479,7 @@ export function FileList({
               <button
                 type="button"
                 onClick={pane.retryPages}
-                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 hover:bg-surface-3"
+                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 transition-colors duration-[var(--motion-fast)] hover:bg-surface-3 motion-reduce:transition-none"
               >
                 {t("browser.error.retry")}
               </button>
@@ -531,6 +534,7 @@ export function FileList({
                         locale={locale}
                         tier={tier}
                         grid={grid}
+                        seenEntries={seenEntriesRef.current}
                         renaming={pane.renaming}
                         onRenameCommit={pane.commitRename}
                         onRenameCancel={pane.cancelRename}
@@ -589,6 +593,7 @@ function EntryRow({
   locale,
   tier,
   grid,
+  seenEntries,
   renaming,
   onRenameCommit,
   onRenameCancel,
@@ -609,6 +614,8 @@ function EntryRow({
   locale: string;
   tier: ColumnTier;
   grid: GridTracks;
+  /** 票 #243：本栏已挂载过的条目 id 集合，决定这一行是否播进场动画。 */
+  seenEntries: Set<string>;
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
@@ -618,6 +625,7 @@ function EntryRow({
 }) {
   const { t } = useTranslation();
   const visibility = TIER_VISIBILITY[tier];
+  const entering = useEntryEntrance(entry.id, seenEntries);
   const extension = entry.kind === "file" ? extensionOf(entry.name) : "";
   const kind =
     entry.kind === "directory"
@@ -654,7 +662,9 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${grid.className} row-height-token cursor-default px-3 text-body hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong`}
+      className={`${grid.className} row-height-token cursor-default px-3 text-body transition-[background-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong motion-reduce:transition-none ${
+        entering ? "row-enter" : undefined
+      }`}
       style={grid.style}
     >
       {thumbnailsEnabled ? (

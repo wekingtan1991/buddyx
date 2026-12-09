@@ -1,4 +1,4 @@
-import { Progress as ProgressPrimitive } from "radix-ui";
+import { Progress as ProgressPrimitive } from "@animate-ui/react/primitives/radix-ui";
 
 import { cn } from "../../lib/utils";
 
@@ -29,10 +29,7 @@ export function Progress({ value, label, tone = "accent" }: ProgressProps) {
       className="h-1.5 w-full overflow-hidden rounded border border-border bg-surface-3"
     >
       <ProgressPrimitive.Indicator
-        className={cn(
-          "h-full w-full transition-transform duration-[var(--motion-fast)]",
-          BAR_CLASSES[tone],
-        )}
+        className={cn("h-full w-full", BAR_CLASSES[tone])}
         style={{ transform: `translateX(-${100 - clamped}%)` }}
       />
     </ProgressPrimitive.Root>

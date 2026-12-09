@@ -13,6 +13,7 @@ import type { EntryIcon, EntrySummary, EntryThumbnail } from "../ipc/contract";
 import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
 import { useEntryIcons } from "../features/browser/useEntryIcons";
 import { useEntryThumbnails } from "../features/browser/useEntryThumbnails";
+import { useEntryEntrance } from "../features/browser/useEntryEntrance";
 import { paneDragSelection } from "../features/browser/paneDrag";
 import { usePaneDrag } from "../features/browser/paneDragContext";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
@@ -108,6 +109,8 @@ export function FileGrid({
   paneRef.current = pane;
   const status = resolveStatus(state);
   const paneTargetKey = pane.target ? targetKey(pane.target) : "";
+  /** 票 #243：本栏已挂载过的条目 id；滚动复用卡片据此不重播进场动画。 */
+  const seenEntriesRef = useRef(new Set<string>());
 
   // 列数上抛：App 的全局键盘命令按活动栏的列数做行列导航（票 128）。
   // 回调经 ref 取最新值，依赖数组只留真正触发上报的稳定值。
@@ -342,7 +345,7 @@ export function FileGrid({
               <button
                 type="button"
                 onClick={pane.retryPages}
-                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 hover:bg-surface-3"
+                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 transition-colors duration-[var(--motion-fast)] hover:bg-surface-3 motion-reduce:transition-none"
               >
                 {t("browser.error.retry")}
               </button>
@@ -413,6 +416,7 @@ export function FileGrid({
                           index={index}
                           total={state.total}
                           selected={isIndexSelected(state, index)}
+                          seenEntries={seenEntriesRef.current}
                           renaming={pane.renaming}
                           onRenameCommit={pane.commitRename}
                           onRenameCancel={pane.cancelRename}
@@ -449,6 +453,7 @@ function EntryCell({
   index,
   total,
   selected,
+  seenEntries,
   renaming,
   onRenameCommit,
   onRenameCancel,
@@ -464,6 +469,8 @@ function EntryCell({
   index: number;
   total: number;
   selected: boolean;
+  /** 票 #243：本栏已挂载过的条目 id 集合，决定这一格是否播进场动画。 */
+  seenEntries: Set<string>;
   renaming: RenameTarget | null;
   onRenameCommit: (name: string) => Promise<void>;
   onRenameCancel: () => void;
@@ -473,6 +480,7 @@ function EntryCell({
 }) {
   const { t } = useTranslation();
   const editing = renaming?.id === entry.id;
+  const entering = useEntryEntrance(entry.id, seenEntries);
 
   return (
     <div
@@ -501,7 +509,9 @@ function EntryCell({
           onOpen();
         }
       }}
-      className="flex min-w-0 cursor-default flex-col items-center gap-1 overflow-hidden rounded-md border border-transparent px-1.5 py-1.5 text-meta hover:bg-surface-hover aria-selected:border-accent aria-selected:bg-selection aria-selected:text-accent-strong"
+      className={`flex min-w-0 cursor-default flex-col items-center gap-1 overflow-hidden rounded-md border border-transparent px-1.5 py-1.5 text-meta transition-[background-color,border-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:border-accent aria-selected:bg-selection aria-selected:text-accent-strong motion-reduce:transition-none ${
+        entering ? "row-enter" : undefined
+      }`}
     >
       {/* 大图区：缩略图按原始比例居中；字形放大到同一区域，不闪空块。 */}
       {editing ? null : (

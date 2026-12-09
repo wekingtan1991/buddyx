@@ -1,3 +1,4 @@
+import { AnimateUIProvider } from "@animate-ui/react/provider";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -64,7 +65,20 @@ function findPaneRow(tabId: string, index: number): HTMLElement | null {
   return findPaneList(tabId)?.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? null;
 }
 
-function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: AppProps) {
+/**
+ * 票 #243：Animate UI 的节拍统一挂在应用根上，库版组件与手写 Motion 共享
+ * 同一套 `tempo`（0.8 = 比库默认快两成）。包一层壳而不是把 Provider 塞进
+ * App 的返回树：后者会让整棵 JSX 重排缩进，review 只剩噪声。
+ */
+export default function App(props: AppProps) {
+  return (
+    <AnimateUIProvider tempo={0.8}>
+      <AppShell {...props} />
+    </AnimateUIProvider>
+  );
+}
+
+function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure }: AppProps) {
   const { t, i18n } = useTranslation();
   const preferencesController = useAppPreferences(client, initialPreferences);
   const preferences = preferencesController.preferences;
@@ -705,5 +719,3 @@ function NoticeToast({ notice, onDismiss }: { notice: BrowserNotice; onDismiss: 
     </Toast>
   );
 }
-
-export default App;

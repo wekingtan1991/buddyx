@@ -1,7 +1,9 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import type { HTMLAttributes, ReactNode } from "react";
+import { motion, type HTMLMotionProps } from "motion/react";
+import type { ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
+import { HOVER_SCALE, usePressTransition, useShouldReduceMotion } from "./motion";
 
 export type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger";
 
@@ -28,14 +30,28 @@ export const badgeVariants = cva(
 );
 
 export interface BadgeProps
-  extends HTMLAttributes<HTMLSpanElement>, VariantProps<typeof badgeVariants> {
+  extends Omit<HTMLMotionProps<"span">, "ref">, VariantProps<typeof badgeVariants> {
   children: ReactNode;
 }
 
+/**
+ * 票 #243：Badge 手写 `motion.span`（库里没有对应组件）。徽标本身不接收点击，
+ * 但它挂在可 hover 的行/卡片里，跟随容器做一档放大与 spring 回落，让「整行在
+ * 动」有连续感；reduce 语义与库版 Button 同一套判断。
+ */
 export function Badge({ tone = "neutral", className, children, ...rest }: BadgeProps) {
+  const reduce = useShouldReduceMotion();
+  const press = usePressTransition();
+
   return (
-    <span {...rest} data-tone={tone} className={cn(badgeVariants({ tone }), className)}>
+    <motion.span
+      {...rest}
+      data-tone={tone}
+      whileHover={reduce ? undefined : { scale: HOVER_SCALE }}
+      transition={press}
+      className={cn(badgeVariants({ tone }), className)}
+    >
       {children}
-    </span>
+    </motion.span>
   );
 }

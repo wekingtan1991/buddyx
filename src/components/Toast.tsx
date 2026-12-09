@@ -75,7 +75,7 @@ export function Toast({
           type="button"
           onClick={onDismiss}
           aria-label={dismissLabel}
-          className="shrink-0 rounded px-1 py-0.5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
+          className="shrink-0 rounded px-1 py-0.5 transition-colors duration-[var(--motion-fast)] hover:underline motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
         >
           <X size={14} strokeWidth={2} aria-hidden="true" />
         </button>

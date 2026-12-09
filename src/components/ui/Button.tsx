@@ -1,13 +1,21 @@
+import { Button as AnimateButton } from "@animate-ui/react/primitives/buttons/button";
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
+import type { HTMLMotionProps } from "motion/react";
+import type { ReactNode, Ref } from "react";
 
 import { cn } from "../../lib/utils";
+import { HOVER_SCALE, TAP_SCALE } from "./motion";
 
 /**
- * shadcn 形态的 Button（Radix 无关，纯语义按钮；Stage 4 再换 Animate UI 库版）。
+ * 票 #243：Button 直接用 Animate UI 库版（`@animate-ui/react/primitives/buttons/button`）。
  *
- * 变体名沿用旧基元（primary / secondary / ghost / quiet / danger），颜色只引用
- * Linear 令牌；焦点环与 reduced-motion 降级在这里统一，消费方不再各写一份。
+ * 库版只认 `HTMLMotionProps<'button'>`，没有 variant / size——所以视觉仍由本文件的
+ * cva 生成 className 传进去，调用点一个字都不用改（票面原写「调用点补 className」，
+ * 实际把 cva 留在封装里更省且不会飘；PR 已登记）。库自带 `hoverScale/tapScale`
+ * spring 与 `prefers-reduced-motion` 降级，这里只把幅度按规格 0003 §4 校正。
+ *
+ * **坑**：库版会往元素写 inline `transform`，调用点不能再靠 `-translate-y-1/2`
+ * 这类 transform 工具类定位（会打架），改用 margin / 布局居中。
  */
 export const buttonVariants = cva(
   "inline-flex items-center justify-center gap-1 rounded-md border text-meta font-medium transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-40",
@@ -37,7 +45,7 @@ export const buttonVariants = cva(
 );
 
 export interface ButtonProps
-  extends ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
+  extends Omit<HTMLMotionProps<"button">, "ref">, VariantProps<typeof buttonVariants> {
   children?: ReactNode;
   /** React 19 起 ref 可当普通 prop 透传；标签条按焦点落点聚焦「新建」时用它。 */
   ref?: Ref<HTMLButtonElement>;
@@ -53,14 +61,16 @@ export function Button({
   ...rest
 }: ButtonProps) {
   return (
-    <button
+    <AnimateButton
       {...rest}
       ref={ref}
       type={type}
+      hoverScale={HOVER_SCALE}
+      tapScale={TAP_SCALE}
       className={cn(buttonVariants({ variant, size }), className)}
     >
       {children}
-    </button>
+    </AnimateButton>
   );
 }
 
@@ -72,7 +82,7 @@ export interface IconButtonProps extends Omit<ButtonProps, "children" | "aria-la
   children: ReactNode;
 }
 
-/** 纯图标按钮 = shadcn Button 的 icon 尺寸 + 必填可访问名称。 */
+/** 纯图标按钮 = 库版 Button 的 icon 尺寸 + 必填可访问名称。 */
 export function IconButton({
   label,
   pressed,
