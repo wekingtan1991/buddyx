@@ -207,8 +207,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      # harness 自建 CDP 测试二进制与 typical-1000 夹具（缺省就地生成），
-      # 观测模式跑完全部 smoke 后附加帧率探针，超预算只写 warnings 不判红。
+      # harness 只消费测试二进制不构建：先出发布形态，再烘焙 CDP 测试二进制
+      # （首跑缺这两步被「找不到发布二进制」拦下——票 #245 补记）。
+      - run: pnpm tauri build --no-bundle
+      - run: node tools/ui-e2e/build-cdp-bin.mjs
+
+      # typical-1000 夹具缺省就地生成；观测模式跑完全部 smoke 后附加帧率探针，
+      # 超预算只写 warnings 不判红。
       - name: 帧率观测（1000 项 + 动画全开，非阻塞）
         shell: pwsh
         run: |
