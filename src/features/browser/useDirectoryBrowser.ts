@@ -209,6 +209,17 @@ export interface PermanentDeletePrompt {
   medium: DeleteProbe["medium"];
 }
 
+/**
+ * 待确认的外链打开（`.url` 快捷方式，票 #234）：自绘确认框替代
+ * window.confirm。请求原样保留，确认后带 allowExternal 重发；拒绝停在原地。
+ */
+export interface ExternalLinkPrompt {
+  target: DirTarget;
+  entry: { id: string; name: string };
+  /** 后端解析出的目标 URL；确认框里完整可见（coding-standards §6）。 */
+  url: string;
+}
+
 export interface BrowserController {
   state: BrowserState;
   target: DirTarget | null;
@@ -293,6 +304,12 @@ export interface BrowserController {
   confirmPermanentDelete: () => Promise<void>;
   /** 取消强确认：不删除任何东西。 */
   cancelPermanentDelete: () => void;
+  /** 待确认的外链打开（`.url`，票 #234）；非 null 时 Application 应弹确认框。 */
+  externalConfirmPrompt: ExternalLinkPrompt | null;
+  /** 用户在确认框里点了确认：带 allowExternal 重发。 */
+  confirmExternalOpen: () => void;
+  /** 拒绝外链：停在原地，不重发。 */
+  cancelExternalOpen: () => void;
   /** 删除选中条目到回收站（Del）。 */
   deleteSelection: () => Promise<void>;
   /** 进入内联重命名（F2，仅单选）。 */
@@ -567,6 +584,9 @@ export function useDirectoryBrowser(
   const prevRevealRef = useRef<string | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
   const [permanentDeletePrompt, setPermanentDeletePrompt] = useState<PermanentDeletePrompt | null>(
+    null,
+  );
+  const [externalConfirmPrompt, setExternalConfirmPrompt] = useState<ExternalLinkPrompt | null>(
     null,
   );
   const activeId = tabsState.activeId;
@@ -1343,18 +1363,20 @@ export function useDirectoryBrowser(
               showNotice("ipc.open.needsDownload", [], []);
               break;
             case "needsExternalConfirm":
-              // `.url` 外链两阶段确认（coding-standards §6）：确认框带目标
-              // 预览；拒绝停在原地，确认后带 allowExternal 重发。
-              if (!window.confirm(t("ipc.open.externalConfirm", { url: outcome.url ?? "" }))) {
-                return;
-              }
-              void client.openEntry({ ...payload, allowExternal: true }).catch(reportError);
+              // `.url` 外链两阶段确认（coding-standards §6）：自绘确认框带
+              // 目标预览（票 #234）；拒绝停在原地，确认后带 allowExternal
+              // 重发（confirmExternalOpen）。控制器只登记意图，不弹系统框。
+              setExternalConfirmPrompt({
+                target: tabTarget,
+                entry: payload.entry,
+                url: outcome.url ?? "",
+              });
               break;
           }
         })
         .catch(reportError);
     },
-    [client, dispatchAt, reportError, showNotice, t],
+    [client, dispatchAt, reportError, showNotice],
   );
 
   const openIndex = useCallback(
@@ -1877,6 +1899,23 @@ export function useDirectoryBrowser(
     }
     setPermanentDeletePrompt(null);
   }, [permanentDeletePrompt, releaseInFlight]);
+
+  /** 外链确认（票 #234）：按登记的请求原样重发，只多带 allowExternal。 */
+  const confirmExternalOpen = useCallback(() => {
+    const pending = externalConfirmPrompt;
+    setExternalConfirmPrompt(null);
+    if (!pending) {
+      return;
+    }
+    void client
+      .openEntry({ target: pending.target, entry: pending.entry, allowExternal: true })
+      .catch(reportError);
+  }, [client, externalConfirmPrompt, reportError]);
+
+  const cancelExternalOpen = useCallback(() => {
+    // 拒绝外链：停在原地。登记的意图直接作废，同一文件可再次发起。
+    setExternalConfirmPrompt(null);
+  }, []);
 
   const beginRename = useCallback(() => {
     const currentState = stateRef.current;
@@ -2667,6 +2706,9 @@ export function useDirectoryBrowser(
     permanentDeletePrompt,
     confirmPermanentDelete,
     cancelPermanentDelete,
+    externalConfirmPrompt,
+    confirmExternalOpen,
+    cancelExternalOpen,
     deleteSelection,
     beginRename,
     commitRename,

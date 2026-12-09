@@ -11,6 +11,7 @@ import {
 } from "./components/ContextMenu";
 import { FileGrid, DEFAULT_GRID_COLUMNS } from "./components/FileGrid";
 import { FileList } from "./components/FileList";
+import { ExternalLinkConfirmDialog } from "./components/ExternalLinkConfirmDialog";
 import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
@@ -252,6 +253,7 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
         updateFlow.open ||
         browser.conflictPrompt ||
         browser.permanentDeletePrompt ||
+        browser.externalConfirmPrompt ||
         contextMenu
       ) {
         return;
@@ -580,6 +582,14 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           medium={browser.permanentDeletePrompt.medium}
           onConfirm={() => void browser.confirmPermanentDelete()}
           onCancel={browser.cancelPermanentDelete}
+        />
+      ) : null}
+
+      {browser.externalConfirmPrompt ? (
+        <ExternalLinkConfirmDialog
+          url={browser.externalConfirmPrompt.url}
+          onConfirm={() => void browser.confirmExternalOpen()}
+          onCancel={browser.cancelExternalOpen}
         />
       ) : null}
 

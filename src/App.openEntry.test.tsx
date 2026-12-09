@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import type { OpenOutcome } from "./ipc/contract";
 import { createBrowserStub, type StubIpcClient } from "./test/browserStub";
 
 /**
@@ -144,37 +145,58 @@ describe("文件打开（票 188）", () => {
     expect(await screen.findByText("这是云占位文件，先下载后才能打开。")).toBeDefined();
   });
 
-  describe(".url 外链两阶段确认", () => {
-    it.each([
-      [true, "确认后带 allowExternal 重发"],
-      [false, "拒绝就停在原地"],
-    ])("window.confirm = %s：%s", async (confirmed) => {
-      const client = await mount();
-      client.openOutcomes = [
-        { result: "needsExternalConfirm", url: "https://example.com/handbook" },
-      ];
-      const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(confirmed);
+  describe(".url 外链两阶段确认（票 #234：自绘对话框）", () => {
+    const EXTERNAL: OpenOutcome = {
+      result: "needsExternalConfirm",
+      url: "https://example.com/handbook",
+    };
 
+    async function openConfirmDialog(): Promise<StubIpcClient> {
+      const client = await mount();
+      client.openOutcomes = [EXTERNAL];
       fireEvent.doubleClick(row("a.txt"));
       await flush();
+      // 确认框带目标预览（coding-standards §6），URL 完整可见。
+      expect(await screen.findByText("https://example.com/handbook")).toBeDefined();
+      return client;
+    }
 
-      // 确认框带目标预览（coding-standards §6）。
-      expect(confirmSpy).toHaveBeenCalledTimes(1);
-      const [message] = confirmSpy.mock.calls[0] as unknown as [string];
-      expect(message).toContain("https://example.com/handbook");
+    it("确认后带 allowExternal 重发，对话框收起", async () => {
+      const client = await openConfirmDialog();
 
-      if (confirmed) {
-        expect(client.openRequests).toEqual([
-          { target: USERS, entry: { id: "file-a", name: "a.txt" } },
-          {
-            target: USERS,
-            entry: { id: "file-a", name: "a.txt" },
-            allowExternal: true,
-          },
-        ]);
-      } else {
-        expect(client.openRequests).toHaveLength(1);
-      }
+      fireEvent.click(screen.getByRole("button", { name: "确认打开" }));
+      await flush();
+
+      expect(client.openRequests).toEqual([
+        { target: USERS, entry: { id: "file-a", name: "a.txt" } },
+        {
+          target: USERS,
+          entry: { id: "file-a", name: "a.txt" },
+          allowExternal: true,
+        },
+      ]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("拒绝就停在原地，不重发", async () => {
+      const client = await openConfirmDialog();
+
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      await flush();
+
+      expect(client.openRequests).toHaveLength(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("Esc 等同拒绝", async () => {
+      const client = await openConfirmDialog();
+      const dialog = screen.getByRole("dialog");
+
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await flush();
+
+      expect(client.openRequests).toHaveLength(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 });
