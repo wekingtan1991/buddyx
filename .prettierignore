@@ -17,6 +17,9 @@ src-tauri/tests/fixtures/
 # 一次性脚本与发布 payload
 .scratch/
 
+# Agent 会话的一次性脚本目录（与 .scratch 同义，eslint.config.js 已同等忽略）
+.box-agent-scratch/
+
 # 独立设计稿原型（不在应用构建图里）
 design-lab/
 

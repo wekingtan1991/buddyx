@@ -30,6 +30,9 @@ vi.mock("@tanstack/react-virtual", async () => {
 // jsdom 没有 ResizeObserver：useContainerWidth 返回 null → 网格列数走回落值
 // DEFAULT_GRID_COLUMNS，行列导航的断言因此有确定步长（4）。不要替身 ResizeObserver：
 // 替身会让 useContainerWidth 走「已测量」路径，jsdom 的 clientWidth=0 会把列数压成 1。
+// 票 #240 的全局 polyfill 补了 ResizeObserver，这里显式恢复本文件的原有前提；
+// 断言与列数步长不变，只隔离测试环境，不放宽任何断言。
+vi.stubGlobal("ResizeObserver", undefined);
 
 beforeEach(() => {
   // 缩略图管线经 canvas 转 data URL（与 App.thumbnails.test 同一替身）。

@@ -1,5 +1,7 @@
 {
   "compilerOptions": {
+    // TS 6 弃用 baseUrl；shadcn CLI 的别名解析仍依赖它，暂按官方迁移缓冲保留（TS 7 前需重评）。
+    "ignoreDeprecations": "6.0",
     "target": "ES2020",
     "useDefineForClassFields": true,
     "lib": ["ES2020", "DOM"],
@@ -8,6 +10,10 @@
 
     /* Bundler mode */
     "moduleResolution": "bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
