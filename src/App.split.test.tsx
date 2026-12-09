@@ -882,3 +882,36 @@ describe("核心分页口径的图标开关", () => {
     await waitFor(() => expect(client.iconRequests.length).toBeGreaterThan(0));
   });
 });
+
+describe("单栏 / 分屏的面板关联（票 #254）", () => {
+  it("单栏态只有一个面板，按活动 trigger 命名", async () => {
+    await mount();
+
+    const panels = screen.getAllByRole("tabpanel");
+    expect(panels).toHaveLength(1);
+    expect(panels[0]?.getAttribute("aria-labelledby")).toBe(
+      screen.getAllByRole("tab")[0]?.getAttribute("id"),
+    );
+  });
+
+  it("分屏态每栏是独立 tabpanel：按栏头命名，不声称 tablist", async () => {
+    await mount();
+    fireEvent.keyDown(window, { key: "t", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+
+    // 分屏态没有标签条，也就没有 tablist 可声称。
+    expect(screen.queryAllByRole("tablist")).toHaveLength(0);
+
+    const panels = screen.getAllByRole("tabpanel");
+    expect(panels).toHaveLength(2);
+    const labelledBy = panels.map((panel) => panel.getAttribute("aria-labelledby"));
+    // 每栏指自己的栏头，不是同一个 id。
+    expect(new Set(labelledBy).size).toBe(2);
+    for (const id of labelledBy) {
+      const header = document.getElementById(id ?? "");
+      expect(header).not.toBeNull();
+      expect(header?.textContent).toContain("栏");
+    }
+  });
+});

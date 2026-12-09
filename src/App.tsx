@@ -26,6 +26,7 @@ import { Toolbar } from "./components/Toolbar";
 import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { PaneDragProvider } from "./features/browser/paneDragContext";
+import { TAB_PANEL_ID, tabTriggerId } from "./features/browser/tabA11y";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
 import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { DEFAULT_LANGUAGE } from "./i18n";
@@ -524,26 +525,39 @@ function App({ client = ipcClient, initialPreferences, initialUpdateFailure }: A
                 thumbnailClearNonce={thumbnailClearNonce}
                 thumbnailReloadNonce={thumbnailReloadNonce}
               />
-            ) : viewMode === "grid" ? (
-              <FileGrid
-                pane={browser.panes[0]}
-                onContextMenuRequest={openContextMenu}
-                getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-                getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
-                thumbnailClearNonce={thumbnailClearNonce}
-                thumbnailReloadNonce={thumbnailReloadNonce}
-                onColumnsChange={handleGridColumnsChange}
-              />
             ) : (
-              <FileList
-                pane={browser.panes[0]}
-                onContextMenuRequest={openContextMenu}
-                getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-                getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
-                thumbnailsEnabled={entryThumbnailsEnabled}
-                thumbnailClearNonce={thumbnailClearNonce}
-                thumbnailReloadNonce={thumbnailReloadNonce}
-              />
+              // 单栏态：一个标签条 + 一个面板（票 #254）。面板的 aria-labelledby
+              // 指活动标签的 trigger；换标签只换 pane 内容，面板本身不重挂载。
+              <div
+                role="tabpanel"
+                id={TAB_PANEL_ID}
+                aria-labelledby={
+                  browser.activeTabId ? tabTriggerId(browser.activeTabId) : undefined
+                }
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                {viewMode === "grid" ? (
+                  <FileGrid
+                    pane={browser.panes[0]}
+                    onContextMenuRequest={openContextMenu}
+                    getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+                    getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
+                    thumbnailClearNonce={thumbnailClearNonce}
+                    thumbnailReloadNonce={thumbnailReloadNonce}
+                    onColumnsChange={handleGridColumnsChange}
+                  />
+                ) : (
+                  <FileList
+                    pane={browser.panes[0]}
+                    onContextMenuRequest={openContextMenu}
+                    getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
+                    getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
+                    thumbnailsEnabled={entryThumbnailsEnabled}
+                    thumbnailClearNonce={thumbnailClearNonce}
+                    thumbnailReloadNonce={thumbnailReloadNonce}
+                  />
+                )}
+              </div>
             )}
             <StatusBar controller={browser} />
           </div>

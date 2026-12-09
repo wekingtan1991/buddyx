@@ -14,6 +14,7 @@ import { Input } from "./components/ui/Input";
 import { Kbd } from "./components/ui/Kbd";
 import { Progress } from "./components/ui/Progress";
 import { Toolbar, ToolbarSeparator } from "./components/ui/Toolbar";
+import { TAB_PANEL_ID, tabTriggerId } from "./features/browser/tabA11y";
 
 afterEach(cleanup);
 
@@ -181,31 +182,101 @@ describe("标签条（自绘 roving tablist）", () => {
       { id: "two", label: "二" },
     ].map((tab) => ({ ...tab, active: tab.id === active }));
     return (
+      <>
+        <TabStrip
+          tabs={tabs}
+          onActivate={setActive}
+          onClose={() => undefined}
+          onNew={() => undefined}
+        />
+        {/* 面板由 App 摆位，这里按同一 id 约定复刻一个，验证 trigger ↔ 面板关联。 */}
+        <div role="tabpanel" id={TAB_PANEL_ID} aria-labelledby={tabTriggerId(active)} />
+      </>
+    );
+  }
+
+  function ClosableHarness() {
+    const [tabs, setTabs] = useState([
+      { id: "one", label: "一" },
+      { id: "two", label: "二" },
+      { id: "three", label: "三" },
+    ]);
+    return (
       <TabStrip
-        tabs={tabs}
-        onActivate={setActive}
-        onClose={() => undefined}
+        tabs={tabs.map((tab, index) => ({ ...tab, active: index === 0 }))}
+        onActivate={() => undefined}
+        onClose={(id) => setTabs((current) => current.filter((tab) => tab.id !== id))}
         onNew={() => undefined}
       />
     );
   }
 
-  it("方向键在标签间移动并同步 aria-selected 与 roving tabindex", async () => {
+  it("方向键在标签间移动并同步 aria-selected / data-state / roving tabindex", async () => {
     render(<Harness />);
 
     const [first, second] = screen.getAllByRole("tab");
     first.focus();
     expect(first.getAttribute("aria-selected")).toBe("true");
+    // 样式语汇走 data-state（票 #254 对齐 shadcn Tabs），语义仍留 aria-selected。
+    expect(first.getAttribute("data-state")).toBe("active");
+    expect(second.getAttribute("data-state")).toBe("inactive");
     expect(first.getAttribute("tabindex")).toBe("0");
     expect(second.getAttribute("tabindex")).toBe("-1");
 
     fireEvent.keyDown(first, { key: "ArrowRight" });
     await waitFor(() => expect(second.getAttribute("aria-selected")).toBe("true"));
+    expect(second.getAttribute("data-state")).toBe("active");
     expect(document.activeElement).toBe(second);
     expect(second.getAttribute("tabindex")).toBe("0");
 
     fireEvent.keyDown(second, { key: "Home" });
     await waitFor(() => expect(first.getAttribute("aria-selected")).toBe("true"));
     expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: "End" });
+    await waitFor(() => expect(second.getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("trigger 的 aria-controls 指向面板，面板按活动 trigger 命名", async () => {
+    render(<Harness />);
+
+    const [first, second] = screen.getAllByRole("tab");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.getAttribute("id")).toBe(TAB_PANEL_ID);
+    expect(first.getAttribute("aria-controls")).toBe(TAB_PANEL_ID);
+    // 非活动标签不声称控制一个不存在的面板（单栏态只有一个面板）。
+    expect(second.getAttribute("aria-controls")).toBeNull();
+    expect(panel.getAttribute("aria-labelledby")).toBe(first.getAttribute("id"));
+
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    await waitFor(() =>
+      expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+        second.getAttribute("id"),
+      ),
+    );
+  });
+
+  it("关闭后焦点落点：右邻 → 左邻 → 「新建标签」按钮", async () => {
+    const user = userEvent.setup();
+    render(<ClosableHarness />);
+
+    // 关中间那个 → 右邻（三）。
+    await user.click(screen.getByRole("button", { name: /关闭 二/ }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "三" })),
+    );
+
+    // 只剩一、三：关尾部的三 → 左邻（一）。
+    await user.click(screen.getByRole("button", { name: /关闭 三/ }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "一" })),
+    );
+
+    // 关掉最后一个 → 「新建标签」按钮，标签条不空悬无落点。
+    await user.click(screen.getByRole("button", { name: /关闭 一/ }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /新建标签/ })),
+    );
   });
 });
