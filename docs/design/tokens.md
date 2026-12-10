@@ -1,5 +1,8 @@
 # 暖纸主题令牌（入库摘录）
 
+> **⚠️ 已废弃（2026-12-09）**：暖纸基准已被 [规格 0003](../specs/0003-Linear视觉基准与shadcn迁移.md) 与
+> [ADR-0009](../adr/0009-视觉基准与交互技术栈.md)（Linear 暗色单一主题）取代，本文件仅作历史追溯，
+> **不要按本文件实现**；现行令牌见 `src/App.css` 的 `@theme` 块（Linear 基准，票 #241）。
 > 本文件由 `node tools/design/ingest.mjs` 从 `design-lab/src/styles.css` 的 `[data-theme="paper"]` 块
 > 与 `src/App.css` 的 `@theme` / `@media (prefers-color-scheme: dark)` 块生成。
 > **不要手改本文件**；design-lab 源码不入库，改稿后重跑脚本。
