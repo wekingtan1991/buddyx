@@ -70,4 +70,44 @@ describe("可见窗口取图（票 #14）", () => {
     await waitFor(() => expect(getEntryIcon).toHaveBeenCalledWith("a1b2c3d4e5f60718"));
     expect(getEntryIcon.mock.calls[0]).toHaveLength(1);
   });
+
+  it("降级结果释放 id，重新滚到时能再取一次（票 #142）", async () => {
+    let callCount = 0;
+    const getEntryIcon = vi.fn((entryId: string): Promise<EntryIcon> => {
+      callCount += 1;
+      // 第一次降级，第二次给真图标。
+      return Promise.resolve(
+        callCount === 1
+          ? { entryId, width: 0, height: 0, rgba: [], isFallback: true }
+          : shellIcon(entryId),
+      );
+    });
+    const { rerender } = renderHook(
+      ({ ids }: { ids: string[] }) => useEntryIcons(getEntryIcon, ids),
+      { initialProps: { ids: ["retry-me"] } },
+    );
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledTimes(1));
+
+    // 滚出再滚回：降级 id 必须已从 requestedRef 释放，因此会再次请求。
+    rerender({ ids: [] });
+    rerender({ ids: ["retry-me"] });
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledTimes(2));
+  });
+
+  it("展示表淘汰 oldest 时同步释放 id，滚回来能重新取图（票 #142）", async () => {
+    const getEntryIcon = vi.fn((entryId: string) => Promise.resolve(shellIcon(entryId)));
+    // 超过 ICON_DISPLAY_CAPACITY（512）就会淘汰最旧的 id。
+    const many = Array.from({ length: 514 }, (_, index) => `id-${index}`);
+    const { rerender } = renderHook(
+      ({ ids }: { ids: string[] }) => useEntryIcons(getEntryIcon, ids),
+      { initialProps: { ids: many } },
+    );
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledTimes(514));
+
+    // 滚回被淘汰的 id-0：若淘汰时没同步删 requestedRef，这里会被短路。
+    rerender({ ids: ["id-0"] });
+    await waitFor(() =>
+      expect(getEntryIcon.mock.calls.filter(([id]) => id === "id-0").length).toBe(2),
+    );
+  });
 });

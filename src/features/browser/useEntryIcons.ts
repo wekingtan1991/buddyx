@@ -5,8 +5,16 @@ import type { EntryIcon } from "../../ipc/contract";
 /** 解码位图展示表上限：只覆盖可见窗口附近，离屏 id 不参与渲染。 */
 const ICON_DISPLAY_CAPACITY = 512;
 
-/** 已请求 id 的内存上限，防止长时间滚动后字符串集合无限增长。 */
-const ICON_REQUESTED_CAPACITY = 4096;
+/**
+ * 已请求 id 的兜底上限，与后端 `contract::ICON_REGISTRY_CAPACITY`（2048，
+ * 8 页 × 200 + 余量）对齐——票 #142。
+ *
+ * 正常路径下 requestedRef 随展示表淘汰同步收缩，涨不到这里；此上限只防异常。
+ * 若它大于后端登记表容量，滚过 2048 个 id 后后端已淘汰路径，前端却因 id
+ * 仍在集合里跳过请求 → 永久字形。这里不是 IPC 契约字段，只是前端内存表口径，
+ * 因此不进 `ipc/contract.ts`（该文件每个导出都要求 Rust 权威对应物）。
+ */
+const ICON_REQUESTED_CAPACITY = 2048;
 
 /** entryId → PNG data URL；取图失败或降级时表里没有该 id，渲染类型映射字形。 */
 export type EntryIconUrls = ReadonlyMap<string, string>;
@@ -42,6 +50,9 @@ export function useEntryIcons(
         .then((icon) => {
           const url = iconToDataUrl(icon);
           if (url === null) {
+            // 降级结果给一次性重试窗口（票 #142）：释放 id，否则它永远粘在
+            // requestedRef 里，滚回来被「已请求」短路，永久停在类型字形。
+            requestedRef.current.delete(id);
             return;
           }
           setFetched((previous) => {
@@ -52,6 +63,9 @@ export function useEntryIcons(
                 break;
               }
               next.delete(oldest);
+              // 展示表淘汰与 requestedRef 必须同步（票 #142）：否则 URL 没了
+              // 但 id 仍被当作「已请求」，滚回来跳过取图 → 永久字形。
+              requestedRef.current.delete(oldest);
             }
             next.set(id, url);
             return next;
