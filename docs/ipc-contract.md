@@ -33,7 +33,7 @@
 | `probe_conflicts`            | 提交前只读探测同名冲突 + 目标介质，返回 `ConflictProbe`                                             |
 | `start_file_operation`       | 提交带冲突策略的复制/移动 Transaction，后台执行，立即回执                                           |
 | `cancel_file_operation`      | 按 operationId 置取消标志，在下一个条目边界生效                                                     |
-| `get_operation_progress`     | 查询最近一次进度快照；已结束的 id 返回 `null`                                                       |
+| `get_operation_progress`     | 查询最近一次进度快照；终态保留 30s 供事件丢失对账，超期或未知 id 返回 `null`                        |
 | `drop_paths`                 | 拖入落盘（票 #206）：句柄清单在 Rust 反查回真实路径后走既有复制/移动管线，立即回执                  |
 | `start_drag`                 | 对外拖出（票 #205）：源选择交给 Rust 的 OLE 拖出（独立 STA 线程，恒声明 COPY），立即回执            |
 | `copy_entries_to_clipboard`  | 源选择写 OS 剪贴板（票 #205，Ctrl+C 键盘等价）；`osClipboard=false` 表示系统剪贴板写入失败          |
@@ -177,5 +177,11 @@
 - **文件操作只传逻辑目标**：`FileOperationRequest` 带 source / destination 两个 `DirTarget` 与条目 `{id, name}`（或等价的视图行号区间，见「选区意图（票 #33）」）。`name` 是后端下发的**单个名称片段**（不是路径），后端用 `validate_segment` 校验后拼路径；前端不知道文件在哪。
 - **条目 id 验伪（无会话状态）**：id 是「根 + 片段 + 名称 + 种类」的确定性哈希（`fs/listing.rs::mint_entry_id`）。变更请求由后端按**磁盘真实种类**重算 id 比对：与重算值不符判 `CONTRACT_VIOLATION`（`ipc.error.entryMismatch`），条目已不在盘上判 `NOT_FOUND`（`ipc.error.entryHandleExpired`），前端重新枚举即可。原「句柄注册表」（FIFO 容量 2 万）已于 2026-11-30 退役——10 万目录的全量扫描会把注册表冲到只剩尾部，前段条目永远不可操作。
 - **进度事件**：`buddyx://operation-progress` 下发 `OperationProgress`；与 `get_operation_progress` 共用同一形状。错误分类 `FailureKind` 与 i18n key 都在契约里，失败记录**不带路径**（占用进程只给可执行文件名）。
+- **失败明细有界**（票 #140）：`OperationProgress.failures` 最多 `MAX_PROGRESS_FAILURES = 200` 条，
+  `failed` 仍是全部失败条目数；前端用 `failed - failures.length` 显示「另有 N 项」，面板自身也按
+  同一上限截断渲染。契约形状未变，快照夹具无需改动。
+- **终态事件丢失兜底**（票 #140）：终态快照在后端登记表保留 30s（下次登记/查询时清理过期的），
+  前端订阅正常时也每 10s 对账一次进行中的操作。事件丢一条不会让指纹永久占用；超期后
+  `get_operation_progress` 才返回 `null`。
 - **监听事件**：`buddyx://directory-changed` 下发 `DirectoryChange`，同样只有逻辑目标；`contract_snapshot.rs` 有测试守「不带 path / 不带盘符」。
 - **Transaction 状态**：部分成功+部分跳过为 `partiallyCompleted`（ADR-0003）；撤销栈归属与语义见「撤销与变更（票 #11）」，事件只承担进度与终态。

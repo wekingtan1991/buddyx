@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 // 控制器用 useTranslation 取本地化文案，测试里先初始化 i18n 实例。
 import "../../i18n";
+import type { OperationProgress } from "../../ipc/contract";
 import { createBrowserStub } from "../../test/browserStub";
 import { useDirectoryBrowser, type KeyboardCommandEvent } from "./useDirectoryBrowser";
 
@@ -17,6 +18,24 @@ function key(value: string, init: Partial<KeyboardCommandEvent> = {}): KeyboardC
     target: null,
     preventDefault: () => undefined,
     ...init,
+  };
+}
+
+function progressSnapshot(
+  operationId: string,
+  state: OperationProgress["state"],
+  completed: number,
+): OperationProgress {
+  return {
+    operationId,
+    kind: "copy",
+    state,
+    completed,
+    failed: 0,
+    total: 1,
+    currentName: state === "running" ? "a.txt" : "",
+    failures: [],
+    undoDegraded: false,
   };
 }
 
@@ -296,6 +315,90 @@ describe("浏览控制器的文件操作", () => {
 
     await waitFor(() => {
       expect(client.operations).toHaveLength(1);
+    });
+  });
+
+  it("终态事件丢失时低频对账收口并释放载荷指纹（票 #140）", async () => {
+    const { client, result } = await mountBrowser();
+    // waitFor 内部也用 setInterval；只收 10s 那一路，避免抓到别的回调。
+    const intervals: { callback: () => void; delay?: number }[] = [];
+    const intervalSpy = vi.spyOn(window, "setInterval").mockImplementation((callback, delay) => {
+      intervals.push({ callback: callback as () => void, delay });
+      return 1 as unknown as ReturnType<typeof window.setInterval>;
+    });
+
+    try {
+      act(() => {
+        result.current.onKeyDown(key("ArrowDown"));
+      });
+      act(() => {
+        result.current.onKeyDown(key("c", { ctrlKey: true }));
+      });
+      act(() => {
+        result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+      });
+      await waitFor(() => {
+        expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+      });
+      await act(async () => {
+        await result.current.pasteIntoCurrent();
+      });
+      const operationId = client.operations[0]?.operationId ?? "";
+      expect(operationId).not.toBe("");
+
+      act(() => {
+        client.progressListener?.(progressSnapshot(operationId, "running", 0));
+      });
+      await waitFor(() => {
+        expect(result.current.operation?.state).toBe("running");
+      });
+      const reconcile = [...intervals].reverse().find((entry) => entry.delay === 10_000)?.callback;
+      expect(reconcile).toBeDefined();
+      // waitFor 自己也用 setInterval 轮询；拿到回调就还回真实实现。
+      intervalSpy.mockRestore();
+
+      // 终态事件没到，但后端登记表里留着快照：下一轮对账应当把它捞回来。
+      client.progressSnapshots.set(operationId, progressSnapshot(operationId, "completed", 1));
+      await act(async () => {
+        reconcile?.();
+        await Promise.resolve();
+      });
+      expect(client.progressQueries).toContain(operationId);
+      await waitFor(() => {
+        expect(result.current.operation?.state).toBe("completed");
+      });
+    } finally {
+      intervalSpy.mockRestore();
+    }
+
+    // 复制粘贴会清空剪贴板，改用同载荷的跨栏拖入验证指纹确已释放。
+    act(() => {
+      result.current.newTab();
+    });
+    await waitFor(() => {
+      expect(result.current.tabs).toHaveLength(2);
+    });
+    const tabs = result.current.tabs.map((tab) => tab.id);
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users"]);
+    });
+    act(() => {
+      result.current.dropIntoPane(
+        tabs[0] ?? "",
+        {
+          sourceTabId: tabs[1] ?? "",
+          source: { rootId: "drive-c", segments: ["Users"] },
+          entries: [{ id: "file-a", name: "a.txt" }],
+          range: null,
+        },
+        "copy",
+      );
+    });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(2);
     });
   });
 

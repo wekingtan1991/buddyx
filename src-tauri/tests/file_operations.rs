@@ -6,7 +6,8 @@
 use std::sync::atomic::AtomicBool;
 
 use buddyx_lib::contract::{
-    ConflictPolicy, EntryKind, FailureKind, OperationKind, OperationProgress, TransactionState,
+    ConflictPolicy, EntryKind, FailureKind, MAX_PROGRESS_FAILURES, OperationKind,
+    OperationProgress, TransactionState,
 };
 use buddyx_lib::fs::operations::{self, OverwriteBackup, ResolvedEntry};
 use buddyx_lib::fs::staging::StagingArea;
@@ -352,5 +353,45 @@ fn read_only_destination_is_skipped_and_summarized() {
         progress.completed + progress.failed,
         progress.total,
         "成功与跳过之和必须等于总数"
+    );
+}
+
+#[test]
+fn failure_details_are_capped_while_failed_counts_every_entry() {
+    const TOTAL: u32 = MAX_PROGRESS_FAILURES as u32 + 7;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let entries: Vec<_> = (0..TOTAL)
+        .map(|index| {
+            entry(
+                &format!("missing-{index}.txt"),
+                EntryKind::File,
+                &source,
+                &destination,
+            )
+        })
+        .collect();
+
+    let progress = run(
+        &dir,
+        "op-capped-failures",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+    );
+
+    assert_eq!(progress.state, TransactionState::Failed);
+    assert_eq!(progress.failed, TOTAL, "计数必须是全量失败条目数");
+    assert_eq!(
+        progress.failures.len(),
+        MAX_PROGRESS_FAILURES,
+        "明细只能保留前 200 条"
+    );
+    let json = serde_json::to_string(&progress).expect("快照必须可序列化");
+    assert!(
+        json.len() < 64 * 1024,
+        "终态快照不得随失败数线性膨胀（实际 {} 字节）",
+        json.len()
     );
 }

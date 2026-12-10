@@ -421,8 +421,17 @@ interface PendingRefresh {
   dirty: boolean;
 }
 
-/** 进度订阅不可用时的对账间隔（票 #34）；事件通道正常时不轮询。 */
+/** 进度订阅不可用时的对账间隔（票 #34）。 */
 const PROGRESS_POLL_INTERVAL_MS = 1_500;
+
+/**
+ * 订阅正常时仍保留的低频对账间隔（票 #140）。
+ *
+ * 终态事件可能丢一条而订阅本身仍是好的：此时 `isInFlight` 指纹永不释放，
+ * 用户再按同样载荷会被当成重复提交。10s 远长于正常 emit，又足够在后端
+ * 30s 终态保留期内把漏掉的结束信号捞回来。
+ */
+const PROGRESS_RECONCILE_INTERVAL_MS = 10_000;
 
 /** 面板最多同时保留的进度项；超限只淘汰已结束的项，绝不丢可取消的操作。 */
 const MAX_TRACKED_OPERATIONS = 8;
@@ -988,7 +997,7 @@ export function useDirectoryBrowser(
     [operations],
   );
 
-  /** 对账所有未终结的操作；订阅正常时不会走到这里。 */
+  /** 对账所有未终结的操作；订阅好/坏都走这里，只是周期不同。 */
   const reconcilePendingOperations = useCallback(() => {
     for (const progress of operationsRef.current.values()) {
       if (!isTerminalTransactionState(progress.state)) {
@@ -998,12 +1007,18 @@ export function useDirectoryBrowser(
   }, [reconcileOperation]);
 
   useEffect(() => {
-    if (!progressWatchFailed || pendingOperationCount === 0) {
+    if (pendingOperationCount === 0) {
       return;
     }
-    // 立即对一次，再按间隔补：新提交的操作不必等满一个周期才见到进度。
-    reconcilePendingOperations();
-    const timer = window.setInterval(reconcilePendingOperations, PROGRESS_POLL_INTERVAL_MS);
+    // 只有订阅已坏时才立即对账：健康路径下刚提交的操作后端还没快照，
+    // 立刻查一次会把它误判成「进度丢失」并抹掉 queued 状态（票 #140）。
+    if (progressWatchFailed) {
+      reconcilePendingOperations();
+    }
+    const interval = progressWatchFailed
+      ? PROGRESS_POLL_INTERVAL_MS
+      : PROGRESS_RECONCILE_INTERVAL_MS;
+    const timer = window.setInterval(reconcilePendingOperations, interval);
     return () => window.clearInterval(timer);
   }, [pendingOperationCount, progressWatchFailed, reconcilePendingOperations]);
 
