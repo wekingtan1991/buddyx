@@ -38,7 +38,7 @@ impl SettingsService {
         AppPreferences::from_store_value(self.store.get(PREFERENCES_KEY).as_ref())
     }
 
-    /// 写入全部五项偏好并立即落盘；写失败返回结构化错误（不含路径）。
+    /// 写入全部六项偏好并立即落盘；写失败返回结构化错误（不含路径）。
     pub fn update(&self, preferences: AppPreferences) -> Result<(), IpcError> {
         let value = serde_json::to_value(preferences).map_err(|error| {
             eprintln!("[buddyx][settings] 偏好序列化失败：{error}");
@@ -90,7 +90,7 @@ impl AppPreferences {
     /// 半个配置悄悄生效。这里是全局唯一解码入口，单测直接覆盖。
     ///
     /// 迁移（票 #244）：主题偏好已删除，旧配置的 `theme` 键在解码前剔除——
-    /// 否则 `deny_unknown_fields` 会让老用户整份偏好回默认，丢掉其余五项。
+    /// 否则 `deny_unknown_fields` 会让老用户整份偏好回默认，丢掉其余六项。
     pub fn from_store_value(value: Option<&JsonValue>) -> Self {
         value
             .and_then(|raw| {
@@ -174,6 +174,7 @@ mod tests {
             "language": "zh-CN",
             "sidebarVisible": true,
             "defaultView": "list",
+            "parallelCopy": false,
         });
         assert_eq!(
             AppPreferences::from_store_value(Some(&junk)),
@@ -187,6 +188,7 @@ mod tests {
             "language": "zh-CN",
             "sidebarVisible": true,
             "defaultView": "list",
+            "parallelCopy": false,
             "volume": 11,
         });
         assert_eq!(
@@ -201,6 +203,7 @@ mod tests {
             "language": "en-US",
             "sidebarVisible": false,
             "defaultView": "grid",
+            "parallelCopy": false,
             "tabs": ["tab-1"],
             "undoStack": [],
         });
@@ -213,7 +216,7 @@ mod tests {
 
     #[test]
     fn legacy_theme_key_is_stripped_and_other_fields_survive() {
-        // 旧版配置带 `theme`（票 #244 删除前写盘的形状）；其余五项必须原样保留。
+        // 旧版配置带 `theme`（票 #244 删除前写盘的形状）；其余偏好必须原样保留。
         let legacy = serde_json::json!({
             "theme": "dark",
             "density": "compact",
@@ -221,6 +224,7 @@ mod tests {
             "language": "en-US",
             "sidebarVisible": false,
             "defaultView": "grid",
+            "parallelCopy": false,
         });
         let expected = serde_json::json!({
             "density": "compact",
@@ -228,6 +232,7 @@ mod tests {
             "language": "en-US",
             "sidebarVisible": false,
             "defaultView": "grid",
+            "parallelCopy": false,
         });
         let decoded = AppPreferences::from_store_value(Some(&legacy));
         assert_eq!(
@@ -238,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn only_five_app_level_fields_are_persisted() {
+    fn only_app_level_fields_are_persisted() {
         let value = serde_json::to_value(AppPreferences::default()).expect("默认偏好必须可序列化");
         let keys: BTreeSet<&str> = value
             .as_object()
@@ -254,6 +259,7 @@ mod tests {
                 "language",
                 "sidebarVisible",
                 "defaultView",
+                "parallelCopy",
             ]),
             "新增持久字段必须先过「不是会话态」这一关"
         );
@@ -277,12 +283,13 @@ mod tests {
             "language": "en-US",
             "sidebarVisible": false,
             "defaultView": "grid",
+            "parallelCopy": true,
         });
         let decoded = AppPreferences::from_store_value(Some(&sample));
         assert_eq!(
             serde_json::to_value(decoded).expect("可序列化"),
             sample,
-            "写盘和读回必须是同一份五项偏好"
+            "写盘和读回必须是同一份偏好"
         );
     }
 }

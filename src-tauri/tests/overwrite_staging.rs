@@ -55,6 +55,7 @@ fn run_overwrite(
         &AtomicBool::new(false),
         OverwriteBackup::staged(staging),
         &overwrite_policy(),
+        false,
         |_| {},
     )
 }
@@ -126,6 +127,7 @@ fn overwriting_without_backup_replaces_the_file_and_degrades_undo() {
         &AtomicBool::new(false),
         OverwriteBackup::direct(&staging),
         &overwrite_policy(),
+        false,
         |_| {},
     );
 
@@ -372,6 +374,7 @@ fn overwriting_more_items_than_the_limit_degrades_the_whole_step() {
         &AtomicBool::new(false),
         OverwriteBackup::staged(&staging),
         &overwrite_policy(),
+        false,
         |_| {},
     );
 
@@ -435,6 +438,7 @@ fn cancelling_after_staging_restores_the_old_file() {
         &cancel,
         OverwriteBackup::staged(&staging),
         &overwrite_policy(),
+        false,
         |snapshot| {
             // 条目开始上报时置取消：旧文件已暂存、新文件还没开始写。
             if !snapshot.current_name.is_empty() {

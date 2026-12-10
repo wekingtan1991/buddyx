@@ -71,6 +71,7 @@ pub async fn drop_paths(
     window: Window,
     app: AppHandle,
     state: State<'_, AppState>,
+    settings: State<'_, crate::settings::SettingsService>,
     request: DropPathsRequest,
 ) -> Result<OperationAccepted, IpcError> {
     request.validate()?;
@@ -118,6 +119,7 @@ pub async fn drop_paths(
         entries,
         crate::contract::ConflictPolicy::default(),
         true,
+        settings.get().parallel_copy,
     )
 }
 

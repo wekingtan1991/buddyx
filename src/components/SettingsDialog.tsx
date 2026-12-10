@@ -24,7 +24,7 @@ const SELECT_CLASS =
   "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text transition-[border-color,background-color] duration-[var(--motion-fast)] hover:border-border-strong motion-reduce:transition-none focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
 
 /**
- * 最小设置面板：五项应用级偏好（主题已随单一暗色删除，票 #244），
+ * 最小设置面板：六项应用级偏好（主题已随单一暗色删除，票 #244），
  * 控件变化即刻交给调用方写盘。Esc / Tab 焦点循环由 `Dialog` 统一处理，全程无需鼠标。
  */
 export function SettingsDialog({
@@ -130,6 +130,18 @@ export function SettingsDialog({
             }
           />
           {t("settings.sidebarVisible.label")}
+        </label>
+
+        <label className="flex min-h-8 items-center gap-2 text-body">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-[var(--color-accent-strong)]"
+            checked={preferences.parallelCopy}
+            onChange={(event) =>
+              onChange(withPreference(preferences, "parallelCopy", event.currentTarget.checked))
+            }
+          />
+          {t("settings.parallelCopy.label")}
         </label>
 
         <Field label={t("settings.defaultView.label")} htmlFor={fieldId("view")}>

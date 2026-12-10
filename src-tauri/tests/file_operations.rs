@@ -59,6 +59,7 @@ fn run(
         cancel,
         OverwriteBackup::staged(&staging),
         &ConflictPolicy::default(),
+        false,
         |_| {},
     )
     .progress
@@ -254,6 +255,7 @@ fn cancelling_mid_directory_removes_the_partial_destination() {
         &cancel,
         OverwriteBackup::staged(&staging),
         &ConflictPolicy::default(),
+        false,
         |snapshot| {
             if snapshot.current_name.starts_with("file-") {
                 cancel.store(true, Ordering::Relaxed);
@@ -394,4 +396,192 @@ fn failure_details_are_capped_while_failed_counts_every_entry() {
         "终态快照不得随失败数线性膨胀（实际 {} 字节）",
         json.len()
     );
+}
+
+/// 票 #161：并行段语义不回归——completed_entries 顺序与条目顺序一致（撤销
+/// 登记依赖这个顺序），计数与目标文件全部落地。
+#[test]
+fn parallel_copy_keeps_entry_order_and_completes_every_item() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let count = 500;
+    for index in 0..count {
+        std::fs::write(source.join(format!("f{index:04}.txt")), b"payload").expect("夹具");
+    }
+    let entries: Vec<_> = (0..count)
+        .map(|index| {
+            entry(
+                &format!("f{index:04}.txt"),
+                EntryKind::File,
+                &source,
+                &destination,
+            )
+        })
+        .collect();
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
+
+    let outcome = operations::execute(
+        "op-parallel-copy",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        OverwriteBackup::staged(&staging),
+        &ConflictPolicy::default(),
+        true,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    assert_eq!(outcome.progress.completed, count);
+    assert_eq!(outcome.completed_entries.len(), count as usize);
+    for (completed, item) in outcome.completed_entries.iter().zip(&entries) {
+        assert_eq!(completed.entry_id, item.id, "聚合顺序必须与条目顺序一致");
+        assert_eq!(completed.destination, item.destination);
+        assert!(item.destination.exists(), "目标文件必须落地");
+    }
+}
+
+/// 票 #161：并行开启时冲突条目仍被拦截——重复目的地在冲突判定处走原串行
+/// 冲突路径（Skip → NameConflict），失败按条目顺序汇总，不破坏已落地文件。
+#[test]
+fn parallel_copy_still_rejects_duplicate_destinations() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let count = 149;
+    for index in 0..count {
+        std::fs::write(source.join(format!("f{index:04}.txt")), b"payload").expect("夹具");
+    }
+    let mut entries: Vec<_> = (0..count)
+        .map(|index| {
+            entry(
+                &format!("f{index:04}.txt"),
+                EntryKind::File,
+                &source,
+                &destination,
+            )
+        })
+        .collect();
+    // 第 150 条与第 1 条同目的地：前面的条目落地后，冲突判定看得到 → 必然 Skip。
+    std::fs::write(source.join("dup.txt"), b"duplicate").expect("夹具");
+    entries.push(ResolvedEntry {
+        id: "handle-dup".to_owned(),
+        name: "dup.txt".to_owned(),
+        kind: EntryKind::File,
+        source: source.join("dup.txt"),
+        destination: destination.join("f0000.txt"),
+    });
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
+    let outcome = operations::execute(
+        "op-parallel-conflict",
+        OperationKind::Copy,
+        &entries,
+        &AtomicBool::new(false),
+        OverwriteBackup::staged(&staging),
+        &ConflictPolicy::default(),
+        true,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::PartiallyCompleted);
+    assert_eq!(outcome.progress.completed, count);
+    assert_eq!(outcome.progress.failed, 1);
+    assert_eq!(outcome.progress.failures.len(), 1);
+    assert_eq!(outcome.progress.failures[0].kind, FailureKind::NameConflict);
+    assert_eq!(outcome.progress.failures[0].entry_id, "handle-dup");
+    assert_eq!(
+        std::fs::read(destination.join("f0000.txt")).expect("首条目文件"),
+        b"payload"
+    );
+    assert!(!destination.join("dup.txt").exists(), "dup 条目不应落地");
+}
+
+/// 票 #161：并行段取消——chunk 内已完成条目全部登记（撤销需要），终态
+/// Cancelled，剩余条目不再处理。
+#[test]
+fn parallel_copy_cancel_keeps_completed_entries_registered() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let count = 200;
+    for index in 0..count {
+        std::fs::write(source.join(format!("f{index:04}.txt")), b"payload").expect("夹具");
+    }
+    let entries: Vec<_> = (0..count)
+        .map(|index| {
+            entry(
+                &format!("f{index:04}.txt"),
+                EntryKind::File,
+                &source,
+                &destination,
+            )
+        })
+        .collect();
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
+    let cancel = AtomicBool::new(false);
+
+    let outcome = operations::execute(
+        "op-parallel-cancel",
+        OperationKind::Copy,
+        &entries,
+        &cancel,
+        OverwriteBackup::staged(&staging),
+        &ConflictPolicy::default(),
+        true,
+        |snapshot| {
+            // 第一个 chunk（64 条）聚合完成上报后置取消；取消在 chunk 边界生效。
+            if snapshot.completed >= 64 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::Cancelled);
+    assert!(outcome.progress.completed >= 64, "至少第一个 chunk 完成");
+    assert!(outcome.progress.completed < count, "取消后剩余条目不再处理");
+    assert_eq!(
+        outcome.completed_entries.len(),
+        outcome.progress.completed as usize
+    );
+    for completed in &outcome.completed_entries {
+        assert!(completed.destination.exists(), "已登记条目必须真实落地");
+    }
+}
+
+/// 票 #161：同卷移动不进并行段——parallel 开关对移动无副作用，行为不变。
+#[test]
+fn parallel_flag_leaves_moves_untouched() {
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    for index in 0..50 {
+        std::fs::write(source.join(format!("m{index:03}.txt")), b"payload").expect("夹具");
+    }
+    let entries: Vec<_> = (0..50)
+        .map(|index| {
+            entry(
+                &format!("m{index:03}.txt"),
+                EntryKind::File,
+                &source,
+                &destination,
+            )
+        })
+        .collect();
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("测试暂存区");
+
+    let outcome = operations::execute(
+        "op-parallel-move",
+        OperationKind::Move,
+        &entries,
+        &AtomicBool::new(false),
+        OverwriteBackup::staged(&staging),
+        &ConflictPolicy::default(),
+        true,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    assert_eq!(outcome.progress.completed, 50);
+    for item in &entries {
+        assert!(!item.source.exists(), "移动后源必须消失");
+        assert!(item.destination.exists(), "目标必须存在");
+    }
 }

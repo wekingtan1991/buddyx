@@ -30,7 +30,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 notify = "8"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RestartManager", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com"] }
+# 票 #161：Foundation（CloseHandle/INVALID_HANDLE_VALUE）、System_IO（DeviceIoControl）、
+# System_Ioctl（IOCTL_STORAGE_QUERY_PROPERTY）用于固定盘总线类型与寻道惩罚查询。
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RestartManager", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
 # 票 #205：OLE 对外拖出（IDataObject / IDropSource / DoDragDrop）按官方
 # `windows` crate 接口写（票面备注拍板）；与 windows-sys 同为稳定版（ADR-0001）。
 # `implement` 宏（COM 类实现）由 windows::core 无条件再导出；其展开引用

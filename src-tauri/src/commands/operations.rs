@@ -243,6 +243,7 @@ pub async fn start_file_operation(
     window: Window,
     app: AppHandle,
     state: State<'_, crate::state::AppState>,
+    settings: State<'_, crate::settings::SettingsService>,
     request: FileOperationRequest,
 ) -> Result<OperationAccepted, IpcError> {
     if operations::is_same_location(&request) {
@@ -275,6 +276,7 @@ pub async fn start_file_operation(
         entries,
         request.conflict_policy.clone(),
         backup_overwrites,
+        settings.get().parallel_copy,
     )
 }
 
@@ -295,6 +297,7 @@ fn run_execute_pipeline(
     entries: Vec<ResolvedEntry>,
     policy: ConflictPolicy,
     backup_overwrites: bool,
+    parallel_copy: bool,
     cancel: Arc<AtomicBool>,
 ) {
     let mut throttle = ProgressThrottle::default();
@@ -309,6 +312,7 @@ fn run_execute_pipeline(
             OverwriteBackup::direct(&staging)
         },
         &policy,
+        parallel_copy,
         |snapshot| {
             registry.update(&operation_id, Arc::clone(&snapshot));
             // emit 失败只影响 UI 展示，不能回滚已经完成的文件操作；
@@ -405,6 +409,7 @@ pub(super) fn launch_operation(
     entries: Vec<ResolvedEntry>,
     policy: ConflictPolicy,
     backup_overwrites: bool,
+    parallel_copy: bool,
 ) -> Result<OperationAccepted, IpcError> {
     let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     let cancel = operations.begin(&operation_id, total, kind)?;
@@ -422,6 +427,7 @@ pub(super) fn launch_operation(
             entries,
             policy,
             backup_overwrites,
+            parallel_copy,
             cancel,
         );
     });

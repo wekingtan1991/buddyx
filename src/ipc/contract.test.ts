@@ -120,6 +120,7 @@ const sampleAppPreferences: AppPreferences = {
   language: "en-US",
   sidebarVisible: false,
   defaultView: "grid",
+  parallelCopy: true,
 };
 
 const sampleDirectoryChange: DirectoryChange = {

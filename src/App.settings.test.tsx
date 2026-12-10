@@ -21,6 +21,7 @@ describe("应用级偏好与设置入口（票 #60；主题字段已随 #244 删
       language: "en-US" as const,
       sidebarVisible: false,
       defaultView: "grid" as const,
+      parallelCopy: false,
     };
 
     render(<App client={stub} initialPreferences={stored} />);
