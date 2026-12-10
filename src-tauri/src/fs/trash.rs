@@ -12,7 +12,8 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::contract::FailureKind;
 
@@ -35,6 +36,11 @@ pub struct TrashedLocation {
     pub deleted_at_unix: i64,
 }
 
+/// 整批删除在 Shell 里「无动静」的最长等待：引擎迟迟不启动就放弃（票 #160）。
+const START_LIMIT: Duration = Duration::from_secs(5);
+/// 看门狗轮询「生命迹象」的间隔。
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
 /// 把一批条目送进回收站；返回与输入等长的逐条结果。
 ///
 /// 普通条目批量交给一次 Shell 操作（逐条 delete 每个条目要 ~200ms，100 条就是
@@ -45,9 +51,67 @@ pub struct TrashedLocation {
 /// **链接单独走 [`delete_link_to_trash`]**（票 #132）：`trash` crate 5.4.0 在
 /// 提交 Shell 前会 `canonicalize_paths`，把 junction / 符号链接解析成目标真实
 /// 路径——那会把整个目标目录送进回收站。链接必须按 Explorer 语义只删自身。
+///
+/// 整批走 Shell 前先做 **Shell 预检**（票 #160）：没有 explorer 的 Shell 窗口
+/// 时，IFileOperation 会静默等一个永不出现的窗口，整条 IPC 连着前端一起挂死。
+/// 预检通过后删除放进独立线程加**看门狗**，详见 [`delete_with_watchdog`]。
 pub fn delete_to_trash(paths: &[PathBuf]) -> Vec<Result<(), EntryFailure>> {
+    delete_to_trash_with(
+        paths,
+        shell_available,
+        delete_batch,
+        START_LIMIT,
+        POLL_INTERVAL,
+    )
+}
+
+/// Shell 预检：explorer.exe 的 Shell 桌面窗口是否存在。
+///
+/// 没有 Shell 时，IFileOperation 的删除提交后会静默等待 Shell 永不出现，整个
+/// 进程跟着挂死（票 #160）。非 Windows 没有这套 Shell 语义，恒可用；缺 Shell
+/// 的形态由测试经注入的探针模拟。
+fn shell_available() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow;
+        // SAFETY: 无参数、无副作用的只读窗口查询。
+        unsafe { !GetShellWindow().is_null() }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// 生产路径的整批删除：`trash::delete_all` 一次 Shell 操作删完整批。
+fn delete_batch(batch: &[&Path]) -> Option<trash::Error> {
+    trash::delete_all(batch).err()
+}
+
+/// [`delete_to_trash`] 的可注入实现：探针 / 整批删除 / 看门狗参数由调用方给，
+/// 测试据此模拟「无 Shell / 引擎挂死 / 引擎正常但收尾慢」三种形态。
+fn delete_to_trash_with<P, D>(
+    paths: &[PathBuf],
+    probe: P,
+    delete_batch: D,
+    start_limit: Duration,
+    poll_interval: Duration,
+) -> Vec<Result<(), EntryFailure>>
+where
+    P: Fn() -> bool,
+    D: Fn(&[&Path]) -> Option<trash::Error> + Send + 'static,
+{
     if paths.is_empty() {
         return Vec::new();
+    }
+
+    // 预检先于分类（票 #160）：没有 Shell 时链接的 SHFileOperationW 同样提交
+    // 不出去，整批拒绝，不给任何一条「成功」的假象。
+    if !probe() {
+        return paths
+            .iter()
+            .map(|_| Err(EntryFailure::shell_unavailable()))
+            .collect();
     }
 
     let mut outcomes: Vec<Option<Result<(), EntryFailure>>> = vec![None; paths.len()];
@@ -67,25 +131,37 @@ pub fn delete_to_trash(paths: &[PathBuf]) -> Vec<Result<(), EntryFailure>> {
     }
 
     if !regular.is_empty() {
-        let batch: Vec<&Path> = regular.iter().map(|(_, path)| *path).collect();
-        let error = trash::delete_all(&batch).err();
-        if let Some(error) = &error {
-            // Shell 的 description 可能带绝对路径，只记本地诊断，不回传前端。
-            eprintln!("[buddyx][trash] delete failed: {error:?}");
-        }
-        for (index, path) in regular {
-            outcomes[index] = Some(if verbose_metadata(path).is_ok() {
-                // 仍在原位：Shell 跳过了它（或整批都没执行成功）。
-                if error.is_none() {
-                    eprintln!(
-                        "[buddyx][trash] shell reported success but the path is still present: {}",
-                        path.to_string_lossy()
-                    );
+        let batch: Vec<PathBuf> = regular.iter().map(|(_, path)| path.to_path_buf()).collect();
+        match delete_with_watchdog(&batch, delete_batch, start_limit, poll_interval) {
+            BatchOutcome::EngineNotStarted => {
+                eprintln!(
+                    "[buddyx][trash] engine never started within {start_limit:?}; abandoning {} paths",
+                    regular.len()
+                );
+                for (index, _) in regular {
+                    outcomes[index] = Some(Err(EntryFailure::engine_not_started()));
                 }
-                Err(classify_trash_error(error.as_ref(), path))
-            } else {
-                Ok(())
-            });
+            }
+            BatchOutcome::Completed(error) => {
+                if let Some(error) = &error {
+                    // Shell 的 description 可能带绝对路径，只记本地诊断，不回传前端。
+                    eprintln!("[buddyx][trash] delete failed: {error:?}");
+                }
+                for (index, path) in regular {
+                    outcomes[index] = Some(if verbose_metadata(path).is_ok() {
+                        // 仍在原位：Shell 跳过了它（或整批都没执行成功）。
+                        if error.is_none() {
+                            eprintln!(
+                                "[buddyx][trash] shell reported success but the path is still present: {}",
+                                path.to_string_lossy()
+                            );
+                        }
+                        Err(classify_trash_error(error.as_ref(), path))
+                    } else {
+                        Ok(())
+                    });
+                }
+            }
         }
     }
 
@@ -93,6 +169,70 @@ pub fn delete_to_trash(paths: &[PathBuf]) -> Vec<Result<(), EntryFailure>> {
         .into_iter()
         .map(|outcome| outcome.unwrap_or_else(|| Err(EntryFailure::source_missing())))
         .collect()
+}
+
+/// 整批删除的结果：正常完成（含 Shell 报告的失败），或引擎根本没启动。
+enum BatchOutcome {
+    Completed(Option<trash::Error>),
+    EngineNotStarted,
+}
+
+/// 带看门狗跑一次整批删除。
+///
+/// `trash::delete_all` 把批次提交给 Shell 后同步等 IFileOperation 收尾：引擎
+/// 不启动（explorer 预检后退出了、Shell 卡死）就永不返回（票 #160）。删除
+/// 放进独立线程，主线程轮询「生命迹象」——批内首路径消失说明 Shell 已开始
+/// 消费批次。有迹象就不设总时长，一直等到收尾（十万级批次本来就是分钟级）；
+/// 直到上限仍无迹象则放弃等待，整批报 [`FailureKind::EngineNotStarted`]。
+/// 被放弃的线程无法终止，只能自生自灭：最坏情况是 Shell 最终完成后把文件
+/// 真的删掉——数据本身无损，用户刷新后会看到真实状态。
+fn delete_with_watchdog<D>(
+    batch: &[PathBuf],
+    delete_batch: D,
+    start_limit: Duration,
+    poll_interval: Duration,
+) -> BatchOutcome
+where
+    D: Fn(&[&Path]) -> Option<trash::Error> + Send + 'static,
+{
+    let Some(first) = batch.first().cloned() else {
+        // 空批没有可观察的首路径（调用方实际不会传），按完成处理。
+        return BatchOutcome::Completed(None);
+    };
+
+    // 线程持有批次与删除函数；起不来（句柄耗尽等极端情况）按「没启动」处理——
+    // 宁可报错让用户重试，也不能退回无看门狗的挂死路径。
+    let owned: Vec<PathBuf> = batch.to_vec();
+    let spawn = thread::Builder::new()
+        .name("trash-delete".into())
+        .spawn(move || {
+            let refs: Vec<&Path> = owned.iter().map(|path| path.as_path()).collect();
+            delete_batch(&refs)
+        });
+    let handle = match spawn {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("[buddyx][trash] spawn delete thread failed: {error:?}");
+            return BatchOutcome::EngineNotStarted;
+        }
+    };
+
+    let deadline = Instant::now() + start_limit;
+    let mut alive = false;
+    while Instant::now() < deadline {
+        if verbose_metadata(&first).is_err() {
+            alive = true;
+            break;
+        }
+        thread::sleep(poll_interval);
+    }
+    if !alive {
+        return BatchOutcome::EngineNotStarted;
+    }
+    // 有生命迹象：不设总时长，等线程收尾。线程只可能因删除函数恐慌而返回
+    // Err——按「完成但失败」走逐条在位判定，路径还在就归为通用 IO 错误。
+    let error = handle.join().unwrap_or(None);
+    BatchOutcome::Completed(error)
 }
 
 /// 只把链接自身送进回收站，绝不解析目标（票 #132）。
@@ -668,5 +808,99 @@ mod tests {
             Path::new(r"C:\不存在的目录\形态匹配.txt")
         ));
         assert!(!same_location(&file, Path::new("形态完全不同的路径")));
+    }
+
+    // ---- 看门狗（票 #160）：经注入的探针 / 删除函数模拟三种形态 ----
+
+    #[test]
+    fn shell_missing_rejects_the_whole_batch_before_any_deletion() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let present = dir.path().join("在场的.txt");
+        std::fs::write(&present, b"x").expect("写入夹具");
+        let missing = dir.path().join("缺席的.txt");
+
+        // 探针报告没有 Shell：预检在分类之前，整批（含「源不存在」的条目）都被
+        // 拒，删除函数绝不能被触到。
+        let outcomes = delete_to_trash_with(
+            &[present.clone(), missing],
+            || false,
+            |_: &[&Path]| -> Option<trash::Error> {
+                unreachable!("没有 Shell 时不得触到删除")
+            },
+            START_LIMIT,
+            POLL_INTERVAL,
+        );
+
+        assert_eq!(outcomes.len(), 2);
+        for outcome in &outcomes {
+            assert_eq!(
+                outcome.as_ref().unwrap_err().kind,
+                FailureKind::ShellUnavailable
+            );
+        }
+        assert!(present.exists(), "没删成：文件必须还在");
+    }
+
+    #[test]
+    fn gives_up_when_the_engine_never_starts() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let a = dir.path().join("甲.txt");
+        let b = dir.path().join("乙.txt");
+        std::fs::write(&a, b"x").expect("写入夹具");
+        std::fs::write(&b, b"y").expect("写入夹具");
+
+        // 假删除永不碰文件：线程睡到进程退出为止，无人 join 它。
+        let outcomes = delete_to_trash_with(
+            &[a.clone(), b.clone()],
+            || true,
+            |_| {
+                thread::sleep(Duration::from_secs(10));
+                None
+            },
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+        );
+
+        for outcome in &outcomes {
+            assert_eq!(
+                outcome.as_ref().unwrap_err().kind,
+                FailureKind::EngineNotStarted
+            );
+        }
+        assert!(a.exists() && b.exists(), "放弃等待：文件必须原样保留");
+    }
+
+    #[test]
+    fn waits_past_the_limit_once_the_engine_shows_signs_of_life() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let a = dir.path().join("甲.txt");
+        let b = dir.path().join("乙.txt");
+        std::fs::write(&a, b"x").expect("写入夹具");
+        std::fs::write(&b, b"y").expect("写入夹具");
+
+        // 假删除 50ms 内删掉首路径（生命迹象），随后拖 1.2s 才收尾——比看门狗
+        // 上限长得多，用来证明「有迹象就不设总时长」而不是到点误杀。
+        let outcomes = delete_to_trash_with(
+            &[a.clone(), b.clone()],
+            || true,
+            |batch| {
+                thread::sleep(Duration::from_millis(50));
+                let _ = std::fs::remove_file(batch[0]);
+                thread::sleep(Duration::from_millis(1_200));
+                for path in batch {
+                    let _ = std::fs::remove_file(path);
+                }
+                None
+            },
+            Duration::from_millis(300),
+            Duration::from_millis(10),
+        );
+
+        for outcome in &outcomes {
+            outcome
+                .as_ref()
+                .expect("有生命迹象就必须等到收尾，不能到点误杀");
+        }
+        assert!(!a.exists() && !b.exists());
     }
 }

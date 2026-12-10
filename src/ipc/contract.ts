@@ -514,7 +514,9 @@ export type FailureKind =
   | "DIRECTORY_NOT_EMPTY"
   | "NOT_IN_TRASH"
   | "NOT_IN_STAGING"
-  | "NEEDS_PERMANENT_CONFIRMATION";
+  | "NEEDS_PERMANENT_CONFIRMATION"
+  | "SHELL_UNAVAILABLE"
+  | "ENGINE_NOT_STARTED";
 
 /** 单条失败记录；holder 仅进程名，不含路径。 */
 export interface OperationFailure {
