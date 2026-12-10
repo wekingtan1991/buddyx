@@ -226,6 +226,8 @@
       "notFound": "The target could not be found.",
       "accessDenied": "Access denied.",
       "ioError": "The disk operation failed. Try again in a moment.",
+      "notReady": "The drive is not ready. Insert the media and try again.",
+      "serverSilent": "The server is not responding. Try again later or check your connection.",
       "rootIdInvalid": "Unknown directory source.",
       "segmentInvalid": "Invalid path segment.",
       "pageLimitInvalid": "Paging parameters are out of range.",

@@ -1552,7 +1552,7 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
         ),
         (
             "IpcErrorCode".to_owned(),
-            enum_tags!(IpcErrorCode: ContractViolation, NotImplemented, NotFound, AccessDenied, IoError),
+            enum_tags!(IpcErrorCode: ContractViolation, NotImplemented, NotFound, AccessDenied, IoError, NotReady, ServerSilent),
         ),
         (
             "OperationKind".to_owned(),

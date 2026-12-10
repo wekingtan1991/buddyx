@@ -226,6 +226,8 @@
       "notFound": "找不到目标。",
       "accessDenied": "没有访问权限。",
       "ioError": "磁盘操作失败，请稍后重试。",
+      "notReady": "驱动器未就绪，请确认介质已插入后重试。",
+      "serverSilent": "服务器没有响应，请稍后重试或检查网络连接。",
       "rootIdInvalid": "目录来源无效。",
       "segmentInvalid": "路径片段不合法。",
       "pageLimitInvalid": "分页参数超出允许范围。",

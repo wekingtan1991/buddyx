@@ -724,6 +724,8 @@ describe("IPC 传输表面（票 #71）", () => {
         NOT_FOUND: true,
         ACCESS_DENIED: true,
         IO_ERROR: true,
+        NOT_READY: true,
+        SERVER_SILENT: true,
       } satisfies Record<IpcErrorCode, true>,
       OperationKind: { copy: true, move: true, delete: true } satisfies Record<OperationKind, true>,
       DragEffect: { copy: true, move: true } satisfies Record<DragEffect, true>,

@@ -638,7 +638,13 @@ export interface UpdateFailure {
 export type UpdateFailureStage = "check" | "download" | "install" | "operationActive";
 
 export type IpcErrorCode =
-  "CONTRACT_VIOLATION" | "NOT_IMPLEMENTED" | "NOT_FOUND" | "ACCESS_DENIED" | "IO_ERROR";
+  | "CONTRACT_VIOLATION"
+  | "NOT_IMPLEMENTED"
+  | "NOT_FOUND"
+  | "ACCESS_DENIED"
+  | "IO_ERROR"
+  | "NOT_READY"
+  | "SERVER_SILENT";
 
 /** 跨 IPC 边界的结构化错误：不带路径、不带原始系统错误文本。 */
 export interface IpcError {
