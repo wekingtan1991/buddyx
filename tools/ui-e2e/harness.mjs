@@ -27,6 +27,23 @@ const EXIT_OK = 0;
 const EXIT_RED = 1;
 const EXIT_MEASUREMENT_FAILED = 2;
 
+// i18n 断言辅助：双语 bundle 各读一份，断言按 key 取值、正则按「或」拼。
+// 跨 smoke 复用（pane-drag / row-enter 都靠地址栏导航，用同一套定位）。
+const I18N_BUNDLES = ["zh-CN", "en-US"].map((locale) =>
+  JSON.parse(readFileSync(join(REPO_ROOT, `src/i18n/locales/${locale}.json`), "utf8")),
+);
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const labels = (key) => {
+  const values = I18N_BUNDLES.map((bundle) =>
+    key.split(".").reduce((node, part) => (node == null ? node : node[part]), bundle),
+  ).filter((value) => typeof value === "string" && value.length > 0);
+  if (values.length === 0) {
+    throw new Error(`i18n key 缺失：${key}`);
+  }
+  return values;
+};
+const nameOr = (values) => new RegExp(`^(${values.map(escapeRegex).join("|")})$`);
+
 const HELP = [
   "用法：node tools/ui-e2e/harness.mjs [选项]",
   "  --artifacts <dir>       trace / 截图 / session.json / result.json 输出目录",
@@ -247,22 +264,6 @@ async function smokePaneDrag(page, sessionInfo) {
   // 目标目录用夹具同卷的兄弟目录：同 rootId 默认效果即移动（票 207 规则 1），
   // 不与夹具自身目录形成同位置静默。断言完成后把拖走的文件搬回夹具（finally，
   // 尽力而为），smoke 可重复跑而不漂移夹具。
-  const zh = JSON.parse(readFileSync(join(REPO_ROOT, "src/i18n/locales/zh-CN.json"), "utf8"));
-  const en = JSON.parse(readFileSync(join(REPO_ROOT, "src/i18n/locales/en-US.json"), "utf8"));
-  const labels = (key) => {
-    const values = [zh, en]
-      .map((bundle) =>
-        key.split(".").reduce((node, part) => (node == null ? node : node[part]), bundle),
-      )
-      .filter((value) => typeof value === "string" && value.length > 0);
-    if (values.length === 0) {
-      throw new Error(`i18n key 缺失：${key}`);
-    }
-    return values;
-  };
-  const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const nameOr = (values) => new RegExp(`^(${values.map(escapeRegex).join("|")})$`);
-
   const fixtureDir = resolve(sessionInfo.fixture);
   const targetDir = resolve(fixtureDir, "..", "ui-e2e-drag-target");
   const restoreFixture = () => {
@@ -417,48 +418,117 @@ async function smokePaneDrag(page, sessionInfo) {
 }
 
 /**
- * 票 #243：进场动画只播一次，滚动复用不重播。
+ * 票 #243 / #264：进场动画只播一次，滚动复用不重播。
  *
- * jsdom 测不了真滚动，所以这条只能在这里验：首屏行必须带 `row-enter`（证明动画
- * 接线成立），滚走再滚回后同一 `data-entry-index` 的行**不许**再带 `row-enter`
- * （证明 `useEntryEntrance` 的已见集合真的拦住了重播）。
+ * jsdom 测不了真滚动，所以这条只能在 harness 里验。原版直接断言「当前首屏行带
+ * `row-enter`」，但它是串行链的第 4 条：前置 wheel-scroll / cdp-key-navigation
+ * 已把夹具目录的行 id 记进 pane 级已见集合，且滚回顶部的行是重挂载行——`row-enter`
+ * 类永远不会再出现，断言必死（#264，复现 ×3）。
+ *
+ * 修法：smoke 自给自足——在夹具旁造一个未访问过的兄弟目录（entry id 按
+ * 「根 + 片段 + 名称 + 种类」哈希，新目录的 id 必然全新），经地址栏导航过去：
+ *
+ * 1. 新目录首屏行带 `row-enter` —— 进场接线成立（首访必播）；
+ * 2. 滚走再滚回，同一 `data-entry-index` 的行**不许**再带 `row-enter`
+ *    —— 已见集合拦住重播（#243 语义原样保留）；
+ *
+ * finally 导航回夹具（保住后续 pane-drag smoke 的前提）并清掉临时目录。
  */
-async function smokeRowEnterNoReplay(page) {
+const ROW_ENTER_TARGET_FILES = 300; // 足够滚出视口（滚 2000px ≈ 50+ 行），又不拖慢准备
+
+async function smokeRowEnterNoReplay(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const enterTarget = resolve(fixtureDir, "..", "ui-e2e-enter-target");
+  rmSync(enterTarget, { recursive: true, force: true });
+  mkdirSync(enterTarget, { recursive: true });
+  for (let index = 0; index < ROW_ENTER_TARGET_FILES; index += 1) {
+    writeFileSync(
+      join(enterTarget, `ui-e2e-enter-${String(index).padStart(3, "0")}.txt`),
+      "ui-e2e\n",
+      "utf8",
+    );
+  }
+
+  const session = await page.context().newCDPSession(page);
+  const key = async (keyDef) => {
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...keyDef });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyDef });
+  };
+  const ctrlKey = (keyDef) => key({ ...keyDef, modifiers: 2 });
+  // Ctrl+L → 编辑态 → insertText 覆盖 → Enter（与 pane-drag smoke 同款地址栏链路）。
+  const navigateTo = async (dir) => {
+    await ctrlKey({ key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 });
+    const addressInput = page.getByRole("textbox", {
+      name: nameOr(labels("browser.address.edit")),
+    });
+    await expect(addressInput).toBeVisible({ timeout: 15000 });
+    await session.send("Input.insertText", { text: dir });
+    await key({ key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  };
+
   const listbox = page.locator('[role="listbox"]').first();
-  await expect(listbox).toBeVisible({ timeout: 15000 });
   const firstRow = () => listbox.locator('[role="option"][data-entry-index]').first();
-  await expect.poll(() => firstRow().count(), { timeout: 15000 }).toBe(1);
-
-  const firstIndex = await firstRow().getAttribute("data-entry-index");
-  await expect
-    .poll(() => firstRow().getAttribute("class"), {
-      timeout: 15000,
-      message: "首屏行没有进场动画（动画未接线）",
-    })
-    .toContain("row-enter");
-
   const scrollTo = (top) =>
     listbox.evaluate((el, value) => {
       el.scrollTop = value;
     }, top);
 
-  await scrollTo(2000);
-  await expect
-    .poll(() => firstRow().getAttribute("data-entry-index"), {
-      timeout: 10000,
-      message: "滚动后首行未更新，视口没动",
-    })
-    .not.toBe(firstIndex);
+  try {
+    // 此前 smoke 均未分屏，第 1 栏即活动栏；显式聚焦一次，防持久化残留分屏时
+    // Ctrl+L 落到别的栏。
+    await listbox.focus();
+    await navigateTo(enterTarget);
 
-  await scrollTo(0);
-  const returned = listbox.locator(`[role="option"][data-entry-index="${firstIndex}"]`).first();
-  await expect.poll(() => returned.count(), { timeout: 10000 }).toBe(1);
-  await expect
-    .poll(() => returned.getAttribute("class"), {
-      timeout: 5000,
-      message: "滚动复用行重播了进场动画",
-    })
-    .not.toContain("row-enter");
+    await expect(listbox).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => firstRow().count(), { timeout: 15000 }).toBe(1);
+    const firstIndex = await firstRow().getAttribute("data-entry-index");
+    await expect
+      .poll(() => firstRow().getAttribute("class"), {
+        timeout: 15000,
+        message: "新目录首屏行没有进场动画（动画未接线）",
+      })
+      .toContain("row-enter");
+
+    await scrollTo(2000);
+    await expect
+      .poll(() => firstRow().getAttribute("data-entry-index"), {
+        timeout: 10000,
+        message: "滚动后首行未更新，视口没动",
+      })
+      .not.toBe(firstIndex);
+
+    await scrollTo(0);
+    const returned = listbox.locator(`[role="option"][data-entry-index="${firstIndex}"]`).first();
+    await expect.poll(() => returned.count(), { timeout: 10000 }).toBe(1);
+    await expect
+      .poll(() => returned.getAttribute("class"), {
+        timeout: 5000,
+        message: "滚动复用行重播了进场动画",
+      })
+      .not.toContain("row-enter");
+  } finally {
+    // 回夹具（必须先于 detach：restore 仍走 CDP 键盘 / insertText 链路）。
+    // pane-drag smoke 假定起点是夹具目录，这里尽力恢复，失败只留痕
+    // （pane-drag 会因前提不成立而红，留痕能区分「恢复失败」和「拖拽回归」）。
+    try {
+      await navigateTo(fixtureDir);
+      const location = page.locator('[aria-current="location"]').first();
+      await expect
+        .poll(() => location.textContent(), {
+          timeout: 15000,
+          message: "row-enter smoke 未能导航回夹具目录",
+        })
+        .toContain(fixtureDir.split(/[\\/]/).pop());
+    } catch (error) {
+      process.stdout.write(
+        `[ui-e2e] WARN row-enter 未能回到夹具目录（影响后续 smoke 前提）：${
+          error instanceof Error ? error.message : String(error)
+        }\n`,
+      );
+    }
+    await session.detach().catch(() => {});
+    rmSync(enterTarget, { recursive: true, force: true });
+  }
 }
 
 /**
