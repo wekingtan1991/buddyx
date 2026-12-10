@@ -172,3 +172,37 @@ fn folder_switch_p95_measures_cold_and_warm_listing() {
         ms(warm_p95)
     );
 }
+
+/// 10 万项夹具上的名字级补丁回归（票 #158）：变更 1 项后 `page()` 不得重扫。
+///
+/// 与上面的 p95 测试一样默认 ignored：造 / 持有 10 万项夹具只适合本地实测。
+#[test]
+#[ignore = "需要 BUDDYX_PERF_LARGE_DIR 指向 10 万项夹具；手动本地跑"]
+fn one_name_change_does_not_rescan_a_large_directory() {
+    let dir = fixture_dir();
+    assert!(dir.is_dir(), "夹具目录不存在：{}", dir.display());
+    let target =
+        roots::target_from_path(&dir).expect("夹具必须是可解析的盘符路径（UNC 在 M2 之前不支持）");
+    let service = ListingService::new();
+    let req = request(&target, 0);
+    let first = service.page(&req).expect("冷枚举必须成功");
+    assert!(first.total >= MIN_ENTRIES, "夹具条目数不足以代表 10 万项");
+    let scans = service.scan_count();
+
+    let name = format!("__buddyx_patch_probe-{}.txt", std::process::id());
+    let probe = dir.join(&name);
+    std::fs::write(&probe, b"x").expect("写入探针文件");
+    service.patch_changed_names(&target, std::slice::from_ref(&name));
+
+    let patched = service.page(&req).expect("补丁后枚举必须成功");
+    assert_eq!(
+        service.scan_count(),
+        scans,
+        "1 个名字的变化不该重扫 10 万项"
+    );
+    assert_eq!(patched.total, first.total + 1);
+    assert_ne!(patched.revision, first.revision, "补丁后指纹必须重算");
+
+    std::fs::remove_file(&probe).expect("清理探针文件");
+    service.patch_changed_names(&target, std::slice::from_ref(&name));
+}
