@@ -675,6 +675,10 @@ pub enum IpcErrorCode {
     NotFound,
     AccessDenied,
     IoError,
+    /// 介质未就绪（空读卡器 / 未插盘），区别于普通 IO（票 #159）。
+    NotReady,
+    /// SMB 服务器在限时内无响应（票 #159）。
+    ServerSilent,
 }
 
 /// 跨 IPC 边界的结构化错误。
@@ -723,6 +727,16 @@ impl IpcError {
     /// 构造通用 IO 错误。
     pub fn io_error(message_key: &str) -> Self {
         Self::new(IpcErrorCode::IoError, message_key)
+    }
+
+    /// 构造「介质未就绪」错误（空读卡器 / 光驱无盘）。
+    pub fn not_ready(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::NotReady, message_key)
+    }
+
+    /// 构造「服务器没响应」错误（限时探测未通）。
+    pub fn server_silent(message_key: &str) -> Self {
+        Self::new(IpcErrorCode::ServerSilent, message_key)
     }
 
     /// 附加一个插值参数后返回自身，便于链式构造。

@@ -9,7 +9,7 @@ use crate::contract::{
     BrowserHome, DirTarget, IpcError, NavigationTargetView, QuickAccessEntry, RootDescriptor,
     RootKind, validate_target,
 };
-use crate::fs::paths;
+use crate::fs::{netprobe, paths};
 
 /// 盘符根标识前缀，例如 `drive-c` 表示 `C:\`。
 const DRIVE_ROOT_PREFIX: &str = "drive-";
@@ -81,6 +81,11 @@ pub fn resolve_input(input: &str) -> Result<NavigationTargetView, IpcError> {
     let target = target_from_path(Path::new(trimmed))
         .ok_or_else(|| IpcError::contract_violation("ipc.error.addressInvalid"))?;
     validate_target(&target)?;
+
+    // 死 SMB 服务器在 verbose_is_dir 上要等 Windows ~21s 超时。先按票 #159
+    // 限时探测：解析不出放行给 Windows 自己报错，解析成功但端口不通立刻回
+    // ServerSilent。本地盘 / 非 SMB 目标直接放行，零额外成本。
+    netprobe::guard(&target, netprobe::shared_cache())?;
 
     let path = resolve_target(&target)?;
     if !paths::verbose_is_dir(&path) {
@@ -275,6 +280,18 @@ fn unc_root_id(server: &str, share: &str) -> Option<String> {
         id.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
     }
     Some(id)
+}
+
+/// 取 UNC 根标识里的服务器名（票 #159 快速探测用）；非 UNC 根返回 `None`。
+pub fn unc_server(root_id: &str) -> Option<String> {
+    unc_root_parts(root_id).map(|(server, _)| server)
+}
+
+/// 取盘符根标识的字母（票 #159 快速探测用）；非盘符根返回 `None`。
+pub fn drive_letter(root_id: &str) -> Option<u8> {
+    root_id
+        .strip_prefix(DRIVE_ROOT_PREFIX)
+        .and_then(parse_drive_letter)
 }
 
 /// 解码 UNC 根标识为 `(server, share)`；不是 UNC 标识或编码不合法返回 `None`。

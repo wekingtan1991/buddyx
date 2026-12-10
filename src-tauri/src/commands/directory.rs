@@ -7,7 +7,7 @@ use tauri::State;
 use crate::contract::{
     BrowserHome, DirListingPage, DirListingRequest, DirTarget, IpcError, NavigationTargetView,
 };
-use crate::fs::roots;
+use crate::fs::{netprobe, roots};
 use crate::state::AppState;
 
 /// 返回可用浏览根与默认打开的目录。
@@ -58,15 +58,21 @@ pub async fn list_directory_page(
     let icons = Arc::clone(&state.icons);
     let thumbnails = Arc::clone(&state.thumbnails);
     let target = request.target.clone();
-    tauri::async_runtime::spawn_blocking(move || listings.page(&request))
-        .await
-        .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
-        .inspect(|page| {
-            // 只为真正下发的可见页登记 id → 路径；离屏条目不在登记表里，
-            // 前端也就不会为它发起取图（ADR-0005：不为整目录持有句柄）。
-            // 图标与缩略图共用这份可见窗口语义，但各自维护独立登记表与缓存
-            // （票 #59；ADR-0007 要求两条预算单列）。
-            icons.register_visible(&target, &page.entries);
-            thumbnails.register_visible(&target, &page.entries);
-        })
+    tauri::async_runtime::spawn_blocking(move || {
+        // 死 SMB 服务器在 metadata/read_dir 上要等 Windows ~21s 超时。票 #159：
+        // 列目录前先限时探测（本地盘 / 非 SMB 目标零成本放行），放在 worker
+        // 线程里，解析挂起也不占 IPC / UI。
+        netprobe::guard(&request.target, netprobe::shared_cache())?;
+        listings.page(&request)
+    })
+    .await
+    .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
+    .inspect(|page| {
+        // 只为真正下发的可见页登记 id → 路径；离屏条目不在登记表里，
+        // 前端也就不会为它发起取图（ADR-0005：不为整目录持有句柄）。
+        // 图标与缩略图共用这份可见窗口语义，但各自维护独立登记表与缓存
+        // （票 #59；ADR-0007 要求两条预算单列）。
+        icons.register_visible(&target, &page.entries);
+        thumbnails.register_visible(&target, &page.entries);
+    })
 }

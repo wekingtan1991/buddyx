@@ -11,6 +11,7 @@ pub mod listing;
 pub mod media;
 pub mod mutations;
 pub mod names;
+pub mod netprobe;
 pub mod ole_drag;
 pub mod operations;
 pub mod order;

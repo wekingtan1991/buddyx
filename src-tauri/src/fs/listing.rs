@@ -508,6 +508,11 @@ impl FilterQuery {
 }
 
 fn map_io_error(error: std::io::Error) -> IpcError {
+    // Win32 ERROR_NOT_READY (21)：空读卡器 / 未插盘。与通用 IO 分开，前端可
+    // 给出「请插入介质」而不是笼统的「磁盘操作失败」（票 #159）。
+    if error.raw_os_error() == Some(21) {
+        return IpcError::not_ready("ipc.error.notReady");
+    }
     match error.kind() {
         std::io::ErrorKind::NotFound => IpcError::not_found("ipc.error.notFound"),
         std::io::ErrorKind::PermissionDenied => IpcError::access_denied("ipc.error.accessDenied"),
@@ -520,6 +525,20 @@ mod tests {
     use super::*;
     use crate::contract::{IpcErrorCode, SortDirection, SortKey};
     use std::path::PathBuf;
+
+    #[test]
+    fn error_not_ready_is_mapped_to_its_own_code() {
+        // ERROR_NOT_READY (21)：空读卡器不能退化成通用 IO。
+        let error = map_io_error(std::io::Error::from_raw_os_error(21));
+        assert_eq!(error.code, IpcErrorCode::NotReady);
+        assert_eq!(error.message_key, "ipc.error.notReady");
+    }
+
+    #[test]
+    fn generic_os_error_stays_io_error() {
+        let error = map_io_error(std::io::Error::other("boom"));
+        assert_eq!(error.code, IpcErrorCode::IoError);
+    }
 
     fn indexed(name: &str) -> IndexedEntry {
         IndexedEntry {

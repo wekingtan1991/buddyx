@@ -7,6 +7,8 @@ const CODE_FALLBACK_KEYS: Record<IpcErrorCode, string> = {
   NOT_FOUND: "ipc.error.notFound",
   ACCESS_DENIED: "ipc.error.accessDenied",
   IO_ERROR: "ipc.error.ioError",
+  NOT_READY: "ipc.error.notReady",
+  SERVER_SILENT: "ipc.error.serverSilent",
 };
 
 /** 判断 `invoke` 的拒绝值是否是契约里的结构化错误。 */
