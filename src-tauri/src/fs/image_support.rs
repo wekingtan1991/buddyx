@@ -92,8 +92,18 @@ impl VisibleRegistry {
         }
     }
 
+    /// 登记或重登记（票 #142 改 LRU）：同一 id 再次下发时刷新到最新端并更新
+    /// 路径。旧实现「已存在即 return」是纯 FIFO——来回滚动时当前页反复登记却
+    /// 不刷新，滚过 2048 个 id 后登记表把仍在看的行淘汰，前端却以为请求过，
+    /// 永久停在字形。
     pub(crate) fn insert(&mut self, id: String, path: PathBuf) {
-        if self.paths.contains_key(&id) {
+        if let Some(existing) = self.paths.get_mut(&id) {
+            *existing = path;
+            if let Some(position) = self.order.iter().position(|key| key == &id)
+                && let Some(key) = self.order.remove(position)
+            {
+                self.order.push_back(key);
+            }
             return;
         }
         while self.order.len() >= ICON_REGISTRY_CAPACITY {

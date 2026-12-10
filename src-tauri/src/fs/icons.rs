@@ -17,12 +17,13 @@
 //! - 只缓存解码后的 RGBA 位图 LRU + 像素预算，不缓存 Shell 原始字节。
 //! - 取图不进 listing 分页；离屏条目既不请求也不驻留。
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::contract::{DirTarget, EntryIcon, EntryIconRequest, EntrySummary, IpcError};
@@ -38,6 +39,24 @@ struct IconJob {
     /// worker 真正开始处理时回报，用来把排队与执行两段计时分开。
     started: oneshot::Sender<()>,
     reply: oneshot::Sender<Option<EntryIcon>>,
+}
+
+/// 同一 id 的并发取图请求共享一份结果信号（票 #142）。
+///
+/// 首个请求建 `watch` 并占住 `inflight` 槽位、发一次 Shell job；后来的请求
+/// 从 watch 读同一个结果，而不是各自再入队一份重复的 Shell 调用。用
+/// `watch` 而非 `Notify`：晚到者调用 `subscribe` 时也能立刻读到已完成的值，
+/// 不会漏掉已经发出的通知。
+struct InflightIcon {
+    result: watch::Sender<SharedIcon>,
+}
+
+/// `done` 与结果分开：成功和降级都要立刻唤醒 follower，不能拿「结果非空」
+/// 当完成信号——否则降级时 follower 会等满整个超时窗口（票 #142）。
+#[derive(Clone, Default)]
+struct SharedIcon {
+    done: bool,
+    icon: Option<Arc<EntryIcon>>,
 }
 
 /// Shell 取图实现；测试可注入慢/挂死 handler 验证超时与熔断（票 #156）。
@@ -69,6 +88,8 @@ pub struct IconService {
     cache: Mutex<BitmapCache<EntryIcon>>,
     worker: Mutex<Option<Sender<IconJob>>>,
     breaker: Mutex<CircuitBreaker>,
+    /// 在途 id → 共享结果信号；让同一 id 的并发请求只发一次 Shell job（票 #142）。
+    inflight: Mutex<HashMap<String, InflightIcon>>,
     limits: IconSafetyLimits,
 }
 
@@ -84,6 +105,7 @@ impl IconService {
             cache: Mutex::new(BitmapCache::new()),
             worker: Mutex::new(spawn_icon_worker(extractor)),
             breaker: Mutex::new(CircuitBreaker::default()),
+            inflight: Mutex::new(HashMap::new()),
             limits,
         }
     }
@@ -102,6 +124,10 @@ impl IconService {
 
     /// 按条目 id 取图；超时 / 熔断 / 失败都降级为 `is_fallback`，
     /// 绝不空块、绝不回传路径。
+    ///
+    /// 同一 id 的并发请求合并为一次 Shell  job（票 #142）：第一个请求成为
+    /// leader 入队，其余从共享 `watch` 读同一个结果——快速滚动时不再让重复
+    /// 任务堵住单线程 worker 的队尾。
     pub async fn icon(&self, request: &EntryIconRequest) -> Result<EntryIcon, IpcError> {
         request.validate()?;
 
@@ -109,20 +135,65 @@ impl IconService {
             return Ok((*icon).clone());
         }
 
+        let (is_leader, mut shared) = {
+            let mut inflight = self.lock_inflight();
+            if let Some(existing) = inflight.get(&request.entry_id) {
+                (false, existing.result.subscribe())
+            } else {
+                let (tx, rx) = watch::channel(SharedIcon::default());
+                inflight.insert(request.entry_id.clone(), InflightIcon { result: tx });
+                (true, rx)
+            }
+        };
+
+        if !is_leader {
+            // follower 只等 leader 的完成标志；不重复入队，也不碰熔断计数。
+            // `wait_for` 用谓词避免 leader 在 subscribe 前就发完的竞态；
+            // 再套一层超时，防止 leader future 意外消失时永久挂住（票 #142）。
+            let wait = self.limits.queue_wait + self.limits.execution;
+            let _ = timeout(wait, shared.wait_for(|shared| shared.done)).await;
+            return Ok(shared
+                .borrow()
+                .icon
+                .clone()
+                .map(|icon| (*icon).clone())
+                .unwrap_or_else(|| fallback(&request.entry_id)));
+        }
+
+        let icon = self.fetch_icon(request).await;
+        let shared_icon = (!icon.is_fallback).then(|| Arc::new(icon.clone()));
+
+        // 先广播结果再移除槽位：后到的订阅者仍能读到已完成的值。
+        let mut inflight = self.lock_inflight();
+        if let Some(leader) = inflight.get(&request.entry_id) {
+            let _ = leader.result.send(SharedIcon {
+                done: true,
+                icon: shared_icon,
+            });
+        }
+        inflight.remove(&request.entry_id);
+        drop(inflight);
+
+        Ok(icon)
+    }
+
+    /// 真正的取图链路：路径反解 → 占位核验 → 熔断 → 排队 / 执行分段计时。
+    /// 任何失败都就地降级，不返回 Err——保证 leader 一定会广播并清理槽位。
+    async fn fetch_icon(&self, request: &EntryIconRequest) -> EntryIcon {
         let path = self.lock_registry().get(&request.entry_id);
         let Some(path) = path else {
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         };
 
         // 取图前二次属性核验（#156）：只读元数据，占位立即降级并移出登记。
         if paths::is_placeholder(&path) {
             self.lock_registry().remove(&request.entry_id);
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         }
 
         // 熔断中的批次直接降级，不再向可能已挂死的 STA 线程排队。
         if self.lock_breaker().is_open() {
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         }
 
         let sender = self
@@ -131,7 +202,7 @@ impl IconService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let Some(sender) = sender else {
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         };
 
         let (started_tx, started_rx) = oneshot::channel();
@@ -143,7 +214,7 @@ impl IconService {
             reply: reply_tx,
         };
         if sender.send(job).is_err() {
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         }
 
         // 分段计时 1/2：排队等待。超时只降级，不冒充执行超时。
@@ -153,7 +224,7 @@ impl IconService {
         ) {
             self.lock_breaker()
                 .note_queue_timeout(self.limits.consecutive_timeouts);
-            return Ok(fallback(&request.entry_id));
+            return fallback(&request.entry_id);
         }
         self.lock_breaker().note_dequeued();
 
@@ -164,20 +235,26 @@ impl IconService {
                 if !icon.is_fallback {
                     self.lock_cache().insert(Arc::new(icon.clone()));
                 }
-                Ok(icon)
+                icon
             }
             Ok(Ok(None)) => {
                 self.lock_breaker().note_success();
-                Ok(fallback(&request.entry_id))
+                fallback(&request.entry_id)
             }
             // worker 在回报前消失：按失败降级，但不算超时。
-            Ok(Err(_)) => Ok(fallback(&request.entry_id)),
+            Ok(Err(_)) => fallback(&request.entry_id),
             Err(_) => {
                 self.lock_breaker()
                     .note_execution_timeout(self.limits.consecutive_timeouts);
-                Ok(fallback(&request.entry_id))
+                fallback(&request.entry_id)
             }
         }
+    }
+
+    fn lock_inflight(&self) -> MutexGuard<'_, HashMap<String, InflightIcon>> {
+        self.inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock_registry(&self) -> MutexGuard<'_, VisibleRegistry> {
@@ -270,6 +347,11 @@ fn spawn_icon_worker(extractor: Arc<dyn IconExtractor>) -> Option<Sender<IconJob
 
 /// 处理一次取图任务；占位文件在 Shell 调用前最后一道核验处直接降级。
 fn handle_icon_job(job: IconJob, extractor: &dyn IconExtractor) {
+    // 陈旧任务：调用方已超时 / 熔断而丢弃 reply，再跑 Shell 是纯浪费（票 #142）。
+    // 快速滚动时这类任务会把新可见条目的 job 堵在单线程 worker 队尾。
+    if job.reply.is_closed() {
+        return;
+    }
     if paths::is_placeholder(&job.path) {
         let _ = job.started.send(());
         let _ = job.reply.send(None);
@@ -323,6 +405,10 @@ unsafe fn query_shell_icon(path: &std::path::Path, by_attributes: bool) -> Optio
     };
 
     unsafe {
+        // 长路径经 verbatim 前缀（票 #142）：≥260 UTF-16 单元的目录若用裸路径，
+        // SHGetFileInfoW 一律拒绝、整页回退字形。verbose_path 对短路径是恒等变换。
+        let verbose = paths::verbose_path(path);
+        let path = verbose.as_path();
         if by_attributes && !path.exists() {
             return None;
         }
@@ -504,6 +590,28 @@ mod tests {
         }
     }
 
+    /// 返回真实位图的注入 handler，用于覆盖「登记 → 取图 → 缓存命中」成功路径。
+    struct SuccessExtractor {
+        calls: Arc<AtomicUsize>,
+        delay: Duration,
+    }
+
+    impl IconExtractor for SuccessExtractor {
+        fn extract(&self, _path: &Path, entry_id: &str) -> Option<EntryIcon> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            Some(EntryIcon {
+                entry_id: entry_id.to_owned(),
+                width: 2,
+                height: 2,
+                rgba: vec![255; 16],
+                is_fallback: false,
+            })
+        }
+    }
+
     #[test]
     fn missing_registry_entry_falls_back_without_a_block() {
         let service = IconService::new();
@@ -572,6 +680,117 @@ mod tests {
             calls.load(Ordering::SeqCst),
             0,
             "占位条目未发起内容读取型取图"
+        );
+    }
+
+    /// 成功路径（票 #142）：登记 → 取图 → 缓存命中。此前只覆盖降级与 Shell 冒烟。
+    #[test]
+    fn registered_icon_is_fetched_then_served_from_cache() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = IconService::with_parts(
+            Arc::new(SuccessExtractor {
+                calls: calls.clone(),
+                delay: Duration::ZERO,
+            }),
+            IconSafetyLimits::default(),
+        );
+        let (_directory, file) = sample_file();
+        insert_path(&service, ID, file);
+
+        let first = tauri::async_runtime::block_on(service.icon(&request(ID))).expect("首次取图");
+        assert!(!first.is_fallback, "登记过的条目应取到真实图标");
+        assert_eq!(first.rgba.len(), 16);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let second = tauri::async_runtime::block_on(service.icon(&request(ID))).expect("缓存命中");
+        assert_eq!(second.rgba, first.rgba);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "缓存命中不得再进 Shell 取图"
+        );
+    }
+
+    /// 在途去重（票 #142）：同一 id 的并发请求共用一次取图。
+    #[test]
+    fn concurrent_requests_for_one_id_share_a_single_extraction() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = IconService::with_parts(
+            Arc::new(SuccessExtractor {
+                calls: calls.clone(),
+                delay: Duration::from_millis(80),
+            }),
+            IconSafetyLimits::default(),
+        );
+        let (_directory, file) = sample_file();
+        insert_path(&service, ID, file);
+
+        let req = request(ID);
+        let first = service.icon(&req);
+        let second = service.icon(&req);
+        let results = tauri::async_runtime::block_on(async { tokio::join!(first, second) });
+        assert!(!results.0.expect("请求 1").is_fallback);
+        assert!(!results.1.expect("请求 2").is_fallback);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "并发同 id 请求只应发一次 Shell job"
+        );
+    }
+
+    /// 降级也要立刻唤醒 follower（票 #142）：完成标志与结果分离，
+    /// 不能拿「结果非空」当信号，否则降级时 follower 白等整个超时窗口。
+    #[test]
+    fn degraded_leader_wakes_follower_promptly() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = IconService::with_parts(
+            Arc::new(CountingExtractor {
+                calls: calls.clone(),
+                delay: None,
+            }),
+            IconSafetyLimits::default(),
+        );
+        let (_directory, file) = sample_file();
+        insert_path(&service, ID, file);
+
+        let req = request(ID);
+        let leader = service.icon(&req);
+        let follower = service.icon(&req);
+        let started = std::time::Instant::now();
+        let results = tauri::async_runtime::block_on(async { tokio::join!(leader, follower) });
+        assert!(results.0.expect("leader").is_fallback);
+        assert!(results.1.expect("follower").is_fallback);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "降级结果必须立即广播，不得等满 queue_wait + execution"
+        );
+    }
+
+    /// 陈旧任务跳过（票 #142）：接收端丢弃后，worker 不再执行 Shell 调用。
+    #[test]
+    fn worker_skips_a_job_whose_receiver_was_dropped() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, _started_rx) = oneshot::channel();
+        let (reply_tx, reply_rx) = oneshot::channel::<Option<EntryIcon>>();
+        drop(reply_rx);
+
+        let (_directory, file) = sample_file();
+        handle_icon_job(
+            IconJob {
+                entry_id: ID.to_owned(),
+                path: file,
+                started: started_tx,
+                reply: reply_tx,
+            },
+            &CountingExtractor {
+                calls: calls.clone(),
+                delay: None,
+            },
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "reply 已关闭时不得调用 Shell 取图"
         );
     }
 
@@ -757,6 +976,39 @@ mod tests {
                 .get(&format!("{:016x}", ICON_REGISTRY_CAPACITY + 4))
                 .is_some()
         );
+    }
+
+    /// LRU 重登记刷新（票 #142）：滚过的行被反复登记时必须升到最新端，
+    /// 否则 2048 容量 FIFO 会把仍在看的行淘汰，前端拿到 fallback 永久字形。
+    #[test]
+    fn visible_registry_reinsert_refreshes_recency() {
+        let mut registry = VisibleRegistry::new();
+        let oldest = "0000000000000000";
+        registry.insert(oldest.to_owned(), PathBuf::from("first"));
+
+        // 填满到容量，把 oldest 挤到队首。
+        for index in 1..ICON_REGISTRY_CAPACITY {
+            registry.insert(format!("{index:016x}"), PathBuf::from("placeholder"));
+        }
+        // 再塞一个，纯 FIFO 会把 oldest 淘汰。
+        registry.insert(
+            format!("{:016x}", ICON_REGISTRY_CAPACITY),
+            PathBuf::from("new"),
+        );
+        assert!(registry.get(oldest).is_none());
+
+        // 重登记同一 id 后它升到最新端，后续淘汰不再命中它。
+        registry.insert(oldest.to_owned(), PathBuf::from("refreshed"));
+        registry.insert(
+            format!("{:016x}", ICON_REGISTRY_CAPACITY + 1),
+            PathBuf::from("newer"),
+        );
+        assert_eq!(
+            registry.get(oldest),
+            Some(PathBuf::from("refreshed")),
+            "重登记必须刷新位置并更新路径"
+        );
+        assert!(registry.get("0000000000000001").is_none());
     }
 
     /// 本机实测校准用：记录真实 Shell 取图延迟分布，不进常规门禁。
