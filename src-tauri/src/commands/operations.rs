@@ -31,6 +31,13 @@ pub const OPERATION_PROGRESS_EVENT: &str = "buddyx://operation-progress";
 /// 看到的进度不会变粗；终态快照无条件发送，保证前端一定能收到结束信号。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// 终态快照在登记表里的保留时长（票 #140）。
+///
+/// 终态 emit 失败时前端靠低频轮询兜底；若后端收到终态就立刻遗忘，轮询只能
+/// 拿到 `null`、误报「进度丢失」。30s 远大于前端 10s 对账周期，又不至于让
+/// 终态记录无限堆积（下次 begin / 查询时顺手清掉过期的）。
+const TERMINAL_SNAPSHOT_TTL: Duration = Duration::from_secs(30);
+
 /// 发送侧节流器：非终态快照距上次 emit 不足 50ms 时丢弃，终态恒发。
 #[derive(Default)]
 pub(super) struct ProgressThrottle {
@@ -65,6 +72,8 @@ struct OperationRecord {
     cancel: Arc<AtomicBool>,
     /// 共享快照：执行器每次上报一个 Arc，登记只做引用计数，不复刻 failures。
     latest: Arc<OperationProgress>,
+    /// 进入终态的时刻；非终态为 `None`，用于过期清理。
+    terminal_at: Option<Instant>,
 }
 
 impl OperationRegistry {
@@ -83,6 +92,7 @@ impl OperationRegistry {
         kind: OperationKind,
     ) -> Result<Arc<AtomicBool>, IpcError> {
         let mut entries = self.lock_entries();
+        Self::prune_expired_terminals(&mut entries, Instant::now());
         if entries.contains_key(id) {
             return Err(IpcError::contract_violation(
                 "ipc.error.operationIdDuplicate",
@@ -105,6 +115,7 @@ impl OperationRegistry {
             OperationRecord {
                 cancel: Arc::clone(&cancel),
                 latest,
+                terminal_at: None,
             },
         );
         Ok(cancel)
@@ -120,18 +131,22 @@ impl OperationRegistry {
         Ok(())
     }
 
-    /// 最近一次进度快照；查询不存在的 id 返回 `None`。
+    /// 最近一次进度快照；终态在保留期内仍可查到，超期或不存在返回 `None`。
     pub fn snapshot(&self, id: &str) -> Option<OperationProgress> {
-        self.lock_entries()
-            .get(id)
-            .map(|record| (*record.latest).clone())
+        let mut entries = self.lock_entries();
+        Self::prune_expired_terminals(&mut entries, Instant::now());
+        entries.get(id).map(|record| (*record.latest).clone())
     }
 
     /// 更新进度快照；事务已终态时仍允许写入（前端可能刚查询）。
     ///
     /// 接收 Arc 而非引用：登记只做引用计数赋值，不复制持续增长的 failures。
     pub fn update(&self, id: &str, progress: Arc<OperationProgress>) {
-        if let Some(record) = self.lock_entries().get_mut(id) {
+        let mut entries = self.lock_entries();
+        if let Some(record) = entries.get_mut(id) {
+            if progress.state.is_terminal() {
+                record.terminal_at = Some(Instant::now());
+            }
             record.latest = progress;
         }
     }
@@ -146,9 +161,12 @@ impl OperationRegistry {
             .any(|record| !record.latest.state.is_terminal())
     }
 
-    /// 操作结束后移除记录。前端已有终态快照，不再需要取消标志。
-    pub fn forget(&self, id: &str) {
-        self.lock_entries().remove(id);
+    /// 清掉已过保留期的终态记录；进行中的操作永不因此消失。
+    fn prune_expired_terminals(entries: &mut HashMap<String, OperationRecord>, now: Instant) {
+        entries.retain(|_, record| match record.terminal_at {
+            Some(at) => now.saturating_duration_since(at) < TERMINAL_SNAPSHOT_TTL,
+            None => true,
+        });
     }
 
     fn lock_entries(&self) -> MutexGuard<'_, HashMap<String, OperationRecord>> {
@@ -365,9 +383,9 @@ fn run_execute_pipeline(
     // undo_degraded 在执行器终态之后才定下来，这条快照必须让前端看到；
     // 终态无条件发送，不受节流影响（票 #39 第 12 项）。
     if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
+        // 不在这里重试：前端有低频对账，终态快照会在登记表里保留 30s（票 #140）。
         eprintln!("[buddyx][operation-progress] emit failed: {error}");
     }
-    registry.forget(&operation_id);
 }
 
 /// 提交后的公共尾段（票 #206 抽取）：登记 → 后台执行 → 立即返回回执。
@@ -423,7 +441,7 @@ pub fn cancel_file_operation(
     state.operations.cancel(&operation_id)
 }
 
-/// 查询最近一次进度快照；已结束或被遗忘的 id 返回 `None`。
+/// 查询最近一次进度快照；终态保留 30s 供事件丢失时对账，超期返回 `None`。
 #[tauri::command]
 pub fn get_operation_progress(
     state: State<'_, crate::state::AppState>,
@@ -502,6 +520,44 @@ mod tests {
         assert!(
             !throttle.allow(TransactionState::Running),
             "50ms 内的重复快照必须被节流"
+        );
+    }
+
+    #[test]
+    fn terminal_snapshot_survives_for_reconciliation_then_expires() {
+        let registry = OperationRegistry::new();
+        registry
+            .begin("op-terminal", 1, OperationKind::Copy)
+            .expect("登记成功");
+        let terminal = OperationProgress {
+            operation_id: "op-terminal".to_owned(),
+            kind: OperationKind::Copy,
+            state: TransactionState::Completed,
+            completed: 1,
+            failed: 0,
+            total: 1,
+            current_name: String::new(),
+            failures: Vec::new(),
+            undo_degraded: false,
+        };
+        registry.update("op-terminal", Arc::new(terminal.clone()));
+        assert_eq!(registry.snapshot("op-terminal"), Some(terminal));
+
+        registry
+            .begin("op-running", 1, OperationKind::Move)
+            .expect("登记成功");
+        let future = Instant::now() + TERMINAL_SNAPSHOT_TTL + Duration::from_secs(1);
+        {
+            let mut entries = registry.lock_entries();
+            OperationRegistry::prune_expired_terminals(&mut entries, future);
+        }
+        assert!(
+            registry.snapshot("op-terminal").is_none(),
+            "过期终态记录必须清掉"
+        );
+        assert!(
+            registry.snapshot("op-running").is_some(),
+            "进行中的操作永不被 TTL 清理"
         );
     }
 

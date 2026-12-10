@@ -17,8 +17,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::contract::{
     ConflictEntry, ConflictPolicy, ConflictProbe, ConflictResolution, DirTarget, EntryKind,
-    FailureKind, FileOperationRequest, IpcError, OperationEntry, OperationFailure, OperationKind,
-    OperationProgress, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, StorageMedium, TransactionState,
+    FailureKind, FileOperationRequest, IpcError, MAX_PROGRESS_FAILURES, OperationEntry,
+    OperationFailure, OperationKind, OperationProgress, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
+    StorageMedium, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
 use crate::fs::paths::{remove_entry, verbose_exists, verbose_metadata, verbose_path};
@@ -535,24 +536,29 @@ fn record_mutation_failure(
     entry: &mutations::MutationEntry,
     failure: EntryFailure,
 ) {
-    progress.failures.push(OperationFailure {
-        entry_id: entry.id.clone(),
-        name: entry.name.clone(),
-        kind: failure.kind,
-        message_key: failure.message_key.to_owned(),
-        holder: failure.holder,
-    });
+    // 票 #140：明细有界，计数无界。前端用 failed - failures.len() 显示省略数。
+    if progress.failures.len() < MAX_PROGRESS_FAILURES {
+        progress.failures.push(OperationFailure {
+            entry_id: entry.id.clone(),
+            name: entry.name.clone(),
+            kind: failure.kind,
+            message_key: failure.message_key.to_owned(),
+            holder: failure.holder,
+        });
+    }
     progress.failed += 1;
 }
 
 fn record_failure(progress: &mut OperationProgress, entry: &ResolvedEntry, failure: EntryFailure) {
-    progress.failures.push(OperationFailure {
-        entry_id: entry.id.clone(),
-        name: entry.name.clone(),
-        kind: failure.kind,
-        message_key: failure.message_key.to_owned(),
-        holder: failure.holder,
-    });
+    if progress.failures.len() < MAX_PROGRESS_FAILURES {
+        progress.failures.push(OperationFailure {
+            entry_id: entry.id.clone(),
+            name: entry.name.clone(),
+            kind: failure.kind,
+            message_key: failure.message_key.to_owned(),
+            holder: failure.holder,
+        });
+    }
     progress.failed += 1;
 }
 

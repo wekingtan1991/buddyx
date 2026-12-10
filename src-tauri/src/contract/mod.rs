@@ -52,6 +52,12 @@ pub const UNDO_STEP_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// 单步撤销的条目数上限（票 #44）；与字节上限谁先触发谁生效。
 pub const UNDO_STEP_MAX_ITEMS: usize = 20_000;
 
+/// 进度快照携带的失败明细条数上限（票 #140）。
+///
+/// `failed` 仍是全部失败条目数，明细只留前 200 条：否则 10 万项全失败时
+/// 每条目边界都要克隆一份持续增长的清单，终态快照也有数十 MB。
+pub const MAX_PROGRESS_FAILURES: usize = 200;
+
 /// 分页列举请求：只承载「哪个根 + 哪些相对片段 + 第几页 + 怎么排 + 过滤词」。
 ///
 /// 契约红线（coding-standards §7）：这里没有、也不允许出现完整路径字段。

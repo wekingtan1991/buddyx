@@ -3,6 +3,9 @@ import { useTranslation } from "react-i18next";
 import type { OperationView } from "../features/browser/useDirectoryBrowser";
 import { Button } from "./ui/Button";
 
+/** 面板最多渲染的失败明细条数；与后端 MAX_PROGRESS_FAILURES 对齐（票 #140）。 */
+const MAX_VISIBLE_FAILURES = 200;
+
 /**
  * 文件操作进度面板：显示当前 Transaction 的完成/跳过计数与当前条目名。
  *
@@ -29,6 +32,9 @@ export function OperationPanel({
       ? Math.round(((operation.completed + operation.failed) / operation.total) * 100)
       : 0;
   const finished = !operation.canCancel;
+  const visibleFailures = operation.failures.slice(0, MAX_VISIBLE_FAILURES);
+  // failed 是后端全量计数，明细可能被截断；差额就是没渲染出来的条目数。
+  const hiddenFailures = Math.max(0, operation.failed - visibleFailures.length);
 
   return (
     <div
@@ -115,9 +121,9 @@ export function OperationPanel({
         <span className="sr-only">{finished ? t("browser.operation.finished") : ""}</span>
       </div>
 
-      {operation.failures.length > 0 ? (
+      {visibleFailures.length > 0 || hiddenFailures > 0 ? (
         <ul className="mt-1 flex min-w-0 flex-col gap-0.5 border-t border-border pt-1 text-meta text-text-muted">
-          {operation.failures.map((failure) => (
+          {visibleFailures.map((failure) => (
             <li key={failure.entryId} className="flex min-w-0 gap-2">
               <span className="min-w-0 truncate" title={failure.name}>
                 {failure.name}
@@ -130,6 +136,11 @@ export function OperationPanel({
               </span>
             </li>
           ))}
+          {hiddenFailures > 0 ? (
+            <li className="text-text-muted">
+              {t("browser.notice.more", { count: hiddenFailures })}
+            </li>
+          ) : null}
         </ul>
       ) : null}
     </div>
