@@ -66,7 +66,7 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 
 ```bash
 pnpm tauri build --no-bundle     # release，首次较慢
-pnpm perf:fps                    # 硬门禁：1000 项 + 动画全开，滚动帧率 p95 ≤16.7ms（CDP 真滚轮，ADR-0008 §9.1）
+pnpm perf:fps                    # 硬门禁：1000 项 + 动画全开，滚动帧率 p95 ≤ 刷新周期+1ms（刷新率自适应预算，CDP 真滚轮，ADR-0008 §9.1/§9.4）
 pnpm perf:check                  # 观测：典型目录（1000 项夹具）空闲内存 ≤130MB（参考区间，预警 120MB）、冷启动 ≤1500ms
 pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径（原 150MB 架构硬上限不再是验收线）
 ```

@@ -38,7 +38,7 @@ pnpm test:rust      # cargo test
 pnpm lint           # ESLint
 pnpm lint:rust      # cargo fmt --check + clippy -D warnings
 pnpm format:check   # Prettier（写回用 pnpm format）
-pnpm perf:fps       # 本地硬门禁：1000 项 + 动画全开滚动帧率 p95 ≤16.7ms（ADR-0008 §9）
+pnpm perf:fps       # 本地硬门禁：1000 项 + 动画全开滚动帧率 p95 ≤ 刷新周期+1ms（自适应，ADR-0008 §9.4）
 pnpm perf:check     # 观测：空闲内存 / 冷启动（对外参考区间，不判门禁）
 ```
 
