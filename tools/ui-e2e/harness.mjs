@@ -303,7 +303,12 @@ async function smokePaneDrag(page, sessionInfo) {
       page.getByRole("listbox", { name: nameOr(labels("browser.list.label")) });
     const pane1 = fileLists().nth(0);
     const pane2 = fileLists().nth(1);
-    const pane2Header = pane2.locator("xpath=preceding-sibling::div[1]");
+    // 栏头锚点不能系在 pane2 的 listbox 上：栏头（PaneHeader，含「活动栏」徽标）
+    // 是 tabpanel 的第一个子 div、section 的兄弟——旧写法 preceding-sibling::div[1]
+    // 在 #252/#253 迁移后落到列头 div（名称/修改日期…），徽标永远不会出现在那里；
+    // 而且第 2 栏跳到空目标目录后 listbox 会被空态替换、整个消失（#265 第二失败点）。
+    // PaneTrail 每栏恒渲染一条且不随列表空态消失，取其父级即 PaneHeader。
+    const pane2Header = page.getByTestId("pane-trail").nth(1).locator("xpath=..");
 
     await expect
       .poll(() => pane1.locator('[role="option"][data-entry-index]').count(), {
