@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::contract::{DirTarget, DirectoryChange, IpcError, validate_target};
+use crate::fs::listing::ListingService;
 use crate::fs::paths;
 use crate::fs::roots;
 
@@ -52,9 +53,23 @@ pub struct WatchService {
 }
 
 impl WatchService {
-    /// 按默认去抖窗口启动监听线程。
+    /// 按默认去抖窗口启动监听线程（无枚举缓存可补丁）。
     pub fn spawn(sink: DirectoryChangeSink) -> Self {
         Self::with_debounce(sink, DEBOUNCE)
+    }
+
+    /// 生产装配：把枚举缓存交给监听线程，变化通知前先打名字级补丁（票 #158）。
+    ///
+    /// 仍是声明式订阅：前端只传逻辑目标，补丁用的名字来自 notify 事件，
+    /// 路径在 fs 层内拼完即弃，`DirectoryChange` 里依旧只有 `DirTarget`。
+    pub fn spawn_with_listings(listings: Arc<ListingService>, sink: DirectoryChangeSink) -> Self {
+        Self::with_listings(
+            Some(listings),
+            sink,
+            DEBOUNCE,
+            MIN_NOTIFY_INTERVAL,
+            IDLE_TIMEOUT,
+        )
     }
 
     /// 指定去抖窗口启动监听线程；测试用它把窗口拉长，避免时序抖动。
@@ -91,6 +106,18 @@ impl WatchService {
         min_interval: Duration,
         health_interval: Duration,
     ) -> Self {
+        Self::with_listings(None, sink, debounce, min_interval, health_interval)
+    }
+
+    /// 完整装配入口；测试走 `with_health_check`（不接缓存），生产走
+    /// [`Self::spawn_with_listings`]。
+    fn with_listings(
+        listings: Option<Arc<ListingService>>,
+        sink: DirectoryChangeSink,
+        debounce: Duration,
+        min_interval: Duration,
+        health_interval: Duration,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let events = commands.clone();
         let spawned = std::thread::Builder::new()
@@ -100,6 +127,7 @@ impl WatchService {
                     receiver,
                     events,
                     sink,
+                    listings,
                     debounce,
                     min_interval,
                     health_interval,
@@ -185,6 +213,7 @@ fn run_worker(
     receiver: Receiver<WorkerMessage>,
     events: Sender<WorkerMessage>,
     sink: DirectoryChangeSink,
+    listings: Option<Arc<ListingService>>,
     debounce: Duration,
     min_interval: Duration,
     health_interval: Duration,
@@ -201,6 +230,8 @@ fn run_worker(
         watcher: watcher.ok(),
         watched: BTreeMap::new(),
         dirty: BTreeSet::new(),
+        pending_names: BTreeMap::new(),
+        listings,
         degraded_pending: BTreeSet::new(),
         // 持久降级状态：只由「订阅成功」或「目标被摘除」清除。通知发送不能
         // 动它，否则 Ctrl+R 重发清单时重试门会恒 false（票 #134）。
@@ -228,6 +259,12 @@ struct Worker {
     watched: BTreeMap<String, WatchedEntry>,
     /// 待发的目录变化；flush 后清空。
     dirty: BTreeSet<String>,
+    /// 每个待发目录的变化名字；`None` = 名字未知，必须全量重扫。
+    ///
+    /// 节流延期时名字跟着留在表里；只有真正发出的那批才取走（票 #158）。
+    pending_names: BTreeMap<String, Option<BTreeSet<String>>>,
+    /// 名字级快照补丁的目标；缺省时通知行为与 #74 完全一致。
+    listings: Option<Arc<ListingService>>,
     /// 待发的降级通知；flush 后清空，不影响 `degraded_state`。
     degraded_pending: BTreeSet<String>,
     /// 当前确实处于降级状态的目录；重发清单时据此重试订阅。
@@ -360,6 +397,26 @@ impl Worker {
         if ready_dirty.is_empty() && ready_degraded.is_empty() {
             return;
         }
+        // 补丁必须先于 emit：前端收到通知就立刻取新页，缓存这时候已经是
+        // 补丁后的快照，page() 才会命中而不重扫 10 万项（票 #158）。
+        for key in &ready_dirty {
+            let names = self.pending_names.remove(key);
+            let Some(listings) = &self.listings else {
+                continue;
+            };
+            let Some(target) = self.watched.get(key).map(|entry| entry.target.clone()) else {
+                continue;
+            };
+            match names {
+                Some(Some(names)) if !names.is_empty() => {
+                    let names: Vec<String> = names.into_iter().collect();
+                    listings.patch_changed_names(&target, &names);
+                }
+                // 未知名字（目录自身变化 / 事件没带路径）无法只 stat 少数项，
+                // 主动失效让下一次 page() 全量重扫。
+                _ => listings.invalidate(&target),
+            }
+        }
         let change = DirectoryChange {
             changed: self.targets_of(&ready_dirty),
             degraded: self.targets_of(&ready_degraded),
@@ -407,6 +464,7 @@ impl Worker {
             self.degraded_state.remove(&key);
             self.degraded_pending.remove(&key);
             self.dirty.remove(&key);
+            self.pending_names.remove(&key);
             self.last_sent.remove(&key);
         }
 
@@ -489,32 +547,51 @@ impl Worker {
     }
 
     fn mark_event(&mut self, event: &Event) {
-        let affected: Vec<String> = if event.paths.is_empty() {
-            self.watched.keys().cloned().collect()
+        // 变化名字从 notify 事件里就地取，不出 fs 层、不进 IPC；名字未知时
+        // 记 `None`，flush 阶段改用全量重扫（票 #158）。
+        let affected: Vec<(String, Option<String>)> = if event.paths.is_empty() {
+            self.watched.keys().map(|key| (key.clone(), None)).collect()
         } else {
-            let mut keys = Vec::new();
+            let mut found = Vec::new();
             for path in &event.paths {
+                // 订阅用 verbatim 路径时事件路径也带前缀，比较前统一形态。
+                let path = paths::verbose_path(path);
                 for (key, entry) in &self.watched {
                     let Some(watched) = entry.path.as_ref() else {
                         continue;
                     };
-                    // 订阅用 verbatim 路径时事件路径也带前缀，比较前统一形态。
-                    let path = paths::verbose_path(path);
                     let watched = paths::verbose_path(watched);
-                    if path == watched || path.starts_with(&watched) {
-                        keys.push(key.clone());
-                    }
+                    let Some(name) = changed_name_under(&path, &watched) else {
+                        continue;
+                    };
+                    found.push((key.clone(), name));
                 }
             }
-            keys
+            found
         };
-        for key in affected {
+        for (key, name) in affected {
             // 降级中的目标没有有效订阅；迟到的事件不能冒充「已恢复」把前端提示
             // 抹掉，真正的恢复只由订阅成功回的变化通知确认（票 #134）。
             if self.degraded_state.contains(&key) {
                 continue;
             }
-            self.mark_pending(key, false);
+            self.mark_pending_with_name(key, name);
+        }
+    }
+
+    /// 同一待发目录累积变化名字；任一条名字未知就把整批降级为全量重扫。
+    fn mark_pending_with_name(&mut self, key: String, name: Option<String>) {
+        self.mark_pending(key.clone(), false);
+        let slot = self
+            .pending_names
+            .entry(key)
+            .or_insert_with(|| Some(BTreeSet::new()));
+        match (slot, name) {
+            (names, None) => *names = None,
+            (Some(names), Some(name)) => {
+                names.insert(name);
+            }
+            (None, Some(_)) => {}
         }
     }
 
@@ -577,6 +654,23 @@ impl Worker {
             self.mark_error(&error);
         }
     }
+}
+
+/// 从一条 notify 事件路径里取「被监听目录的直接子项名字」。
+///
+/// `None` = 这条路经不属于该目录；`Some(None)` = 事件指向目录自身或更深的
+/// 后代，名字不足以为快照打补丁，必须全量重扫；`Some(Some(name))` 可补丁。
+fn changed_name_under(path: &Path, watched: &Path) -> Option<Option<String>> {
+    if path == watched {
+        return Some(None);
+    }
+    let relative = path.strip_prefix(watched).ok()?;
+    let mut parts = relative.components();
+    let first = parts.next()?;
+    if parts.next().is_some() {
+        return Some(None);
+    }
+    Some(Some(first.as_os_str().to_string_lossy().into_owned()))
 }
 
 fn target_key(target: &DirTarget) -> String {

@@ -21,6 +21,7 @@ import {
   type BrowserState,
 } from "../features/browser/browserState";
 import { paneDragSelection } from "../features/browser/paneDrag";
+import { captureScrollAnchor, resolveAnchoredScroll } from "../features/browser/scrollAnchor";
 import { usePaneDrag } from "../features/browser/paneDragContext";
 import { useEntryEntrance } from "../features/browser/useEntryEntrance";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
@@ -265,6 +266,98 @@ export function FileList({
       virtualizer.scrollToIndex(state.cursor, { align: "auto" });
     }
   }, [state.scrollToCursorNonce, state.cursor, tabId, virtualizer]);
+
+  /**
+   * 同目录刷新的视口锚点（票 #158）：换代瞬间记住视口顶部那条行的条目 id
+   * 与行内像素偏移；新页到达后按 id 找回它并重新落位。上方插行时行号会
+   * 整体后移，只保留 scrollTop 会让同一像素位置换成另一条目。
+   *
+   * 导航 / 改排序 / 改过滤 / 换标签的换代不落锚：那些场景本来就该回顶或还原
+   * 该标签自己的位置，由下面的 layout effect 负责。
+   */
+  const anchorViewRef = useRef({
+    tabId,
+    targetKey: paneTargetKey,
+    sortKey: state.sort.key,
+    sortDirection: state.sort.direction,
+    filter: state.filter.applied,
+    generation: state.generation,
+  });
+  const anchorRef = useRef<{
+    tabId: string;
+    generation: number;
+    anchor: NonNullable<ReturnType<typeof captureScrollAnchor>>;
+  } | null>(null);
+  useEffect(() => {
+    const previous = anchorViewRef.current;
+    anchorViewRef.current = {
+      tabId,
+      targetKey: paneTargetKey,
+      sortKey: state.sort.key,
+      sortDirection: state.sort.direction,
+      filter: state.filter.applied,
+      generation: state.generation,
+    };
+    if (
+      previous.generation === state.generation ||
+      previous.tabId !== tabId ||
+      previous.targetKey !== paneTargetKey ||
+      previous.sortKey !== state.sort.key ||
+      previous.sortDirection !== state.sort.direction ||
+      previous.filter !== state.filter.applied
+    ) {
+      return;
+    }
+    const node = scrollRef.current;
+    if (!node) {
+      return;
+    }
+    const anchor = captureScrollAnchor(state.pages, node.scrollTop, rowHeight);
+    if (anchor) {
+      anchorRef.current = { tabId, generation: state.generation, anchor };
+    }
+  }, [
+    paneTargetKey,
+    rowHeight,
+    state.filter.applied,
+    state.generation,
+    state.pages,
+    state.sort.direction,
+    state.sort.key,
+    tabId,
+  ]);
+
+  // 锚点兑现：只在同代新页里找得到那条 id 时落位，找不到就保持原状。
+  useEffect(() => {
+    const pending = anchorRef.current;
+    if (!pending) {
+      return;
+    }
+    if (pending.tabId !== tabId || pending.generation !== state.generation || status !== null) {
+      return;
+    }
+    // 旧页在换代瞬间还留在原位，先等本代的新页落地再对账，否则会在旧页上
+    // 「找到」锚点并把它当成已兑现。
+    const anchorPage = state.pages.get(Math.floor(pending.anchor.row / PAGE_SIZE));
+    if (anchorPage?.generation !== state.generation) {
+      return;
+    }
+    const node = scrollRef.current;
+    if (!node) {
+      return;
+    }
+    const target = resolveAnchoredScroll(state.pages, pending.anchor, rowHeight);
+    if (target === null) {
+      return;
+    }
+    anchorRef.current = null;
+    if (Math.abs(node.scrollTop - target) < 1) {
+      return;
+    }
+    node.scrollTop = target;
+    virtualizer.scrollToOffset(target);
+    paneRef.current.trackScroll(target / rowHeight);
+  }, [rowHeight, state.generation, state.pages, status, tabId, virtualizer]);
 
   // 换目录/排序/过滤词回到顶部；同标签的同目录刷新沿用当前滚动位置，换标签
   // 则还原该标签上次离开时的位置。列表只有换目录的加载态才会卸载，所以必须

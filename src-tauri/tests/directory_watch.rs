@@ -9,7 +9,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use buddyx_lib::contract::{DirTarget, DirectoryChange, IpcErrorCode};
+use buddyx_lib::contract::{
+    DirListingRequest, DirTarget, DirectoryChange, IpcErrorCode, PageRequest, SortDirection,
+    SortKey, SortSpec,
+};
+use buddyx_lib::fs::listing::{ListingService, MAX_PATCH_NAMES};
 use buddyx_lib::fs::paths;
 use buddyx_lib::fs::roots::target_from_path;
 use buddyx_lib::fs::watch::{MAX_WATCH_TARGETS, WatchService};
@@ -42,6 +46,35 @@ fn spawn_service() -> (Arc<WatchService>, Receiver<DirectoryChange>) {
         Arc::new(WatchService::with_debounce(sink, TEST_DEBOUNCE)),
         receiver,
     )
+}
+
+/// 与生产装配同构：监听线程拿得到枚举缓存，能在 emit 前打补丁。
+fn spawn_service_with_listings(
+    listings: Arc<ListingService>,
+) -> (Arc<WatchService>, Receiver<DirectoryChange>) {
+    let (sender, receiver) = mpsc::channel();
+    let sink = Arc::new(move |change: DirectoryChange| {
+        let _ = sender.send(change);
+    });
+    (
+        Arc::new(WatchService::spawn_with_listings(listings, sink)),
+        receiver,
+    )
+}
+
+fn listing_request(target: &DirTarget) -> DirListingRequest {
+    DirListingRequest {
+        target: target.clone(),
+        page: PageRequest {
+            offset: 0,
+            limit: 200,
+        },
+        sort: SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        },
+        filter: None,
+    }
 }
 
 fn write_file(dir: &Path, name: &str) {
@@ -384,4 +417,92 @@ fn watches_a_directory_beyond_the_legacy_path_limit() {
     assert!(change.degraded.is_empty(), "长路径目录不该恒降级");
 
     std::fs::remove_dir_all(paths::verbose_path(&base)).expect("清理长路径夹具");
+}
+
+#[test]
+fn one_name_change_patches_the_cache_before_the_refresh_notice() {
+    // 票 #158 的核心回归：同目录少量变化只 stat 变化的两个名字，
+    // 通知到达前端时缓存已是新快照，page() 不该再扫一遍全表。
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    for index in 0..1_500 {
+        write_file(dir.path(), &format!("file-{index:05}.txt"));
+    }
+    let listings = Arc::new(ListingService::new());
+    let request = listing_request(&target);
+    let first = listings.page(&request).expect("预热快照");
+    assert_eq!(first.total, 1_500);
+    let scans_after_warmup = listings.scan_count();
+
+    let (service, events) = spawn_service_with_listings(Arc::clone(&listings));
+    service.set_targets(vec![target.clone()]).expect("订阅目录");
+
+    write_file(dir.path(), "aaa-new.txt");
+    fs::remove_file(dir.path().join("file-00001.txt")).expect("删除一个条目");
+    let change = events.recv_timeout(EVENT_TIMEOUT).expect("应收到刷新通知");
+    assert!(change.changed.contains(&target));
+    assert_eq!(change.degraded.len(), 0);
+
+    let refreshed = listings.page(&request).expect("刷新后应直接命中补丁缓存");
+    assert_eq!(refreshed.total, 1_500, "一增一删后总数不变");
+    assert_eq!(
+        listings.scan_count(),
+        scans_after_warmup,
+        "两个名字的变化不该触发全表重扫"
+    );
+    assert_ne!(refreshed.revision, first.revision, "补丁后必须重算指纹");
+    let names: Vec<&str> = refreshed
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert!(names.contains(&"aaa-new.txt"), "新增项应出现在补丁里");
+    assert!(
+        !names.contains(&"file-00001.txt"),
+        "删除项不该继续留在补丁缓存里"
+    );
+    // 缓存 mtime 同步：连取两页仍然不重扫。
+    let _ = listings.page(&request).expect("缓存命中");
+    assert_eq!(listings.scan_count(), scans_after_warmup);
+
+    // 补丁重算了指纹：选区带着旧指纹提交仍必须整单拒绝（票 #70）。
+    let stale = buddyx_lib::contract::ViewRange {
+        start: 0,
+        end: 0,
+        expected_total: 1_500,
+        expected_revision: first.revision,
+        sort: SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        },
+        filter: None,
+    };
+    let error = listings
+        .resolve_range(&target, &stale)
+        .expect_err("补丁后的旧指纹不该还能提交选区");
+    assert_eq!(error.message_key, "ipc.error.selectionExpired");
+}
+
+#[test]
+fn a_burst_beyond_the_patch_threshold_falls_back_to_a_full_rescan() {
+    let dir = temp_dir();
+    let target = target_of(dir.path());
+    for index in 0..12 {
+        write_file(dir.path(), &format!("base-{index}.txt"));
+    }
+    let listings = ListingService::new();
+    let request = listing_request(&target);
+    let _ = listings.page(&request).expect("预热快照");
+    let scans = listings.scan_count();
+
+    let burst: Vec<String> = (0..=MAX_PATCH_NAMES)
+        .map(|index| format!("batch-{index}.txt"))
+        .collect();
+    listings.patch_changed_names(&target, &burst);
+    listings.page(&request).expect("回退后应重新扫描");
+    assert_eq!(
+        listings.scan_count(),
+        scans + 1,
+        "超过阈值的突发必须退回全量重扫"
+    );
 }

@@ -223,6 +223,8 @@ pub fn run() {
     let thumbnails = Arc::clone(&app_state.thumbnails);
     // 拖入路径拦截同样挂在窗口事件上：路径只在 Rust 侧出现这一次（票 #206）。
     let drag_registry = Arc::clone(&app_state.drag);
+    // 票 #158：监听线程要在发变化通知前给枚举缓存打名字级补丁。
+    let watch_listings = Arc::clone(&app_state.listings);
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         // 更新器插件提供配置与 `app.updater_builder()`；三段命令在 commands::updater。
@@ -243,6 +245,8 @@ pub fn run() {
                     .build()?;
             app.manage(settings::SettingsService::new(settings_store));
 
+            // 票 #158：监听线程在发变化通知前给枚举缓存打名字级补丁。
+            let listings = watch_listings;
             let handle = app.handle().clone();
             let sink_handle = handle.clone();
             let sink: fs::watch::DirectoryChangeSink = Arc::new(move |change| {
@@ -252,7 +256,9 @@ pub fn run() {
                     eprintln!("[buddyx][watch] 变化事件发送失败：{error}");
                 }
             });
-            app.manage(Arc::new(fs::watch::WatchService::spawn(sink)));
+            app.manage(Arc::new(fs::watch::WatchService::spawn_with_listings(
+                listings, sink,
+            )));
 
             // 票 #59：焦点变化与最小化驱动缩略图像素缓存的空闲清空。Tauri 的
             // 公共 WindowEvent 不暴露 minimized / restored，故最小化用 250ms

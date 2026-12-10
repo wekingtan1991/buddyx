@@ -669,3 +669,59 @@ describe("列表可选缩略图列（票 #59）", () => {
     expect(screen.getByText("a.txt")).not.toBeNull();
   });
 });
+
+describe("同目录刷新的视口锚点（票 #158）", () => {
+  it("视口上方插行后按条目 id 重新落位，同一像素位置不漂移", async () => {
+    stubbedRowHeight = 38;
+    const makeEntry = (id: string): EntrySummary => ({
+      id,
+      name: id,
+      kind: "file",
+      sizeBytes: 1,
+      modifiedAtMs: null,
+      isPlaceholder: false,
+      isSymlink: false,
+    });
+    const entries = ["a.txt", "b.txt", "c.txt", "d.txt"].map(makeEntry);
+    const state: BrowserState = {
+      ...initialBrowserState,
+      boot: "ready",
+      history: [USERS],
+      historyIndex: 0,
+      generation: 1,
+      total: entries.length,
+      phase: "ready",
+      pages: new Map([[0, { entries, generation: 1 }]]),
+      failedPages: new Set(),
+    };
+    const trackScroll = vi.fn();
+    const paneFor = (next: BrowserState): PaneController => ({
+      ...paneWith(next, () => undefined),
+      trackScroll,
+    });
+    const view = render(<FileList pane={paneFor(state)} />);
+    await waitFor(() => expect(probe.estimateSize?.()).toBe(38));
+
+    const list = screen.getByRole("listbox");
+    list.scrollTop = 2 * 38 + 6; // 视口顶部是 c.txt，行内偏移 6px
+    // 换代与新页分两拍到达：先只换代（旧页仍在原位），再交付新页。
+    act(() => {
+      view.rerender(<FileList pane={paneFor({ ...state, generation: 2 })} />);
+    });
+    const inserted = makeEntry("inserted.txt");
+    const refreshed: BrowserState = {
+      ...state,
+      generation: 2,
+      total: entries.length + 1,
+      pages: new Map([[0, { entries: [inserted, ...entries], generation: 2 }]]),
+    };
+    act(() => {
+      view.rerender(<FileList pane={paneFor(refreshed)} />);
+    });
+
+    await waitFor(() => expect(list.scrollTop).toBe(3 * 38 + 6));
+    expect(probe.scrollOffset).toBe(3 * 38 + 6);
+    expect(trackScroll).toHaveBeenCalledWith((3 * 38 + 6) / 38);
+    stubbedRowHeight = null;
+  });
+});

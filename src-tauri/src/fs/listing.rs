@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,16 +25,32 @@ use crate::fs::{order, paths, roots};
 /// 又不会让多个 10 万项目录的完整列表长期占住内存。
 const CACHE_CAPACITY: usize = 4;
 
+/// 名字级补丁一次最多接受的变化名字数（票 #158）。
+///
+/// 超过阈值说明这不是「少量增删」而是批量导入：逐个 stat 加逐次重排的代价
+/// 逼近一次全量重扫，不如直接让缓存失效、下一次 `page()` 扫一遍。64 约为
+/// 一页（200 条）的三分之一，本地盘上 64 次 stat 远低于 10 万项重扫的毫秒级
+/// 开销；阈值本身只决定回退时机，不改变正确性。
+pub const MAX_PATCH_NAMES: usize = 64;
+
 /// 目录枚举服务，由 Tauri 的托管状态持有。
 pub struct ListingService {
     cache: Mutex<VecDeque<CachedListing>>,
+    /// 全量扫描次数，供性能回归测试判定「补丁路径没偷偷重扫」（票 #158）。
+    scans: AtomicUsize,
 }
 
 impl ListingService {
     pub fn new() -> Self {
         Self {
             cache: Mutex::new(VecDeque::with_capacity(CACHE_CAPACITY)),
+            scans: AtomicUsize::new(0),
         }
+    }
+
+    /// 截至目前的完整目录扫描次数（诊断 / 回归测试用，票 #158）。
+    pub fn scan_count(&self) -> usize {
+        self.scans.load(AtomicOrdering::Relaxed)
     }
 
     /// 按请求枚举一页。
@@ -136,6 +153,87 @@ impl ListingService {
         self.scan_into_cache(target, &path, key, modified)
     }
 
+    /// 用 watch 拿到的变化名字给已有快照打补丁（票 #158）。
+    ///
+    /// 事件只在 fs 层出现：调用方传入的是**名字**，路径在这里拼、属性在这里
+    /// 读，IPC 依旧只回逻辑目标。补丁只 stat 变化项，删旧插新后重算指纹并把
+    /// 缓存 mtime 同步到当前目录——下一次 `page()` 直接命中，不再重扫 10 万项。
+    ///
+    /// 两种情形主动放弃补丁、让下一次 `page()` 走全量重扫：
+    /// - 名字数超过 [`MAX_PATCH_NAMES`]（批量导入，逐个 stat 不再划算）；
+    /// - 缓存按大小 / 时间排序——中间键在 #191 里刻意没有进缓存，无法只 stat
+    ///   变化项就确定插入位置。
+    ///
+    /// 写时复制：并发的 `page()` 可能还拿着旧 `Arc` 在切片，这里造一份新
+    /// 快照替换缓存项，读者继续看旧视图，写者拿到新视图，互不干扰。
+    pub fn patch_changed_names(&self, target: &DirTarget, names: &[String]) {
+        if names.is_empty() || names.len() > MAX_PATCH_NAMES {
+            self.invalidate(target);
+            return;
+        }
+        let Some((path, modified)) = inspect_target(target).ok() else {
+            self.invalidate(target);
+            return;
+        };
+        let mut changes = Vec::with_capacity(names.len());
+        for name in names {
+            let name = name.as_str();
+            // 名字来自 notify 事件的直接子项；出现分隔符 / 相对片段说明事件
+            // 形状不对，宁可整目录重扫也不能把补丁写到目标目录之外。
+            if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+                self.invalidate(target);
+                return;
+            }
+            let kind = paths::path_attributes(&path.join(name)).map(|attributes| attributes.kind());
+            changes.push((name.to_owned(), kind));
+        }
+
+        let mut cache = self.lock_cache();
+        let previous = std::mem::take(&mut *cache);
+        for mut entry in previous {
+            if entry.key.root_id != target.root_id || entry.key.segments != target.segments {
+                cache.push_back(entry);
+                continue;
+            }
+            if !matches!(entry.key.sort.key, SortKey::Name | SortKey::Kind) {
+                continue;
+            }
+            // 不原地改 Arc：并发的 page() 可能还在旧快照上切片。造一份新快照
+            // 替换缓存项，读者手里的旧 Arc 自然保持旧视图（写时复制）。
+            let previous_snapshot = Arc::clone(&entry.snapshot);
+            let mut entries = previous_snapshot.entries.clone();
+            let path = previous_snapshot.path.clone();
+            for (name, kind) in &changes {
+                entries.retain(|current| current.name.as_str() != name.as_str());
+                if let Some(kind) = kind {
+                    entries.push(IndexedEntry {
+                        name: name.clone(),
+                        kind: *kind,
+                    });
+                }
+            }
+            order::sort_entries(&mut entries, entry.key.sort);
+            let revision = revision_of(target, &entries);
+            entry.snapshot = Arc::new(ListingSnapshot {
+                entries,
+                revision,
+                path,
+            });
+            if let Some(modified) = modified {
+                entry.modified = modified;
+            }
+            cache.push_back(entry);
+        }
+    }
+
+    /// 主动丢弃某目标的全部缓存快照，让下一次 `page()` 全量重扫（票 #158）。
+    pub fn invalidate(&self, target: &DirTarget) {
+        let mut cache = self.lock_cache();
+        cache.retain(|entry| {
+            entry.key.root_id != target.root_id || entry.key.segments != target.segments
+        });
+    }
+
     /// 跳过缓存、强制重扫一次（票 #70）。
     ///
     /// 区间提交只在选区跨未加载页时发生，一次 Operation 多一次目录扫描
@@ -153,6 +251,7 @@ impl ListingService {
         key: CacheKey,
         modified: Option<SystemTime>,
     ) -> Result<Arc<ListingSnapshot>, IpcError> {
+        self.scans.fetch_add(1, AtomicOrdering::Relaxed);
         let mut entries = scan_directory(path, key.sort)?;
         order::sort_entries(&mut entries, key.sort);
         // 指纹在排序后的中间行上算；随后只保留索引需要的名称与种类。
@@ -245,6 +344,26 @@ struct ListingSnapshot {
 struct IndexedEntry {
     name: String,
     kind: EntryKind,
+}
+
+impl order::SortEntry for IndexedEntry {
+    fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    // 大小 / 时间没进缓存（#191）；名字级补丁只在 Name / Kind 排序下使用这份
+    // 比较结果，因此这两项留空不会改变可见页顺序。
+    fn size_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    fn modified_at_ms(&self) -> Option<i64> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,11 +510,11 @@ pub fn mint_entry_id(target: &DirTarget, name: &str, kind: EntryKind) -> String 
 /// 条目哈希本身是「根 + 片段 + 名称 + 种类」的稳定哈希，所以指纹对同一目录的
 /// 内容变化敏感、对缓存淘汰不敏感——这正是只比条目数缺的那一维。用十六进制
 /// 字符串下发：u64 过 JS number 会丢精度，原样回传就比不上了。
-fn revision_of(target: &DirTarget, entries: &[ScanEntry]) -> String {
+fn revision_of<T: order::SortEntry>(target: &DirTarget, entries: &[T]) -> String {
     let mut hasher = DefaultHasher::new();
     for entry in entries {
-        entry_hash(target, &entry.name, entry.kind).hash(&mut hasher);
-        (entry.kind == EntryKind::Directory).hash(&mut hasher);
+        entry_hash(target, entry.name(), entry.kind()).hash(&mut hasher);
+        (entry.kind() == EntryKind::Directory).hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }
