@@ -35,8 +35,8 @@ const HELP = [
   "  --build                 强制重新构建 CDP 测试二进制（默认复用 manifest）",
   "  --build-port <number>   重建时偏好端口；被占则自动另挑，跳过 9222",
   "  --fps <gate|observe|off>  1000 项滚动帧率探针（票 #245）。gate=本地硬门禁",
-  "                          （p95 超标判红，pnpm perf:fps）；observe=只出报告不判红",
-  "                          （CI 观测 job）；off=不跑（默认，test:ui 行为不变）",
+  "                          （预算=刷新周期+1ms 自适应，p95 超标判红，pnpm perf:fps）；",
+  "                          observe=只出报告不判红（CI 观测 job）；off=不跑（默认）",
   "",
   "调试口端口在构建期由 build-cdp-bin.mjs 用 tauri --config 烘焙进测试二进制，",
   "运行时从 manifest 读取；端口被占会明确拒绝，绝不盲连他人实例（9222 永久跳过）。",
@@ -462,15 +462,56 @@ async function smokeRowEnterNoReplay(page) {
 }
 
 /**
- * 票 #245：1000 项 + 动画全开的滚动帧率探针（ADR-0008 §9.1）。
+ * 票 #245：1000 项 + 动画全开的滚动帧率探针（ADR-0008 §9.1 / §9.4）。
  *
- * CDP 真滚轮持续滚动夹具目录，页内 rAF 采样帧间隔；p95 ≤ 16.7ms（60fps）
- * 是新的本地硬门禁口径，CI 先非阻塞观测。方向每 250ms 翻一次，保证采样
- * 窗口内始终有真实滚动工作（滚到底还往下滚不产生渲染工作，帧率会假绿）。
+ * CDP 真滚轮持续滚动夹具目录，页内 rAF 采样帧间隔。预算按刷新率自适应
+ * （2026-12-10 用户拍板，替代固定 16.7ms）：正式采样前先在静止画面标定
+ * vsync 周期（rAF 中位间隔），预算 = 刷新周期 + 1ms——判「没掉帧」而不是
+ * 「间隔 ≤ 16.7ms」。固定预算在 60Hz 面板上贴 vsync 单帧物理下限
+ * （≈16.67ms），量化抖动即假红。标定不可信（周期 <2ms / >25ms 或帧数
+ * 不足）按 60Hz 兜底并在 result 留痕。方向每 250ms 翻一次，保证采样窗口
+ * 内始终有真实滚动工作（滚到底还往下滚不产生渲染工作，帧率会假绿）。
  */
-const FPS_BUDGET_MS = 16.7;
+const FPS_VSYNC_CALIBRATE_MS = 500;
+const FPS_MIN_PERIOD_MS = 2; // <2ms（>500Hz）视为标定不可信
+const FPS_MAX_PERIOD_MS = 25; // >25ms（<40Hz）视为标定不可信
+const FPS_FALLBACK_PERIOD_MS = 1000 / 60; // 标定不可信时按 60Hz 兜底
 const FPS_SAMPLE_MS = 2500;
 const FPS_WHEEL_STEP = 400;
+
+async function calibrateVsyncPeriod(page) {
+  return page.evaluate(
+    ({ sampleMs, minPeriodMs, maxPeriodMs, fallbackPeriodMs }) =>
+      new Promise((resolve) => {
+        const intervals = [];
+        let last = performance.now();
+        const startedAt = last;
+        const tick = (now) => {
+          intervals.push(now - last);
+          last = now;
+          if (now - startedAt >= sampleMs) {
+            const sorted = intervals.slice(1).sort((a, b) => a - b);
+            const median = sorted[Math.ceil(0.5 * sorted.length) - 1] ?? fallbackPeriodMs;
+            const trusted = sorted.length >= 15 && median >= minPeriodMs && median <= maxPeriodMs;
+            resolve({
+              periodMs: trusted ? median : fallbackPeriodMs,
+              trusted,
+              frames: sorted.length,
+            });
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    {
+      sampleMs: FPS_VSYNC_CALIBRATE_MS,
+      minPeriodMs: FPS_MIN_PERIOD_MS,
+      maxPeriodMs: FPS_MAX_PERIOD_MS,
+      fallbackPeriodMs: FPS_FALLBACK_PERIOD_MS,
+    },
+  );
+}
 
 async function fpsScrollProbe(page) {
   const listbox = page.locator('[role="listbox"]').first();
@@ -480,6 +521,11 @@ async function fpsScrollProbe(page) {
     throw new Error("列表无包围盒，帧率探针无法定位滚动区");
   }
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  // 预算标定：滚动开始前在静止画面量本机 vsync 周期（ADR-0008 §9.4）。
+  const calibration = await calibrateVsyncPeriod(page);
+  const refreshHz = Math.round(1000 / calibration.periodMs);
+  const budgetMs = calibration.periodMs + 1;
 
   const sampling = page.evaluate(
     ({ sampleMs }) =>
@@ -531,7 +577,7 @@ async function fpsScrollProbe(page) {
   if (!stats || stats.frames < 50) {
     throw new Error(`帧率采样不足（${stats ? stats.frames : 0} 帧），数据不可信`);
   }
-  return stats;
+  return { ...stats, refreshHz, budgetMs, vsyncCalibration: calibration };
 }
 
 const SMOKES = [
@@ -607,11 +653,11 @@ async function runChecks(options, sessionInfo, result) {
       const entry = { name: "fps-scroll-1000", status: "pass", durationMs: 0, fps: null };
       try {
         const stats = await fpsScrollProbe(page);
-        const ok = stats.p95Ms <= FPS_BUDGET_MS;
+        const ok = stats.p95Ms <= stats.budgetMs;
         entry.durationMs = Date.now() - startedAt;
-        entry.fps = { ...stats, budgetMs: FPS_BUDGET_MS, mode: options.fpsMode, pass: ok };
+        entry.fps = { ...stats, mode: options.fpsMode, pass: ok };
         if (!ok) {
-          const detail = `p95 帧间隔 ${stats.p95Ms.toFixed(1)}ms 超 ${FPS_BUDGET_MS}ms（1000 项 + 动画全开，ADR-0008 §9.1）`;
+          const detail = `p95 帧间隔 ${stats.p95Ms.toFixed(1)}ms 超 ${stats.budgetMs.toFixed(2)}ms（预算=刷新周期+1ms，实测 ${stats.refreshHz}Hz，1000 项 + 动画全开，ADR-0008 §9.1/§9.4）`;
           if (options.fpsMode === "gate") {
             entry.status = "fail";
             entry.error = detail;
