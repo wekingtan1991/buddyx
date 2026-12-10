@@ -777,6 +777,8 @@ describe("IPC 传输表面（票 #71）", () => {
         NOT_IN_TRASH: true,
         NOT_IN_STAGING: true,
         NEEDS_PERMANENT_CONFIRMATION: true,
+        SHELL_UNAVAILABLE: true,
+        ENGINE_NOT_STARTED: true,
       } satisfies Record<FailureKind, true>,
       UpdateAvailability: {
         upToDate: true,

@@ -269,6 +269,8 @@
       "operation.notInTrash": "This item is no longer in the Recycle Bin. It may have been emptied.",
       "operation.notInStaging": "The overwritten file is no longer in the staging area and cannot be restored.",
       "operation.needsPermanentConfirmation": "This location has no Recycle Bin. Deletion requires confirmation.",
+      "operation.shellUnavailable": "The system shell is unavailable (Explorer is not running). Nothing was deleted.",
+      "operation.engineNotStarted": "The delete did not respond. It was aborted, please retry.",
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped.",
       "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone.",

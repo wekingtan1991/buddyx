@@ -1591,7 +1591,8 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
             "FailureKind".to_owned(),
             enum_tags!(
                 FailureKind: PathTooLong, FileLocked, AccessDenied, NameConflict, IoError,
-                DirectoryNotEmpty, NotInTrash, NotInStaging, NeedsPermanentConfirmation
+                DirectoryNotEmpty, NotInTrash, NotInStaging, NeedsPermanentConfirmation,
+                ShellUnavailable, EngineNotStarted
             ),
         ),
         (

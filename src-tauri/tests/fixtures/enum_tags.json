@@ -94,7 +94,9 @@
     "DirectoryNotEmpty": "DIRECTORY_NOT_EMPTY",
     "NotInTrash": "NOT_IN_TRASH",
     "NotInStaging": "NOT_IN_STAGING",
-    "NeedsPermanentConfirmation": "NEEDS_PERMANENT_CONFIRMATION"
+    "NeedsPermanentConfirmation": "NEEDS_PERMANENT_CONFIRMATION",
+    "ShellUnavailable": "SHELL_UNAVAILABLE",
+    "EngineNotStarted": "ENGINE_NOT_STARTED"
   },
   "UpdateAvailability": {
     "UpToDate": "upToDate",

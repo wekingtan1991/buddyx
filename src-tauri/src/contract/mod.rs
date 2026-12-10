@@ -1052,6 +1052,10 @@ pub enum FailureKind {
     NotInStaging,
     /// 目标介质不可回收，且用户未确认永久删除。
     NeedsPermanentConfirmation,
+    /// 没有 Shell（explorer 不在），回收站删除无法提交（票 #160）。
+    ShellUnavailable,
+    /// 删除引擎迟迟没有动静，已中止本次回收站删除（票 #160）。
+    EngineNotStarted,
 }
 
 /// 部分失败中的单条记录。`name` 是展示名，不含路径。

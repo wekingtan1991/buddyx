@@ -269,6 +269,8 @@
       "operation.notInTrash": "回收站里已找不到该项目，可能已被清空。",
       "operation.notInStaging": "暂存区里已找不到被覆盖的旧文件，无法还原。",
       "operation.needsPermanentConfirmation": "该位置不支持回收站，删除前需要确认。",
+      "operation.shellUnavailable": "系统 Shell 不可用（资源管理器未运行），删除未执行。",
+      "operation.engineNotStarted": "删除迟迟没有响应，已中止本次删除，请重试。",
       "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
       "operation.ioError": "磁盘操作失败，跳过该项。",
       "operation.stagingUnavailable": "暂存区不可用，本次覆盖无法撤销。",

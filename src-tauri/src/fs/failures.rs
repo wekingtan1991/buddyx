@@ -59,6 +59,22 @@ impl EntryFailure {
             "ipc.error.operation.needsPermanentConfirmation",
         )
     }
+
+    /// 构造「没有 Shell（explorer 不在），回收站删除无法提交」的失败（票 #160）。
+    pub fn shell_unavailable() -> Self {
+        Self::new(
+            FailureKind::ShellUnavailable,
+            "ipc.error.operation.shellUnavailable",
+        )
+    }
+
+    /// 构造「删除引擎迟迟没有动静，已中止」的失败（票 #160）。
+    pub fn engine_not_started() -> Self {
+        Self::new(
+            FailureKind::EngineNotStarted,
+            "ipc.error.operation.engineNotStarted",
+        )
+    }
 }
 
 /// 把系统错误映射成分类 + i18n key，并尽力指认占用者。
