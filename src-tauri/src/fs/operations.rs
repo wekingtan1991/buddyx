@@ -133,10 +133,138 @@ impl<'a> OverwriteBackup<'a> {
 /// `cancel` 由调用方持有，置为 `true` 后执行器在下一个条目边界停止；已完成的
 /// 条目不会回滚（回滚是撤销栈的职责）。`on_progress` 在每个条目边界收到快照。
 /// `overwrite` 决定覆盖时旧文件进不进暂存区，`policy` 决定同名冲突怎么处理。
+/// `parallel` 只对复制生效：无冲突小文件条目按 chunk 并行（票 #161），关闭或
+/// 移动时与并行层引入前的串行行为完全一致。
 ///
 /// # 返回
 /// 进度快照 + 成功条目明细（含被覆盖旧文件的备份句柄）。任何条目失败都会
 /// 记录到 `failures` 并继续处理后续条目。
+/// 并行复制段的攒批大小（票 #161）。与删除的 [`DELETE_CHUNK_SIZE`] 同构：
+/// 取消粒度（最多滞后一批）与并行收益的折中——万级小文件在 NVMe 上一批
+/// 约 1s 内完成。
+const COPY_PARALLEL_CHUNK: usize = 64;
+
+/// 单条目超过这个字节数不进并行段（基准：大文件并行无收益，串行保留
+/// 取消粒度与逐条进度）。
+const PARALLEL_MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 攒批的无冲突复制条目（并行段输入）；`entry` 借用外层条目切片。
+struct BufferedCopy<'a> {
+    entry: &'a ResolvedEntry,
+    destination: PathBuf,
+}
+
+/// 无冲突 File 条目是否可进并行段（票 #161 验收：链接/junction 退回安全路径）。
+///
+/// `verbose_metadata` 是 lstat：链接自己按串行处理（跟随目标的语义交还给
+/// 串行路径）；大文件并行无收益（基准报告），超过上限走串行保留取消粒度。
+/// 判定失败（源不可见等）保守回串行——失败由串行路径如实记录。
+fn parallel_copy_eligible(source: &Path) -> bool {
+    match verbose_metadata(source) {
+        Ok(meta) => !meta.is_symlink() && meta.len() <= PARALLEL_MAX_ENTRY_BYTES,
+        Err(_) => false,
+    }
+}
+
+/// 执行并聚合一批无冲突复制条目；chunk 边界上报一次进度。
+///
+/// `workers > 1` 且攒到多条时按 worker 数均分连续段，每段一个作用域线程
+/// 顺序调 [`copy_entry`]（每条目前查取消），段间无共享可变状态、结果槽归
+/// 各线程独有，join 后按原条目顺序聚合——失败记录与成功登记的顺序与串行
+/// 完全一致。返回 `true` 表示取消已生效：chunk 内已完成的条目全部登记，
+/// 调用方应立即以 `Cancelled` 终态收尾（与串行的条目边界语义一致）。
+fn flush_copy_buffer(
+    buffer: &mut Vec<BufferedCopy<'_>>,
+    progress: &mut OperationProgress,
+    completed_entries: &mut Vec<CompletedEntry>,
+    cancel: &AtomicBool,
+    workers: usize,
+    on_progress: &mut dyn FnMut(Arc<OperationProgress>),
+) -> bool {
+    if buffer.is_empty() {
+        return false;
+    }
+    progress.current_name = buffer[0].entry.name.clone();
+    on_progress(Arc::new(progress.clone()));
+
+    let mut slots: Vec<Option<Result<(), EntryFailure>>> =
+        (0..buffer.len()).map(|_| None).collect();
+    if workers > 1 && buffer.len() > 1 {
+        // 均分连续段；join 收集顺序 = 段顺序 = 原条目顺序。
+        let per_worker = buffer.len().div_ceil(workers);
+        let collected: Vec<Vec<Option<Result<(), EntryFailure>>>> = thread::scope(|scope| {
+            let handles: Vec<_> = buffer
+                .chunks(per_worker)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        let mut owned: Vec<Option<Result<(), EntryFailure>>> =
+                            (0..chunk.len()).map(|_| None).collect();
+                        for (slot, buffered) in owned.iter_mut().zip(chunk) {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            *slot = Some(copy_entry(
+                                &buffered.entry.source,
+                                &buffered.destination,
+                                cancel,
+                                &mut |_| {},
+                            ));
+                        }
+                        owned
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("copy worker panicked"))
+                .collect()
+        });
+        for (slot, chunk) in slots.chunks_mut(per_worker).zip(collected) {
+            slot.clone_from_slice(&chunk);
+        }
+    } else {
+        for (slot, buffered) in slots.iter_mut().zip(buffer.iter()) {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            *slot = Some(copy_entry(
+                &buffered.entry.source,
+                &buffered.destination,
+                cancel,
+                &mut |_| {},
+            ));
+        }
+    }
+
+    // 按原条目顺序聚合：成功登记（撤销需要）、失败记录；chunk 全部聚合完
+    // 才响应取消——并行段里已完成的条目不能丢登记。
+    for (slot, buffered) in slots.into_iter().zip(buffer.iter()) {
+        match slot {
+            Some(Ok(())) => {
+                progress.completed += 1;
+                completed_entries.push(CompletedEntry {
+                    entry_id: buffered.entry.id.clone(),
+                    name: buffered.entry.name.clone(),
+                    kind: buffered.entry.kind,
+                    destination: buffered.destination.clone(),
+                    staged: None,
+                });
+            }
+            Some(Err(failure)) if !cancel.load(Ordering::Relaxed) => {
+                record_failure(progress, buffered.entry, failure);
+            }
+            // 取消后的失败与被取消跳过的条目（None）都不再记失败。
+            _ => {}
+        }
+    }
+
+    let cancelled = cancel.load(Ordering::Relaxed);
+    buffer.clear();
+    on_progress(Arc::new(progress.clone()));
+    cancelled
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn execute<F>(
     operation_id: &str,
     kind: OperationKind,
@@ -144,6 +272,7 @@ pub fn execute<F>(
     cancel: &AtomicBool,
     overwrite: OverwriteBackup<'_>,
     policy: &ConflictPolicy,
+    parallel: bool,
     mut on_progress: F,
 ) -> ExecutionOutcome
 where
@@ -169,6 +298,24 @@ where
     let mut staging_degraded = false;
     // 只有「覆盖成功但没备份」才算撤销降级；纯移动仍可撤销。
     let mut overwrite_undo_degraded = false;
+
+    // 票 #161：并行段只吃「无冲突小文件复制」条目；开关关闭或场景不满足时
+    // parallel_workers 为 1，全程走原串行路径，行为与并行层引入前一致。
+    // 线程数按目标盘介质判定（基准见 docs/reports/复制串行基准-2026-12-10.md）。
+    let parallel_workers = if parallel && kind == OperationKind::Copy {
+        match entries
+            .first()
+            .and_then(|entry| entry.destination.parent())
+            .map(Path::to_path_buf)
+        {
+            Some(dir) => media::copy_workers_for(&dir),
+            None => 1,
+        }
+    } else {
+        1
+    };
+    let mut buffer: Vec<BufferedCopy<'_>> = Vec::new();
+
     on_progress(Arc::new(progress.clone()));
 
     for (index, entry) in entries.iter().enumerate() {
@@ -260,6 +407,49 @@ where
         // 暂存降级时目标仍在原位：覆盖必须走「直接接管」路径，
         // 否则 copy_entry 的同名检查会把整批覆盖全挡成失败。
         let overwriting = staged.is_none() && resolution == ConflictResolution::Overwrite;
+        // 票 #161：无冲突的小文件复制条目先攒批并行；冲突、覆盖、大文件、
+        // 链接与移动条目打断攒批，先清缓冲再走原串行路径（行为不变）。
+        let parallel_eligible = parallel_workers > 1
+            && !conflict
+            && entry.kind == EntryKind::File
+            && parallel_copy_eligible(&entry.source);
+        if parallel_eligible {
+            buffer.push(BufferedCopy {
+                entry,
+                destination: destination.clone(),
+            });
+            if buffer.len() >= COPY_PARALLEL_CHUNK
+                && flush_copy_buffer(
+                    &mut buffer,
+                    &mut progress,
+                    &mut completed_entries,
+                    cancel,
+                    parallel_workers,
+                    &mut on_progress,
+                )
+            {
+                return ExecutionOutcome {
+                    progress,
+                    completed_entries,
+                    undo_degraded: overwrite_undo_degraded,
+                };
+            }
+            continue;
+        }
+        if flush_copy_buffer(
+            &mut buffer,
+            &mut progress,
+            &mut completed_entries,
+            cancel,
+            parallel_workers,
+            &mut on_progress,
+        ) {
+            return ExecutionOutcome {
+                progress,
+                completed_entries,
+                undo_degraded: overwrite_undo_degraded,
+            };
+        }
         let attempted = if conflict && resolution == ConflictResolution::Skip {
             // 既有语义：同名视为跳过，不改写目标。
             Err(EntryFailure::new(
@@ -358,6 +548,22 @@ where
         }
         // 条目一结束就上报：取消信号必须在下一个条目边界前被看到。
         on_progress(Arc::new(progress.clone()));
+    }
+
+    // 收尾：flush 最后一批攒批条目；取消时已完成条目已在 chunk 内登记。
+    if flush_copy_buffer(
+        &mut buffer,
+        &mut progress,
+        &mut completed_entries,
+        cancel,
+        parallel_workers,
+        &mut on_progress,
+    ) {
+        return ExecutionOutcome {
+            progress,
+            completed_entries,
+            undo_degraded: overwrite_undo_degraded,
+        };
     }
 
     progress.current_name.clear();
@@ -1059,6 +1265,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |snapshot| snapshots.borrow_mut().push((*snapshot).clone()),
         )
         .progress;
@@ -1094,6 +1301,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |_| {},
         )
         .progress;
@@ -1127,6 +1335,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |_| {},
         )
         .progress;
@@ -1159,6 +1368,7 @@ mod tests {
             &cancel,
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |snapshot| {
                 if snapshot.completed == 1 {
                     cancel.store(true, Ordering::Relaxed);
@@ -1193,6 +1403,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |_| {},
         )
         .progress;
@@ -1225,6 +1436,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |snapshot| {
                 // on_child 在读取子项元数据后、实际复制前上报名字；此刻移走源文件，
                 // 制造真实的「目录复制到一半失败」，不靠 mock。
@@ -1268,6 +1480,7 @@ mod tests {
             &cancel,
             OverwriteBackup::staged(&staging),
             &ConflictPolicy::default(),
+            false,
             |snapshot| {
                 if snapshot.current_name.ends_with(".txt") {
                     child_seen.set(child_seen.get() + 1);
@@ -1309,6 +1522,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &policy,
+            false,
             |_| {},
         );
 
@@ -1346,6 +1560,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &policy,
+            false,
             |_| {},
         );
 
@@ -1494,6 +1709,7 @@ mod tests {
             &AtomicBool::new(false),
             OverwriteBackup::staged(&staging),
             &policy,
+            false,
             |_| {},
         );
 

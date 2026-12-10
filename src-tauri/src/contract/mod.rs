@@ -219,7 +219,7 @@ pub enum ViewModePreference {
     Grid,
 }
 
-/// 写盘的应用级偏好：只有这五项，per-tab 会话态一律不在其中（ADR-0003）。
+/// 写盘的应用级偏好：只有这六项，per-tab 会话态一律不在其中（ADR-0003）。
 ///
 /// 标签页 / 分屏 / 选区 / 撤销栈属于 Undo Scope 与浏览会话状态，重启即丢；
 /// 新增字段必须先过「不是会话态」这一关，并有测试锁死字段名集合。
@@ -234,6 +234,8 @@ pub struct AppPreferences {
     pub language: AppLanguage,
     pub sidebar_visible: bool,
     pub default_view: ViewModePreference,
+    /// 海量小文件复制的并行 IO 段（票 #161）；新设置默认关闭。
+    pub parallel_copy: bool,
 }
 
 impl Default for AppPreferences {
@@ -247,6 +249,7 @@ impl Default for AppPreferences {
             language: AppLanguage::ZhCn,
             sidebar_visible: true,
             default_view: ViewModePreference::List,
+            parallel_copy: false,
         }
     }
 }

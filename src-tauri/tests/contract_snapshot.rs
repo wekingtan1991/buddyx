@@ -213,6 +213,7 @@ fn sample_app_preferences() -> AppPreferences {
         language: AppLanguage::EnUs,
         sidebar_visible: false,
         default_view: ViewModePreference::Grid,
+        parallel_copy: true,
     }
 }
 

@@ -322,6 +322,9 @@
     "update": {
       "label": "App updates",
       "check": "Check for updates"
+    },
+    "parallelCopy": {
+      "label": "Copy many small files in parallel"
     }
   },
   "update": {

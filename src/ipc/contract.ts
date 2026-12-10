@@ -71,7 +71,7 @@ export type AppLanguage = "zh-CN" | "en-US";
 export type ViewModePreference = "list" | "grid";
 
 /**
- * 写盘的应用级偏好：只有五项（主题偏好已删，票 #238 / #244）。
+ * 写盘的应用级偏好：只有六项（主题偏好已删，票 #238 / #244）。
  *
  * 标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），不在此结构里。
  * 旧配置的 `theme` 键由后端解码前剔除。
@@ -82,6 +82,8 @@ export interface AppPreferences {
   language: AppLanguage;
   sidebarVisible: boolean;
   defaultView: ViewModePreference;
+  /** 海量小文件复制的并行 IO 段（票 #161）；新设置默认关闭。 */
+  parallelCopy: boolean;
 }
 
 export interface PageRequest {

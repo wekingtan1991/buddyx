@@ -322,6 +322,9 @@
     "update": {
       "label": "应用更新",
       "check": "检查更新"
+    },
+    "parallelCopy": {
+      "label": "并行复制海量小文件"
     }
   },
   "update": {

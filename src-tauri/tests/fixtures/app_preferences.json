@@ -6,5 +6,6 @@
   },
   "language": "en-US",
   "sidebarVisible": false,
-  "defaultView": "grid"
+  "defaultView": "grid",
+  "parallelCopy": true
 }

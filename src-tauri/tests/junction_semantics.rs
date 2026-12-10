@@ -63,6 +63,7 @@ fn run_copy(dir: &TempDir, entries: &[ResolvedEntry]) -> operations::ExecutionOu
         &AtomicBool::new(false),
         OverwriteBackup::staged(&staging),
         &ConflictPolicy::default(),
+        false,
         |_| {},
     )
 }
