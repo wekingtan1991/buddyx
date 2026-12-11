@@ -84,6 +84,7 @@
       "home": "Home",
       "desktop": "Desktop",
       "downloads": "Downloads",
+      "refreshRoots": "Refresh drive list",
       "empty": "No quick access items"
     },
     "roots": {

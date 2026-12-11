@@ -84,6 +84,7 @@
       "home": "主目录",
       "desktop": "桌面",
       "downloads": "下载",
+      "refreshRoots": "刷新驱动器列表",
       "empty": "暂无快速访问项"
     },
     "roots": {

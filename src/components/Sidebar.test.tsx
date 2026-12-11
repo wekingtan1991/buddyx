@@ -57,6 +57,10 @@ describe("侧栏导航", () => {
     await userEvent.tab();
     await userEvent.tab();
     await userEvent.tab();
+    expect((document.activeElement as HTMLElement).getAttribute("aria-label")).toBe(
+      "刷新驱动器列表",
+    );
+    await userEvent.tab();
     expect((document.activeElement as HTMLElement).textContent).toBe("本地磁盘 (C:)");
     await userEvent.keyboard("{enter}");
 
@@ -64,5 +68,50 @@ describe("侧栏导航", () => {
       rootId: "drive-c",
       segments: [],
     });
+  });
+
+  it("手动刷新后新插入的盘符出现在侧栏，当前目录不动", async () => {
+    const client = createBrowserStub();
+    render(<Harness client={client} />);
+    await screen.findByRole("button", { name: "本地磁盘 (C:)" });
+    client.home = {
+      ...client.home,
+      roots: [
+        { id: "drive-c", label: "C:", kind: "drive" },
+        { id: "drive-d", label: "D:", kind: "drive" },
+      ],
+    };
+
+    await userEvent.click(screen.getByRole("button", { name: "刷新驱动器列表" }));
+
+    expect(await screen.findByRole("button", { name: "本地磁盘 (D:)" })).toBeDefined();
+    // 刷新根不是导航：当前目录的高亮不该被动过。
+    expect(screen.getByRole("button", { name: "主目录" }).getAttribute("aria-current")).toBe(
+      "location",
+    );
+    expect(screen.getByRole("button", { name: "本地磁盘 (C:)" }).getAttribute("aria-current")).toBe(
+      "location",
+    );
+  });
+
+  it("手动刷新后拔掉的盘符从侧栏消失", async () => {
+    const client = createBrowserStub();
+    client.home = {
+      ...client.home,
+      roots: [
+        { id: "drive-c", label: "C:", kind: "drive" },
+        { id: "drive-d", label: "D:", kind: "drive" },
+      ],
+    };
+    render(<Harness client={client} />);
+    await screen.findByRole("button", { name: "本地磁盘 (D:)" });
+    client.home = { ...client.home, roots: [{ id: "drive-c", label: "C:", kind: "drive" }] };
+
+    await userEvent.click(screen.getByRole("button", { name: "刷新驱动器列表" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "本地磁盘 (D:)" })).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "本地磁盘 (C:)" })).toBeDefined();
   });
 });

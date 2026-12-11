@@ -126,11 +126,23 @@ export class StubIpcClient implements IpcClient {
   readonly preferenceUpdates: AppPreferences[] = [];
 
   constructor(
-    private readonly home: BrowserHome,
+    /** 启动信息；测试可改写它来模拟「运行期插拔盘符后后端给出新根」（票 #143）。 */
+    public home: BrowserHome,
     private readonly pages: Map<string, DirListingPage>,
   ) {}
 
+  /** `getBrowserHome` 的调用次数：启动一次，刷新根每次再加一。 */
+  browserHomeCalls = 0;
+  /** 设为非空时 `getBrowserHome` 一律失败（票 #143：刷新根失败必须可见）。 */
+  failBrowserHome: IpcError | null = null;
+
   getBrowserHome(): Promise<BrowserHome> {
+    this.browserHomeCalls += 1;
+    if (this.failBrowserHome) {
+      return Promise.reject(
+        Object.assign(new Error(this.failBrowserHome.messageKey), this.failBrowserHome),
+      );
+    }
     return Promise.resolve(this.home);
   }
 
