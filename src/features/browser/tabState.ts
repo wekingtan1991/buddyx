@@ -1,4 +1,4 @@
-import type { DirTarget, SortSpec } from "../../ipc/contract";
+import type { DirTarget, QuickAccessEntry, RootDescriptor, SortSpec } from "../../ipc/contract";
 import {
   browserReducer,
   currentTarget,
@@ -39,6 +39,13 @@ export type TabsAction =
   | { type: "applyDefaultSort"; sort: SortSpec }
   | { type: "browser"; action: BrowserAction }
   | { type: "browserAt"; tabId: string; action: BrowserAction }
+  /**
+   * 根清单刷新落到全部标签（票 #143）。
+   *
+   * 侧栏只读活动栏，但切到后台标签时不能看到刷新前的旧根，所以根与快速访问
+   * 是应用级的：一次刷新写进每个标签各自的浏览状态。
+   */
+  | { type: "rootsLoaded"; roots: RootDescriptor[]; quickAccess: QuickAccessEntry[] }
   | { type: "tabOpened" }
   | { type: "tabClosed"; id: string }
   | { type: "tabActivated"; id: string }
@@ -154,6 +161,19 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
             ? { ...tab, browser: browserReducer(tab.browser, action.action) }
             : tab,
         ),
+      };
+
+    case "rootsLoaded":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) => ({
+          ...tab,
+          browser: browserReducer(tab.browser, {
+            type: "rootsLoaded",
+            roots: action.roots,
+            quickAccess: action.quickAccess,
+          }),
+        })),
       };
 
     case "tabOpened": {

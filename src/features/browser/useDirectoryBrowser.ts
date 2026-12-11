@@ -370,6 +370,8 @@ export interface BrowserController {
   retry: () => void;
   /** 重新拉取根列表（启动信息失败时用）。 */
   reload: () => void;
+  /** 重拉根清单（票 #143）：插拔 U 盘 / 映射盘后手动刷新侧栏，不动当前目录。 */
+  refreshRoots: () => void;
   /** 活动栏的过滤状态（草稿 + 已生效词 + 焦点请求，票 #14）。 */
   filter: FilterState;
   /** 击键：只更新草稿，去抖到期才真正筛选。 */
@@ -1503,6 +1505,22 @@ export function useDirectoryBrowser(
   const reload = useCallback(() => {
     setBootNonce((value) => value + 1);
   }, []);
+
+  /**
+   * 重拉根清单（票 #143）。
+   *
+   * 只采纳后端下发的根与快速访问，`initialTarget` 一律丢弃——刷新根不是导航，
+   * 换掉当前目录与历史就等于把用户踢回启动目录。失败走统一错误出口，侧栏
+   * 保留刷新前的清单。
+   */
+  const refreshRoots = useCallback(() => {
+    void client
+      .getBrowserHome()
+      .then((home) => {
+        dispatchTabs({ type: "rootsLoaded", roots: home.roots, quickAccess: home.quickAccess });
+      })
+      .catch(reportError);
+  }, [client, reportError]);
 
   /** 活动栏排序（表头按钮）；分屏下作用于活动栏。 */
   const sortBy = useCallback(
@@ -2802,6 +2820,7 @@ export function useDirectoryBrowser(
     goUp,
     retry,
     reload,
+    refreshRoots,
     filter: state.filter,
     setFilterDraft,
     commitFilter,

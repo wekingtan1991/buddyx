@@ -138,6 +138,13 @@ export interface BrowserState {
 export type BrowserAction =
   | { type: "homeLoaded"; home: BrowserHome }
   | { type: "homeFailed"; error: IpcError }
+  /**
+   * 运行期重拉根清单（票 #143）：只换根与快速访问。
+   *
+   * 刷新根不是导航——当前目录、历史、分页窗口与选区一律不动，所以不能复用
+   * `homeLoaded`（它会重置列表并把历史压回启动目录）。
+   */
+  | { type: "rootsLoaded"; roots: RootDescriptor[]; quickAccess: QuickAccessEntry[] }
   | { type: "navigate"; target: DirTarget }
   | { type: "addressTextLoaded"; target: DirTarget; text: string }
   | { type: "focusAddress" }
@@ -219,6 +226,9 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "homeFailed":
       return { ...state, boot: "failed", bootError: action.error };
+
+    case "rootsLoaded":
+      return { ...state, roots: action.roots, quickAccess: action.quickAccess };
 
     case "navigate":
       return navigateTo(state, action.target);

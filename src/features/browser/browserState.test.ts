@@ -661,3 +661,31 @@ describe("离散多选（票 #229）", () => {
     expect(invalidated.cursor).toBeNull();
   });
 });
+
+describe("运行期刷新根清单（票 #143）", () => {
+  it("只换根与快速访问，当前目录、历史、分页窗口与选区都不动", () => {
+    const before = browserReducer(loaded(), { type: "selectAll" });
+
+    const next = browserReducer(before, {
+      type: "rootsLoaded",
+      roots: [
+        { id: "drive-c", label: "C:", kind: "drive" },
+        { id: "drive-d", label: "D:", kind: "drive" },
+      ],
+      quickAccess: [],
+    });
+
+    expect(next.roots.map((root) => root.id)).toEqual(["drive-c", "drive-d"]);
+    expect(next.quickAccess).toEqual([]);
+    expect(currentTarget(next)).toEqual(target("Users"));
+    expect(next.history).toBe(before.history);
+    expect(next.historyIndex).toBe(before.historyIndex);
+    expect(next.generation).toBe(before.generation);
+    expect(next.pages).toBe(before.pages);
+    expect(next.phase).toBe(before.phase);
+    expect(next.total).toBe(before.total);
+    expect(next.revision).toBe(before.revision);
+    expect(next.cursor).toBe(before.cursor);
+    expect(next.anchor).toBe(before.anchor);
+  });
+});

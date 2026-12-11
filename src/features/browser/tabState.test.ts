@@ -331,3 +331,29 @@ describe("分屏布局状态机（票 #253：全标签平铺）", () => {
     expect(isSplit(state)).toBe(false);
   });
 });
+
+describe("根清单刷新（票 #143）", () => {
+  it("刷新落到全部标签，且各标签的当前目录与历史原样保留", () => {
+    let state = booted();
+    state = tabsReducer(state, { type: "tabOpened" });
+    const targetsBefore = state.tabs.map((tab) => currentTarget(tab.browser));
+
+    const next = tabsReducer(state, {
+      type: "rootsLoaded",
+      roots: [
+        { id: "drive-c", label: "C:", kind: "drive" },
+        { id: "drive-d", label: "D:", kind: "drive" },
+      ],
+      quickAccess: [],
+    });
+
+    expect(next.tabs.map((tab) => tab.browser.roots.map((root) => root.id))).toEqual([
+      ["drive-c", "drive-d"],
+      ["drive-c", "drive-d"],
+    ]);
+    expect(next.tabs.map((tab) => currentTarget(tab.browser))).toEqual(targetsBefore);
+    expect(next.tabs.map((tab) => tab.browser.history)).toEqual(
+      state.tabs.map((tab) => tab.browser.history),
+    );
+  });
+});
