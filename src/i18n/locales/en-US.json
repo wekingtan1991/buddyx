@@ -175,6 +175,7 @@
         "cancelled": "Cancelled",
         "failed": "Failed"
       },
+      "title": "{{kind}} · {{state}}",
       "skipped": "{{count}} skipped",
       "cancel": "Cancel operation",
       "cancelHint": "Cancel operation (Esc)",

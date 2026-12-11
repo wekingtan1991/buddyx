@@ -254,3 +254,76 @@ describe("并发进度与订阅健壮性（票 #34）", () => {
     });
   });
 });
+
+describe("终态卡片关闭与展示项回退（票 #178）", () => {
+  /** 提交两个并发操作并让它们各自进入指定状态。 */
+  async function mountTwoOperations(
+    first: OperationProgress["state"],
+    second: OperationProgress["state"],
+  ) {
+    const { client, result } = await mountBrowser();
+    await copyRowToDocs(result, 2);
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    await copyRowToDocs(result, 3);
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(2);
+    });
+    const [firstId, secondId] = client.operations.map((item) => item.operationId);
+    act(() => {
+      client.emitOperationProgress(progressOf(firstId ?? "", "copy", first, 1));
+      client.emitOperationProgress(progressOf(secondId ?? "", "copy", second, 1));
+    });
+    await waitFor(() => {
+      expect(result.current.operations).toHaveLength(2);
+    });
+    return { client, result, firstId: firstId ?? "", secondId: secondId ?? "" };
+  }
+
+  it("关掉当前展示项后回退到最新运行项", async () => {
+    const { result, firstId, secondId } = await mountTwoOperations("completed", "running");
+
+    act(() => {
+      result.current.selectOperation(firstId);
+    });
+    expect(result.current.operation?.operationId).toBe(firstId);
+
+    act(() => {
+      result.current.dismissOperation(firstId);
+    });
+    expect(result.current.operation?.operationId).toBe(secondId);
+  });
+
+  it("没有运行项时回退到最新剩余项，登记表清空后整体卸载", async () => {
+    const { result, firstId, secondId } = await mountTwoOperations("completed", "completed");
+
+    act(() => {
+      result.current.selectOperation(firstId);
+    });
+    act(() => {
+      result.current.dismissOperation(firstId);
+    });
+    expect(result.current.operation?.operationId).toBe(secondId);
+
+    act(() => {
+      result.current.dismissOperation(secondId);
+    });
+    expect(result.current.operations).toHaveLength(0);
+    expect(result.current.operation).toBeNull();
+  });
+
+  it("终态按 Esc 关闭卡片，不发取消请求", async () => {
+    const { client, result, firstId } = await mountTwoOperations("completed", "running");
+
+    act(() => {
+      result.current.selectOperation(firstId);
+    });
+    act(() => {
+      result.current.onKeyDown(key("Escape"));
+    });
+
+    expect(result.current.operations.map((item) => item.operationId)).not.toContain(firstId);
+    expect(client.cancelledOperations).toHaveLength(0);
+  });
+});

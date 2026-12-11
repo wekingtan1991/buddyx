@@ -174,6 +174,8 @@ export interface OperationView {
   total: number;
   currentName: string;
   canCancel: boolean;
+  /** 本次操作无法撤销（超出撤销上限 / 暂存区不可用）：卡片须常驻到用户关闭。 */
+  undoDegraded: boolean;
   /** 跳过项明细：名称 + 分类 + 占用者，用于完成后汇总。 */
   failures: OperationProgress["failures"];
 }
@@ -495,6 +497,7 @@ function toOperationView(progress: OperationProgress): OperationView {
     total: progress.total,
     currentName: progress.currentName,
     canCancel: !isTerminalTransactionState(progress.state),
+    undoDegraded: progress.undoDegraded,
     failures: progress.failures,
   };
 }
@@ -523,6 +526,19 @@ function lastOperation(
   let latest: OperationProgress | undefined;
   for (const progress of operations.values()) {
     latest = progress;
+  }
+  return latest;
+}
+
+/** 登记表里最新提交且还没结束的一项；全部终态时返回 undefined。 */
+function latestRunningOperation(
+  operations: ReadonlyMap<string, OperationProgress>,
+): OperationProgress | undefined {
+  let latest: OperationProgress | undefined;
+  for (const progress of operations.values()) {
+    if (!isTerminalTransactionState(progress.state)) {
+      latest = progress;
+    }
   }
   return latest;
 }
@@ -2433,10 +2449,15 @@ export function useDirectoryBrowser(
     [transferToOtherPane],
   );
 
-  /** 面板展示的操作：显式选择优先，否则跟随最新提交的那个。 */
+  /**
+   * 卡片展示的操作：显式选择优先，否则最新提交且仍在运行的那个。
+   *
+   * 当前展示项被关闭后回退到最新运行项（票 #178）；没有运行项时再退到最新
+   * 剩余项，登记表空了就整体卸载，不留空壳。
+   */
   const currentOperation = useMemo(() => {
     const picked = selectedOperationId ? operations.get(selectedOperationId) : undefined;
-    const progress = picked ?? lastOperation(operations);
+    const progress = picked ?? latestRunningOperation(operations) ?? lastOperation(operations);
     return progress ? toOperationView(progress) : null;
   }, [operations, selectedOperationId]);
 
@@ -2693,10 +2714,13 @@ export function useDirectoryBrowser(
           dispatch({ type: "goUp" });
           break;
         case "Escape":
-          // 优先级：取消面板展示的操作 → 清空过滤（恢复全列表）→ 清空选区。
+          // 优先级：取消运行中的操作 → 关闭终态卡片（票 #178）→ 清空过滤 → 清空选区。
           if (currentOperation?.canCancel) {
             event.preventDefault();
             cancelOperation();
+          } else if (currentOperation) {
+            event.preventDefault();
+            dismissOperation(currentOperation.operationId);
           } else if (state.filter.applied !== "" || state.filter.draft !== "") {
             event.preventDefault();
             dispatch({ type: "filter", action: { type: "clear" } });
@@ -2721,6 +2745,7 @@ export function useDirectoryBrowser(
       cutSelection,
       cycleTab,
       deleteSelection,
+      dismissOperation,
       dispatch,
       focusFilter,
       moveSelectionToOtherPane,

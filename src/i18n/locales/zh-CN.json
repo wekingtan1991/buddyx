@@ -175,6 +175,7 @@
         "cancelled": "已取消",
         "failed": "失败"
       },
+      "title": "{{kind}} · {{state}}",
       "skipped": "跳过 {{count}} 项",
       "cancel": "取消操作",
       "cancelHint": "取消操作（Esc）",
