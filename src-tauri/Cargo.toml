@@ -30,7 +30,7 @@ tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-notify = "8"
+notify = "9"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 # 票 #161：Foundation（CloseHandle/INVALID_HANDLE_VALUE）、System_IO（DeviceIoControl）、
 # System_Ioctl（IOCTL_STORAGE_QUERY_PROPERTY）用于固定盘总线类型与寻道惩罚查询。
