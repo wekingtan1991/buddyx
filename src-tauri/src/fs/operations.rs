@@ -22,7 +22,9 @@ use crate::contract::{
     StorageMedium, TransactionState,
 };
 use crate::fs::failures::{EntryFailure, classify, is_locked};
-use crate::fs::paths::{remove_entry, verbose_exists, verbose_metadata, verbose_path};
+use crate::fs::paths::{
+    is_placeholder_metadata, remove_entry, verbose_exists, verbose_metadata, verbose_path,
+};
 use crate::fs::staging::{StagedBackup, StagingArea};
 use crate::fs::{listing, media, mutations, names, roots, trash};
 
@@ -154,14 +156,22 @@ struct BufferedCopy<'a> {
     destination: PathBuf,
 }
 
-/// 无冲突 File 条目是否可进并行段（票 #161 验收：链接/junction 退回安全路径）。
+/// 无冲突 File 条目是否可进并行段（票 #161 验收：链接/junction/占位退回安全路径）。
 ///
 /// `verbose_metadata` 是 lstat：链接自己按串行处理（跟随目标的语义交还给
 /// 串行路径）；大文件并行无收益（基准报告），超过上限走串行保留取消粒度。
+/// 占位文件（云盘未水合，GLOSSARY）同样退回串行（票 #289）：`fs::copy` 会
+/// 触发云端召回，8 worker × chunk 64 并发召回是网络与 CPU 双爆的风暴，
+/// 串行逐个召回一次一个。属性直接读已取回的 lstat 元数据——非链接时与
+/// `is_placeholder` 的口径一致，不多一次 stat 往返。
 /// 判定失败（源不可见等）保守回串行——失败由串行路径如实记录。
 fn parallel_copy_eligible(source: &Path) -> bool {
     match verbose_metadata(source) {
-        Ok(meta) => !meta.is_symlink() && meta.len() <= PARALLEL_MAX_ENTRY_BYTES,
+        Ok(meta) => {
+            !meta.is_symlink()
+                && meta.len() <= PARALLEL_MAX_ENTRY_BYTES
+                && !is_placeholder_metadata(&meta)
+        }
         Err(_) => false,
     }
 }
@@ -408,7 +418,7 @@ where
         // 否则 copy_entry 的同名检查会把整批覆盖全挡成失败。
         let overwriting = staged.is_none() && resolution == ConflictResolution::Overwrite;
         // 票 #161：无冲突的小文件复制条目先攒批并行；冲突、覆盖、大文件、
-        // 链接与移动条目打断攒批，先清缓冲再走原串行路径（行为不变）。
+        // 链接、占位（票 #289）与移动条目打断攒批，先清缓冲再走原串行路径（行为不变）。
         let parallel_eligible = parallel_workers > 1
             && !conflict
             && entry.kind == EntryKind::File
@@ -1848,5 +1858,46 @@ mod tests {
         // 目标就是源目录本身（is_same_location 负责）不算子树。
         let same = operation_request(("drive-c", &["a"]), ("drive-c", &["a"]), &["b"]);
         assert!(!is_destination_inside_source(&same));
+    }
+
+    /// 票 #289：占位文件（云盘未水合）不得进并行段——并行召回是风暴，
+    /// 退回串行逐个召回。夹具用真实 OFFLINE 属性（icons.rs 同款惯用法）。
+    #[cfg(windows)]
+    #[test]
+    fn placeholder_files_are_not_parallel_eligible() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let file = dir.path().join("cloud.txt");
+        std::fs::write(&file, b"stub").expect("占位夹具");
+
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        let wide: Vec<u16> = file
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+                wide.as_ptr(),
+                FILE_ATTRIBUTE_OFFLINE,
+            )
+        };
+        assert_ne!(result, 0, "设置离线属性失败");
+        assert!(!parallel_copy_eligible(&file), "占位文件必须退回串行段");
+
+        // 属性清掉后同一个文件回到并行段：确认拦的是占位属性，不是文件本身。
+        let reset = unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+                wide.as_ptr(),
+                FILE_ATTRIBUTE_NORMAL,
+            )
+        };
+        assert_ne!(reset, 0, "清除离线属性失败");
+        assert!(parallel_copy_eligible(&file), "普通小文件仍应可进并行段");
+
+        // 源不可见的保守口径不变：不可见即串行。
+        assert!(!parallel_copy_eligible(&dir.path().join("missing.txt")));
     }
 }
