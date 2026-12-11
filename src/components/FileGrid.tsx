@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -11,25 +10,24 @@ import { useTranslation } from "react-i18next";
 
 import type { EntryIcon, EntrySummary, EntryThumbnail } from "../ipc/contract";
 import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
-import { useEntryIcons } from "../features/browser/useEntryIcons";
-import { useEntryThumbnails } from "../features/browser/useEntryThumbnails";
 import { useEntryEntrance } from "../features/browser/useEntryEntrance";
-import { paneDragSelection } from "../features/browser/paneDrag";
 import { usePaneDrag } from "../features/browser/paneDragContext";
 import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { CSS_GRID_ROW_HEIGHT, readGridRowHeight } from "../lib/rowHeight";
 import type { ContextMenuRequest } from "./ContextMenu";
+import { EntryGlyph, EntryNameCell } from "./fileView/EntryNameCell";
 import {
-  EntryGlyph,
-  RenameInput,
+  PageFailedBanner,
   STATUS_PANEL,
   hasFailedPage,
-  isInDialog,
-  isTextEntry,
+  listboxProps,
   resolveStatus,
   rowId,
-  useContainerWidth,
-} from "./FileList";
+} from "./fileView/listbox";
+import { useContainerWidth } from "./fileView/useContainerWidth";
+import { useFocusOnReady, useScrollRestore } from "./fileView/useScrollRestore";
+import { makePaneContextMenu, makePressStart } from "./fileView/paneInteractions";
+import { useVisibleMedia } from "./fileView/useVisibleMedia";
 import { Badge } from "./ui/Badge";
 
 /** 网格单格最小宽度（CSS px）：列数 = floor(容器内宽 / 该值)，至少 1 列。 */
@@ -73,6 +71,10 @@ function useGridRowHeight(ref: RefObject<HTMLElement | null>): number {
  *
  * 键盘行列导航的 delta 在 useDirectoryBrowser 按本组件上抛的列数换算；
  * 选区 / 打开 / 重命名 / 复制粘贴 / 删除全部走 PaneController 同一套语义。
+ *
+ * 与列表共用的状态码、宽度观测、取图、滚动/焦点落位、失败页横幅、
+ * listbox 属性、指针起手与右键装配收在 `fileView/`（票 #273）；
+ * 本文件只保留网格独有的列数解析、行高读取与行列虚拟化。
  */
 export function FileGrid({
   pane,
@@ -144,14 +146,15 @@ export function FileGrid({
       }
     }
   }
-  const iconUrls = useEntryIcons(getEntryIcon, visibleIds);
-  const thumbnailUrls = useEntryThumbnails(
+  const { iconUrls, thumbnailUrls } = useVisibleMedia({
+    getEntryIcon,
     getEntryThumbnail,
     visibleIds,
-    getEntryThumbnail !== undefined,
+    // 网格大图区是否取图：给了取图命令才启用（列表的可选缩略图列语义不同）。
+    thumbnailsEnabled: getEntryThumbnail !== undefined,
     thumbnailClearNonce,
     thumbnailReloadNonce,
-  );
+  });
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index * columns : 0;
   const lastVisible =
     virtualItems.length > 0
@@ -188,134 +191,49 @@ export function FileGrid({
     }
   }, [state.scrollToCursorNonce, state.cursor, tabId, columns, virtualizer]);
 
-  // 换目录/排序/过滤词回到顶部；同标签的同目录刷新沿用滚动位置，换标签
-  // 则还原该标签上次离开时的位置（以「网格行」为单位存取，与列表同机制）。
-  // 视图模式切换视为换布局：FileGrid 全新挂载，layoutRef 以空 targetKey 起步，
+  // 滚动落位收在共享 useScrollRestore（票 #74 / 181 号票 / #273），与列表同一份。
+  // 视图模式切换视为换布局：FileGrid 全新挂载，initialTargetKey 传 ""，
   // 首跑即「布局已变」落回顶部；选区与光标保持不变（票 128）。
-  const layoutRef = useRef({
-    tabId,
-    targetKey: "",
-    sortKey: state.sort.key,
-    sortDirection: state.sort.direction,
-    filter: state.filter.applied,
-    gridRowHeight,
-    scrollNode: null as HTMLElement | null,
-  });
-  useEffect(() => {
-    if (status !== null) {
-      return;
-    }
-    const node = scrollRef.current;
-    if (!node) {
-      return;
-    }
-    const previous = layoutRef.current;
-    const switchedTab = previous.tabId !== tabId;
-    const layoutChanged =
-      previous.targetKey !== paneTargetKey ||
-      previous.sortKey !== state.sort.key ||
-      previous.sortDirection !== state.sort.direction ||
-      previous.filter !== state.filter.applied;
-    layoutRef.current = {
-      tabId,
-      targetKey: paneTargetKey,
-      sortKey: state.sort.key,
-      sortDirection: state.sort.direction,
-      filter: state.filter.applied,
-      gridRowHeight,
-      scrollNode: node,
-    };
-    // 同目录刷新（票 #74 与 181 号票）：容器没换、位置没丢，再写一次落位只会读到尚未
-    // 更新的 scrollTop 把位置清零；行高变化与容器重建仍要落位。
-    if (
-      !switchedTab &&
-      !layoutChanged &&
-      previous.gridRowHeight === gridRowHeight &&
-      previous.scrollNode === node
-    ) {
-      return;
-    }
-    // 读端换算后取整：DOM 的 scrollTop 本就是整数，避免行单位往返的浮点漂移。
-    const offset =
-      switchedTab || !layoutChanged ? Math.round(paneRef.current.readScroll() * gridRowHeight) : 0;
-    node.scrollTop = offset;
-    virtualizer.scrollToOffset(offset);
-    paneRef.current.trackScroll(offset / gridRowHeight);
-  }, [
+  useScrollRestore({
     status,
     tabId,
-    paneTargetKey,
-    state.sort.key,
-    state.sort.direction,
-    state.filter.applied,
-    gridRowHeight,
+    targetKey: paneTargetKey,
+    initialTargetKey: "",
+    sortKey: state.sort.key,
+    sortDirection: state.sort.direction,
+    filterApplied: state.filter.applied,
+    rowHeight: gridRowHeight,
+    scrollRef,
+    paneRef,
     virtualizer,
-  ]);
+  });
 
-  // 首次出现（加载完成）或切目录后把焦点交给活动栏，键盘流不中断。
-  // 过滤框里正在打字 / 弹窗开着 / 焦点已在别的控件上时不能抢（与列表同一组守卫，
-  // 「焦点在别的控件上」见 181 号票）。
-  useEffect(() => {
-    if (
-      status !== null ||
-      !pane.active ||
-      isTextEntry(document.activeElement) ||
-      isInDialog(document.activeElement) ||
-      (document.activeElement !== null && document.activeElement !== document.body)
-    ) {
-      return;
-    }
-    scrollRef.current?.focus();
-  }, [pane.active, status, paneTargetKey]);
-
-  // 过滤框发出「焦点交还列表」请求（Esc / Enter）；等网格真正挂载再接走焦点。
+  // 首次出现 / 切目录的抢焦点与过滤框「焦点交还列表」的接焦，收在共享
+  // useFocusOnReady（181 号票 / 2026-12-02 评审），与列表同一组守卫。
   const exitNonce = state.filter.exitNonce;
-  useEffect(() => {
-    if (exitNonce === 0 || status !== null || !pane.active || isInDialog(document.activeElement)) {
-      return;
-    }
-    scrollRef.current?.focus();
-  }, [exitNonce, pane.active, status]);
+  useFocusOnReady({
+    status,
+    active: pane.active,
+    exitNonce,
+    targetKey: paneTargetKey,
+    scrollRef,
+  });
 
-  /** 指针拖拽起手（票 203 D 路线）：拖选中格带走整个选区，拖未选中的格只带该格。 */
-  const handlePressStart = (index: number, entry: EntrySummary, event: ReactPointerEvent) => {
-    // 单栏（无拖拽 provider）、非主键（右键/中键）与编辑态不起手；
-    // 点击选区由格自身的 onClick 处理。
-    if (!drag || !pane.target || pane.renaming || event.button !== 0) {
-      return;
-    }
-    const payload = paneDragSelection(state, index, entry, tabId, pane.target);
-    if (!payload) {
-      return;
-    }
-    drag.press(
-      event.pointerId,
-      payload,
-      { x: event.clientX, y: event.clientY },
-      { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey },
-    );
-  };
+  /** 指针拖拽起手（票 203 D 路线）：共享工厂装配，列表与网格同一份守卫。 */
+  const handlePressStart = makePressStart({
+    drag,
+    target: pane.target,
+    renaming: pane.renaming,
+    state,
+    tabId,
+  });
 
   /** 右键只挂在网格容器上：未渲染的格没有监听，也不触发分页加载。 */
-  const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!onContextMenuRequest) {
-      return;
-    }
-    event.preventDefault();
-    const cell =
-      event.target instanceof Element
-        ? event.target.closest<HTMLElement>("[data-entry-index]")
-        : null;
-    const entryIndex = cell?.dataset.entryIndex;
-    onContextMenuRequest({
-      kind: cell !== null && entryIndex !== undefined ? "row" : "blank",
-      tabId: pane.tabId,
-      index: cell !== null && entryIndex !== undefined ? Number(entryIndex) : undefined,
-      x: event.clientX,
-      y: event.clientY,
-      restoreFocus: cell ?? scrollRef.current,
-    });
-  };
+  const handleContextMenu = makePaneContextMenu({
+    onContextMenuRequest,
+    tabId: pane.tabId,
+    scrollRef,
+  });
 
   return (
     <section
@@ -336,35 +254,20 @@ export function FileGrid({
         </div>
       ) : (
         <>
-          {visiblePageFailed ? (
-            <div
-              role="alert"
-              className="flex shrink-0 items-center gap-3 border-b border-danger bg-danger-soft px-3 py-1.5 text-meta text-danger"
-            >
-              <span className="min-w-0 truncate">{t("browser.state.pageFailed")}</span>
-              <button
-                type="button"
-                onClick={pane.retryPages}
-                className="ml-auto shrink-0 rounded border border-danger px-2 py-0.5 transition-colors duration-[var(--motion-fast)] hover:bg-surface-3 motion-reduce:transition-none"
-              >
-                {t("browser.error.retry")}
-              </button>
-            </div>
-          ) : null}
+          {visiblePageFailed ? <PageFailedBanner onRetry={pane.retryPages} /> : null}
           <div
             ref={scrollRef}
-            role="listbox"
-            aria-label={t("browser.list.label")}
-            aria-multiselectable="true"
-            aria-activedescendant={state.cursor !== null ? rowId(state.cursor) : undefined}
-            data-pane-tab-id={pane.tabId}
-            data-drag-over={pane.dragOver || undefined}
-            tabIndex={0}
-            onContextMenu={handleContextMenu}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / gridRowHeight)}
             className={`list-scroll min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong ${
               pane.dragOver ? "ring-2 ring-inset ring-accent-strong bg-accent-soft/40" : ""
             }`}
+            {...listboxProps({
+              label: t("browser.list.label"),
+              tabId: pane.tabId,
+              cursor: state.cursor,
+              dragOver: pane.dragOver,
+              onContextMenu: handleContextMenu,
+            })}
           >
             <div
               style={{
@@ -544,32 +447,13 @@ function EntryCell({
         </div>
       )}
       <div className="flex min-w-0 w-full items-center gap-1">
-        {iconUrl ? (
-          <img
-            data-shell-icon="true"
-            src={iconUrl}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            className="size-4 shrink-0 object-contain"
-          />
-        ) : (
-          <EntryGlyph kind={entry.kind} />
-        )}
-        {editing ? (
-          <RenameInput
-            initial={entry.name}
-            label={t("browser.rename.label")}
-            hint={t("browser.rename.hint")}
-            onCommit={onRenameCommit}
-            onCancel={onRenameCancel}
-          />
-        ) : (
-          // 本地化目录显示 desktop.ini 的展示名（#162）；改名输入框仍回真实名。
-          <span className="truncate" title={entry.label ?? entry.name}>
-            {entry.label ?? entry.name}
-          </span>
-        )}
+        <EntryNameCell
+          entry={entry}
+          iconUrl={iconUrl}
+          editing={editing}
+          onRenameCommit={onRenameCommit}
+          onRenameCancel={onRenameCancel}
+        />
       </div>
       {/* 占位文件保留标识（GLOSSARY）；徽标独立成行，窄格下不与名称抢宽。 */}
       {!editing && (entry.isSymlink || entry.isPlaceholder) ? (
