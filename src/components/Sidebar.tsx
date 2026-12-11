@@ -19,9 +19,9 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
   return (
     <nav
       aria-label={t("browser.sidebar.label")}
-      className="w-52 shrink-0 overflow-auto border-r border-border bg-sidebar px-2 py-2"
+      className="w-52 shrink-0 overflow-auto border-r border-border/70 bg-sidebar px-2 py-2.5"
     >
-      <h2 className="px-2 pt-2 pb-1 text-meta font-semibold tracking-wide text-text-muted">
+      <h2 className="px-2 pt-2.5 pb-1.5 text-meta font-semibold tracking-[0.08em] text-text-muted/80 uppercase">
         {t("browser.sidebar.quickAccess")}
       </h2>
       {state.quickAccess.length === 0 ? (
@@ -38,7 +38,7 @@ export function Sidebar({ controller }: { controller: BrowserController }) {
       )}
 
       <div className="flex items-center justify-between px-2 pt-4 pb-1">
-        <h2 className="text-meta font-semibold tracking-wide text-text-muted">
+        <h2 className="text-meta font-semibold tracking-[0.08em] text-text-muted/80 uppercase">
           {t("browser.sidebar.thisComputer")}
         </h2>
         <IconButton label={t("browser.sidebar.refreshRoots")} onClick={controller.refreshRoots}>
@@ -80,9 +80,9 @@ function SidebarItem({
       type="button"
       aria-current={active ? "location" : undefined}
       onClick={onClick}
-      className={`block min-h-7 w-full truncate rounded py-1.5 text-left text-body transition-colors duration-[var(--motion-fast)] hover:bg-surface-hover motion-reduce:transition-none ${
-        indented ? "pl-6 pr-2" : "px-2"
-      } ${active ? "bg-surface font-medium text-accent-strong" : "text-text"}`}
+      className={`block min-h-7 w-full truncate rounded-md py-1.5 text-left text-body transition-colors duration-[var(--motion-fast)] hover:bg-surface-hover motion-reduce:transition-none ${
+        indented ? "pl-6 pr-2" : "px-2.5"
+      } ${active ? "bg-surface-2 font-medium text-accent-strong shadow-[inset_1px_0_0_var(--color-accent)]" : "text-text/90"}`}
     >
       {label}
     </button>

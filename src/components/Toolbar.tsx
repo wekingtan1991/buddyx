@@ -45,7 +45,7 @@ export function Toolbar({
   return (
     <ToolbarPrimitive className="min-w-0 shrink-0">
       <div
-        className="flex items-center gap-0.5 rounded-md border border-border bg-surface px-0.5"
+        className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-surface/90 px-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.015)]"
         role="group"
         aria-label={t("browser.nav.group")}
       >
@@ -70,7 +70,7 @@ export function Toolbar({
       </div>
       <ToolbarSeparator />
       <div
-        className="flex items-center gap-0.5 rounded-md border border-border bg-surface px-0.5"
+        className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-surface/90 px-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.015)]"
         role="group"
         aria-label={t("browser.actions.group")}
       >

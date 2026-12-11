@@ -111,14 +111,14 @@ export function TabStrip({
   };
 
   return (
-    <div className="flex h-9 min-w-0 shrink-0 items-end gap-1 overflow-x-auto border-b border-border bg-surface-2 px-2 pt-1">
+    <div className="flex h-9 min-w-0 shrink-0 items-end gap-1.5 overflow-x-auto border-b border-border/80 bg-surface-2 px-2.5 pt-1.5">
       <div
         ref={listRef}
         role="tablist"
         aria-label={t("browser.tabs.group")}
         aria-orientation="horizontal"
         onKeyDown={onKeyDown}
-        className="flex min-w-0 items-end gap-1"
+        className="flex min-w-0 items-end gap-1.5"
       >
         {tabs.map((tab) => {
           const label = tab.label || t("browser.tabs.empty");
@@ -128,9 +128,11 @@ export function TabStrip({
               key={tab.id}
               data-state={state}
               onClick={() => onActivate(tab.id)}
-              className={`flex min-w-0 max-w-64 items-center overflow-hidden rounded-t-md border border-b-0 transition-colors duration-[var(--motion-fast)] motion-reduce:transition-none ${
-                tab.active ? "border-border bg-surface" : "border-transparent"
-              }`}
+              className={`flex min-w-0 max-w-64 items-center overflow-hidden rounded-t-lg border border-b-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.02)] transition-colors duration-[var(--motion-fast)] motion-reduce:transition-none ${
+                tab.active
+                  ? "border-border-strong/60 bg-surface after:absolute after:-bottom-px after:left-2 after:right-2 after:h-px after:bg-accent-strong/80 after:content-['']"
+                  : "border-transparent/80"
+              } relative`}
             >
               <button
                 type="button"
@@ -146,7 +148,7 @@ export function TabStrip({
                   event.stopPropagation();
                   onActivate(tab.id);
                 }}
-                className="min-w-0 truncate rounded-t-sm px-3 py-1 text-meta text-text-muted outline-none transition-colors duration-[var(--motion-fast)] select-none data-[state=inactive]:hover:bg-surface-raised data-[state=inactive]:hover:text-text data-[state=active]:font-medium data-[state=active]:text-text focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong motion-reduce:transition-none"
+                className="min-w-0 truncate rounded-t-md px-3 py-1.5 text-meta text-text-muted outline-none transition-colors duration-[var(--motion-fast)] select-none data-[state=inactive]:hover:bg-surface-raised data-[state=inactive]:hover:text-text data-[state=active]:font-medium data-[state=active]:text-text focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong motion-reduce:transition-none"
               >
                 {label}
               </button>
@@ -164,7 +166,12 @@ export function TabStrip({
           );
         })}
       </div>
-      <IconButton ref={newButtonRef} label={t("browser.tabs.new")} onClick={onNew} className="mb-1">
+      <IconButton
+        ref={newButtonRef}
+        label={t("browser.tabs.new")}
+        onClick={onNew}
+        className="mb-1.5 text-text-muted hover:text-text"
+      >
         <Plus size={16} strokeWidth={2} aria-hidden="true" />
       </IconButton>
     </div>
