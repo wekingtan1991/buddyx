@@ -404,7 +404,9 @@ fn failure_details_are_capped_while_failed_counts_every_entry() {
 fn parallel_copy_keeps_entry_order_and_completes_every_item() {
     let dir = temp_dir();
     let (source, destination) = paths(&dir);
-    let count = 500;
+    // 200 条 ≈ 3 个并行 chunk（COPY_PARALLEL_CHUNK = 64），足够覆盖多 worker
+    // 抢任务与聚合顺序；原先 500 条对判定力没有增量，只是多写 300 个文件（票 #282）。
+    let count = 200;
     for index in 0..count {
         std::fs::write(source.join(format!("f{index:04}.txt")), b"payload").expect("夹具");
     }
@@ -447,7 +449,9 @@ fn parallel_copy_keeps_entry_order_and_completes_every_item() {
 fn parallel_copy_still_rejects_duplicate_destinations() {
     let dir = temp_dir();
     let (source, destination) = paths(&dir);
-    let count = 149;
+    // 65 条刚过 64 条 chunk 边界：足以让「前一批落地后冲突判定才看得到」成立，
+    // 不必为同一个判定多写 84 个文件（票 #282）。
+    let count = 65;
     for index in 0..count {
         std::fs::write(source.join(format!("f{index:04}.txt")), b"payload").expect("夹具");
     }
@@ -461,7 +465,7 @@ fn parallel_copy_still_rejects_duplicate_destinations() {
             )
         })
         .collect();
-    // 第 150 条与第 1 条同目的地：前面的条目落地后，冲突判定看得到 → 必然 Skip。
+    // 第 66 条与第 1 条同目的地：前面的条目落地后，冲突判定看得到 → 必然 Skip。
     std::fs::write(source.join("dup.txt"), b"duplicate").expect("夹具");
     entries.push(ResolvedEntry {
         id: "handle-dup".to_owned(),

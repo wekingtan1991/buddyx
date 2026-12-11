@@ -58,6 +58,31 @@ trash = "5.4.0"
 [dev-dependencies]
 tempfile = "3"
 
+# 票 #282：大批量真机基准默认**不编译、不运行**。它们一次要写 14 GiB / 造 10 万
+# 文件（copy_bench / undo_perf），或必须手持 10 万项夹具（listing_perf），
+# 只能由 owner 显式下令时手动跑：
+#
+# ```text
+# cargo test --features perf-bench --release --test copy_bench -- --ignored --nocapture
+# ```
+#
+# 用 `required-features` 而不是删文件：脚本与历史报告按 ADR-0008 保留；显式
+# `--test <name>` 而没开 feature 时 cargo 直接报错，不会静默 0 tests 假绿。
+[features]
+perf-bench = []
+
+[[test]]
+name = "copy_bench"
+required-features = ["perf-bench"]
+
+[[test]]
+name = "undo_perf"
+required-features = ["perf-bench"]
+
+[[test]]
+name = "listing_perf"
+required-features = ["perf-bench"]
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

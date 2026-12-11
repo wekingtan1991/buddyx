@@ -425,13 +425,15 @@ fn one_name_change_patches_the_cache_before_the_refresh_notice() {
     // 通知到达前端时缓存已是新快照，page() 不该再扫一遍全表。
     let dir = temp_dir();
     let target = target_of(dir.path());
-    for index in 0..1_500 {
+    // 200 项远高于 MAX_PATCH_NAMES 阈值，补丁路径与全量重扫的差别不受规模影响；
+    // 原先 1500 项对判定力没有增量，只是每次多写 1300 个文件（票 #282）。
+    for index in 0..200 {
         write_file(dir.path(), &format!("file-{index:05}.txt"));
     }
     let listings = Arc::new(ListingService::new());
     let request = listing_request(&target);
     let first = listings.page(&request).expect("预热快照");
-    assert_eq!(first.total, 1_500);
+    assert_eq!(first.total, 200);
     let scans_after_warmup = listings.scan_count();
 
     let (service, events) = spawn_service_with_listings(Arc::clone(&listings));
@@ -444,7 +446,7 @@ fn one_name_change_patches_the_cache_before_the_refresh_notice() {
     assert_eq!(change.degraded.len(), 0);
 
     let refreshed = listings.page(&request).expect("刷新后应直接命中补丁缓存");
-    assert_eq!(refreshed.total, 1_500, "一增一删后总数不变");
+    assert_eq!(refreshed.total, 200, "一增一删后总数不变");
     assert_eq!(
         listings.scan_count(),
         scans_after_warmup,
@@ -469,7 +471,7 @@ fn one_name_change_patches_the_cache_before_the_refresh_notice() {
     let stale = buddyx_lib::contract::ViewRange {
         start: 0,
         end: 0,
-        expected_total: 1_500,
+        expected_total: 200,
         expected_revision: first.revision,
         sort: SortSpec {
             key: SortKey::Name,

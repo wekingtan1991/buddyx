@@ -1587,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_reports_progress_at_chunk_boundaries() {
+    fn delete_reports_progress_and_removes_every_entry() {
         let dir = tempfile::tempdir().expect("临时目录");
         let files: Vec<String> = (0..DELETE_CHUNK_SIZE + 3)
             .map(|index| format!("f{index:04}.txt"))
@@ -1601,10 +1601,14 @@ mod tests {
             .collect();
         let snapshots: std::cell::RefCell<Vec<OperationProgress>> =
             std::cell::RefCell::new(Vec::new());
+        // 走**永久删除**而不是回收站：这两个用例验证的是进度上报、计数与
+        // 取消语义，不验证回收站分批。每跑一次默认测试就往用户回收站塞 131 条
+        // 测试文件（10 次运行 = 2594 条）是对 SSD 的纯浪费（票 #282）。
+        // 回收站分批路径由 `tests/undo_perf.rs`（perf-bench 门控，手动）覆盖。
         let outcome = execute_delete(
             "op-delete",
             &entries,
-            false,
+            true,
             &AtomicBool::new(false),
             |snapshot| snapshots.borrow_mut().push((*snapshot).clone()),
         );
@@ -1613,13 +1617,16 @@ mod tests {
         assert_eq!(outcome.progress.completed as usize, files.len());
         assert_eq!(outcome.deleted.len(), files.len());
         assert_eq!(outcome.progress.kind, OperationKind::Delete);
-        // 两批：初始快照 + 每批两张（活动名 + 批完成）+ 终态。
-        assert!(snapshots.borrow().len() >= 5, "每批都要上报进度");
+        // 每条至少上报「开始处理」与「处理完」两张快照，外加初始与终态。
+        assert!(
+            snapshots.borrow().len() >= files.len() * 2,
+            "每个条目都要上报进度"
+        );
         assert!(snapshots.borrow().iter().all(|s| !s.undo_degraded));
     }
 
     #[test]
-    fn delete_cancel_stops_at_the_next_chunk_boundary() {
+    fn delete_cancel_stops_between_entries() {
         let dir = tempfile::tempdir().expect("临时目录");
         let files: Vec<String> = (0..DELETE_CHUNK_SIZE * 3)
             .map(|index| format!("g{index:04}.txt"))
@@ -1632,7 +1639,9 @@ mod tests {
             .map(|name| deletion_entry(dir.path(), name))
             .collect();
         let cancel = AtomicBool::new(false);
-        let outcome = execute_delete("op-cancel", &entries, false, &cancel, |snapshot| {
+        // 与上一个用例同理：永久删除不进回收站（票 #282）；取消在条目边界生效，
+        // 断言「已完成的停在哪、剩余条目仍在原位」不受删除方式影响。
+        let outcome = execute_delete("op-cancel", &entries, true, &cancel, |snapshot| {
             if snapshot.completed as usize >= DELETE_CHUNK_SIZE {
                 cancel.store(true, Ordering::Relaxed);
             }
@@ -1641,11 +1650,11 @@ mod tests {
         assert_eq!(outcome.progress.state, TransactionState::Cancelled);
         assert_eq!(
             outcome.progress.completed as usize, DELETE_CHUNK_SIZE,
-            "取消后不得继续提交下一批"
+            "取消后不得继续处理下一条"
         );
         assert!(
             dir.path().join(&files[DELETE_CHUNK_SIZE]).exists(),
-            "取消后的批必须仍在原位"
+            "取消后的条目必须仍在原位"
         );
     }
 

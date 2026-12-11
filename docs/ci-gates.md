@@ -134,16 +134,31 @@ pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径
   同一份 exe 实测 143.4MB → 95.7MB（主进程提交内存 18.8MB → 4.3MB，目录快照根本没建）。
   这不是「应用变轻了」，是「越锁越省内存」。脚本检测到 `LogonUI` 在跑就拒绝出数（退出码 2）；
   `-IgnoreSessionLock` 只用于排查，其结果不得作为门禁结论。
-- **文件夹切换 p95** 是独立的本地基准测试，不进 CI：
+- **文件夹切换 p95** 是独立的本地基准测试，不进 CI（票 #282 起默认**不编译**）：
 
   ```powershell
   $env:BUDDYX_PERF_LARGE_DIR = "D:\perf-fixture-100k"
-  cargo test --release --manifest-path src-tauri/Cargo.toml --test listing_perf -- --ignored --nocapture
+  cargo test --release --features perf-bench --manifest-path src-tauri/Cargo.toml --test listing_perf -- --ignored --nocapture
   ```
 
   冷 = 新服务首扫（扫描 + 排序 + 指纹），热 = 缓存命中翻页，各 20 次取 p95；
   超 ADR-0005 的 150ms 直接断言失败。**必须带 `--release`**：debug 构建同夹具实测
   慢 6 倍以上（cold p95 624ms vs 92ms），测试自身会拒绝在 debug 下出数。
+
+- **大批量 IO 基准默认不编译**（票 #282）：`copy_bench` / `undo_perf` /
+  `listing_perf` 三个 test target 都带 `required-features = ["perf-bench"]`。
+  默认 `cargo test` 与 CI 都不会编译或运行它们；显式 `--test <name>` 而没开
+  feature 时 cargo 直接报错，不会静默 0 tests。**只由 owner 显式下令时手动跑**，
+  agent 不自主触发：
+
+  ```powershell
+  # 一次约 14 GiB 写盘（大文件复制）——先确认确实需要这组数据
+  cargo test --release --features perf-bench --manifest-path src-tauri/Cargo.toml `
+    --test copy_bench -- --ignored --nocapture
+  ```
+
+  单个基准可能一次写 14 GiB、或造 10 万文件并全部推进回收站（#97 事故）；
+  跑前确认空闲空间，跑后用 `tools/perf/clean-test-trash.ps1 -Apply` 收尾。
 
 大规模测试在回收站留下残留时（#97 守卫被安全软件拦截、或更早的历史遗留），用
 `tools/perf/clean-test-trash.ps1` 按 undo_perf 夹具白名单清理：默认 dry-run 只列出

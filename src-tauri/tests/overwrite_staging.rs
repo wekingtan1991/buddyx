@@ -181,41 +181,9 @@ fn overwrite_undo_restores_in_place_when_the_new_file_was_removed() {
     assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"old");
 }
 
-#[test]
-fn staging_evicts_the_oldest_item_when_the_item_limit_is_exceeded() {
-    let dir = temp_dir();
-    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
-    let file = dir.path().join("victim.txt");
-
-    // 造 101 个备份：第 1 个必须被 FIFO 淘汰。
-    for index in 0..101 {
-        std::fs::write(&file, format!("v{index}")).expect("夹具");
-        staging
-            .stage(
-                &format!("op#{}", index),
-                &file,
-                "victim.txt",
-                EntryKind::File,
-            )
-            .expect("暂存成功");
-    }
-
-    let usage = staging.usage();
-    assert_eq!(usage.items, 100, "条目数上限 100");
-    assert_eq!(
-        staging
-            .restore("op#0", &dir.path().join("evicted.txt"))
-            .expect_err("最旧备份必须已被淘汰")
-            .message_key,
-        "ipc.error.operation.notInStaging"
-    );
-    assert!(
-        staging
-            .restore("op#100", &dir.path().join("newest.txt"))
-            .is_ok(),
-        "最新备份必须仍在"
-    );
-}
+// 条目数上限的 FIFO 淘汰由 `staging.rs::evicting_a_backup_notifies_the_registered_hook`
+// 覆盖（同样 101 条，并额外断言淘汰 hook 被通知）；集成层不再重复造 101 个备份，
+// 字节上限这一维度仍留在这里（单测只覆盖「单条超限拒绝」）——票 #282。
 
 #[test]
 fn staging_evicts_by_total_bytes_when_the_byte_limit_is_exceeded() {
