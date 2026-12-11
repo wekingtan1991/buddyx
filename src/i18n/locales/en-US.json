@@ -177,6 +177,8 @@
       },
       "title": "{{kind}} · {{state}}",
       "skipped": "{{count}} skipped",
+      "cancelledCount_one": "{{count}} cancelled",
+      "cancelledCount_other": "{{count}} cancelled",
       "cancel": "Cancel operation",
       "cancelHint": "Cancel operation (Esc)",
       "heldBy": "held by {{holder}}",
