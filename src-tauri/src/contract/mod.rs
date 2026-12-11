@@ -271,6 +271,10 @@ pub struct EntrySummary {
     pub id: String,
     /// 展示用名称（可靠展示名由后端解析，如 `.lnk` 的目标分离）。
     pub name: String,
+    /// 本地化展示名：`desktop.ini` 的 `LocalizedResourceName`，只对带只读 /
+    /// 系统属性的目录给出（票 #162）。排序与过滤跟随它，改名 / 复制路径 /
+    /// 其他路径操作仍用 `name`；无本地化名时为 `None`，前端渲染回退 `name`。
+    pub label: Option<String>,
     pub kind: EntryKind,
     /// 目录为 `None`。
     pub size_bytes: Option<u64>,

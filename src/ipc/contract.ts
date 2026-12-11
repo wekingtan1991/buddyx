@@ -163,6 +163,8 @@ export interface BrowserHome {
 export interface EntrySummary {
   id: string;
   name: string;
+  /** 本地化展示名（desktop.ini，票 #162）：排序/过滤跟随它；无则 null。 */
+  label: string | null;
   kind: EntryKind;
   /** 目录为 null。 */
   sizeBytes: number | null;

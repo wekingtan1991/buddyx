@@ -93,9 +93,12 @@ fn sample_request() -> DirListingRequest {
 fn sample_page() -> DirListingPage {
     DirListingPage {
         entries: vec![
+            // e-01 带本地化名（#162）：zh-CN 下 Documents 目录显示「文档」，
+            // 排序/过滤跟随 label，路径操作仍用 name。
             EntrySummary {
                 id: "e-01".to_owned(),
-                name: "项目资料".to_owned(),
+                name: "Documents".to_owned(),
+                label: Some("文档".to_owned()),
                 kind: EntryKind::Directory,
                 size_bytes: None,
                 modified_at_ms: Some(1_796_112_000_000),
@@ -105,6 +108,7 @@ fn sample_page() -> DirListingPage {
             EntrySummary {
                 id: "e-02".to_owned(),
                 name: "report 2026-Q4.pdf".to_owned(),
+                label: None,
                 kind: EntryKind::File,
                 size_bytes: Some(2_483_921),
                 modified_at_ms: Some(1_796_025_600_000),

@@ -17,6 +17,7 @@ const entry: EntrySummary = {
   kind: "file",
   sizeBytes: 12,
   modifiedAtMs: 0,
+  label: null,
   isPlaceholder: false,
   isSymlink: false,
 };

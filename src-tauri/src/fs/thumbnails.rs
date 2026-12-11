@@ -524,6 +524,7 @@ mod tests {
         EntrySummary {
             id: id.to_owned(),
             name: name.to_owned(),
+            label: None,
             kind,
             size_bytes: Some(1),
             modified_at_ms: None,

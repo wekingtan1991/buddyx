@@ -230,7 +230,8 @@ const samplePage: DirListingPage = {
   entries: [
     {
       id: "e-01",
-      name: "项目资料",
+      name: "Documents",
+      label: "文档",
       kind: "directory",
       sizeBytes: null,
       modifiedAtMs: 1_796_112_000_000,
@@ -240,6 +241,7 @@ const samplePage: DirListingPage = {
     {
       id: "e-02",
       name: "report 2026-Q4.pdf",
+      label: null,
       kind: "file",
       sizeBytes: 2_483_921,
       modifiedAtMs: 1_796_025_600_000,

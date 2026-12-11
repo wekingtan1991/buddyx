@@ -178,6 +178,32 @@ impl EntryAttributes {
     pub fn display_or_own(&self) -> &std::fs::Metadata {
         self.followed.as_ref().unwrap_or(&self.own)
     }
+
+    /// 该条目是否值得尝试读取 `desktop.ini` 本地化名（票 #162）。
+    ///
+    /// Windows Shell 只对带只读或系统属性的目录解析 desktop.ini——系统目录
+    /// （Documents、Program Files 等）正是靠这一位区分。绝大多数普通目录
+    /// 跳过解析，扫描成本不变；链接不参与（本地化语义跟随目标目录自身）。
+    pub fn is_localization_candidate(&self) -> bool {
+        self.kind == EntryKind::Directory
+            && !self.is_symlink
+            && localization_candidate_attributes(&self.own)
+    }
+}
+
+/// 目录自身属性里是否带 READONLY（0x1）或 SYSTEM（0x4）。
+#[cfg(windows)]
+fn localization_candidate_attributes(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+    metadata.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn localization_candidate_attributes(_metadata: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// 枚举条目的合并探测：不额外产生属性 syscall。

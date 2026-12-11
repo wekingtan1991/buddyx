@@ -2,7 +2,8 @@
   "entries": [
     {
       "id": "e-01",
-      "name": "项目资料",
+      "name": "Documents",
+      "label": "文档",
       "kind": "directory",
       "sizeBytes": null,
       "modifiedAtMs": 1796112000000,
@@ -12,6 +13,7 @@
     {
       "id": "e-02",
       "name": "report 2026-Q4.pdf",
+      "label": null,
       "kind": "file",
       "sizeBytes": 2483921,
       "modifiedAtMs": 1796025600000,
