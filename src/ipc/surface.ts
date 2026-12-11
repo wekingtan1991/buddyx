@@ -72,4 +72,6 @@ export const IPC_EVENTS = {
   dragInSummary: "buddyx://drag-in-summary",
   /** 票 #225：拖入悬停坐标（物理像素）；position=null 表示拖拽已离开。 */
   dragOver: "buddyx://drag-over",
+  /** 票 #163：单实例第二次启动的 --open 目录转发；前端在当前活动标签页导航。 */
+  singleInstanceNavigate: "buddyx://single-instance-navigate",
 } as const;

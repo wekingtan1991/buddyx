@@ -1328,6 +1328,35 @@ export function useDirectoryBrowser(
     dispatch({ type: "filter", action: { type: "focus" } });
   }, [dispatch]);
 
+  // 票 #163：单实例 --open 转发——第二次启动被拦截后，已运行实例收到
+  // 解析好的 DirTarget，前端在当前活动标签页导航。无 --open 时不推事件，
+  // 只聚焦窗口（Rust 侧已完成）。
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void client
+      .onSingleInstanceNavigate((target) => {
+        if (!active) {
+          return;
+        }
+        navigateTo(target);
+      })
+      .then((dispose) => {
+        if (active) {
+          unlisten = dispose;
+        } else {
+          dispose();
+        }
+      })
+      .catch(() => {
+        // 订阅失败不影响主流程；单实例转发是增益机制。
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [client, navigateTo]);
+
   const setFilterDraft = useCallback(
     (text: string) => {
       dispatch({ type: "filter", action: { type: "draft", text } });

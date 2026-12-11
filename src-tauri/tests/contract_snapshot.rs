@@ -1343,8 +1343,8 @@ use buddyx_lib::commands::drag::DRAG_IN_SUMMARY_EVENT;
 use buddyx_lib::commands::operations::OPERATION_PROGRESS_EVENT;
 use buddyx_lib::contract::IpcErrorCode;
 use buddyx_lib::{
-    DIRECTORY_CHANGED_EVENT, IPC_COMMANDS, THUMBNAILS_INVALIDATED_EVENT,
-    reflected_command_arguments, reflected_command_names,
+    DIRECTORY_CHANGED_EVENT, IPC_COMMANDS, SINGLE_INSTANCE_NAVIGATE_EVENT,
+    THUMBNAILS_INVALIDATED_EVENT, reflected_command_arguments, reflected_command_names,
 };
 
 fn sample_update_check_result() -> UpdateCheckResult {
@@ -1511,6 +1511,10 @@ fn ipc_event_names_match_snapshot() {
     assert_eq!(
         events["DRAG_IN_SUMMARY_EVENT"].as_str(),
         Some(DRAG_IN_SUMMARY_EVENT)
+    );
+    assert_eq!(
+        events["SINGLE_INSTANCE_NAVIGATE_EVENT"].as_str(),
+        Some(SINGLE_INSTANCE_NAVIGATE_EVENT)
     );
 }
 

@@ -692,6 +692,9 @@ describe("IPC 传输表面（票 #71）", () => {
       commandsFixture.events.THUMBNAILS_INVALIDATED_EVENT,
     );
     expect(IPC_EVENTS.dragInSummary).toBe(commandsFixture.events.DRAG_IN_SUMMARY_EVENT);
+    expect(IPC_EVENTS.singleInstanceNavigate).toBe(
+      commandsFixture.events.SINGLE_INSTANCE_NAVIGATE_EVENT,
+    );
   });
 
   it("参数键常量表与命令表面一致", () => {

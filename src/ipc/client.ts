@@ -48,6 +48,9 @@ export const OPERATION_PROGRESS_EVENT = IPC_EVENTS.operationProgress;
 /** 与 Rust `DIRECTORY_CHANGED_EVENT` 对应（票 #14；票 #71 起由常量表面提供）。 */
 export const DIRECTORY_CHANGED_EVENT = IPC_EVENTS.directoryChanged;
 
+/** 与 Rust `SINGLE_INSTANCE_NAVIGATE_EVENT` 对应（票 #163：单实例 --open 转发）。 */
+export const SINGLE_INSTANCE_NAVIGATE_EVENT = IPC_EVENTS.singleInstanceNavigate;
+
 /**
  * 前端依赖的 IPC 端口。
  *
@@ -114,6 +117,11 @@ export interface IpcClient {
    * `position=null` 表示拖拽已离开，前端清高亮。
    */
   onDragOver(listener: (notice: DragOverNotice) => void): Promise<UnlistenFn>;
+  /**
+   * 订阅单实例 `--open` 导航事件（票 #163）：第二次启动被拦截后，
+   * 已运行实例收到解析好的 `DirTarget`，前端在当前活动标签页导航。
+   */
+  onSingleInstanceNavigate(listener: (target: DirTarget) => void): Promise<UnlistenFn>;
   /** 读取应用级偏好；文件缺失 / 损坏由后端回默认值。 */
   getAppPreferences(): Promise<AppPreferences>;
   /** 整份写盘六项偏好；调用方在控件变化时立即调用。 */
@@ -300,6 +308,13 @@ export const ipcClient: IpcClient = {
   onDragOver(listener: (notice: DragOverNotice) => void): Promise<UnlistenFn> {
     // 票 #225：高频事件；命中测试与高亮全在前端，坐标不落任何状态之外的地方。
     return listen<DragOverNotice>(IPC_EVENTS.dragOver, (event) => {
+      listener(event.payload);
+    });
+  },
+
+  onSingleInstanceNavigate(listener: (target: DirTarget) => void): Promise<UnlistenFn> {
+    // 票 #163：单实例 --open 转发；低频事件，导航一次。
+    return listen<DirTarget>(SINGLE_INSTANCE_NAVIGATE_EVENT, (event) => {
       listener(event.payload);
     });
   },
