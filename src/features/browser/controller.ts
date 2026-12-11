@@ -1,0 +1,485 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+
+import { ipcClient, type IpcClient } from "../../ipc/client";
+import type { IpcError, RootDescriptor, SortSpec } from "../../ipc/contract";
+import { toIpcError } from "../../ipc/errors";
+import {
+  type BrowserAction,
+  type BrowserState,
+  canGoBack,
+  canGoForward,
+  canGoUp,
+  currentTarget,
+  DEFAULT_SORT,
+  selectedCount,
+  selectionIntent,
+  targetKey,
+} from "./browserState";
+import { clipboardMatchesTarget, clipboardReducer, initialClipboardState } from "./clipboardState";
+import { useDragIn } from "./dragInHook";
+import { createKeyboardController } from "./keyboard";
+import { useMutations } from "./mutations";
+import { useNavigation } from "./navigation";
+import { useNotices } from "./notices";
+import { useOperationPipeline } from "./operations";
+import { usePaging } from "./paging";
+import { usePanes } from "./panes";
+import { useWatch } from "./watch";
+import { activeTab, createTabsState, isSplit, paneTabIds, tabsReducer } from "./tabState";
+import type { BrowserController } from "./controllerTypes";
+
+/**
+ * 把会话内登记过的根并入当前标签的根清单（票 #55）。
+ *
+ * 没有新根时原样返回同一个对象：`state` 被大量 effect 依赖，凭空换引用
+ * 会让分页与订阅白白重跑一轮。
+ */
+function withDiscoveredRoots(
+  state: BrowserState,
+  discovered: readonly RootDescriptor[],
+): BrowserState {
+  if (discovered.length === 0) {
+    return state;
+  }
+  const missing = discovered.filter((root) => !state.roots.some((known) => known.id === root.id));
+  return missing.length === 0 ? state : { ...state, roots: [...state.roots, ...missing] };
+}
+
+/**
+ * 主窗口浏览控制器（票 #236 拆分后的装配层）：每个标签各持一份浏览状态，
+ * 导航历史、分页窗口、选区与滚动位置随标签切换整体换入换出。
+ *
+ * 各领域拆在相邻模块：keyboard / operations / paging / watch / navigation /
+ * mutations / panes / dragInHook / notices；本文件只做依赖排序与组装——领域
+ * 间的依赖环（paging ↔ watch、operations ← reportError）在这里用共享 ref 与
+ * 装配序解掉。分屏（票 #13）里多栏同时可见：分页请求按标签身份各自发起、
+ * 结果按标签身份写回；活动标签始终是活动栏的标签，顶栏组件因此天然作用于
+ * 活动栏。分页只按可见栏的可见范围请求，前端不持全量（ADR-0005）。
+ */
+export function useDirectoryBrowserController(
+  client: IpcClient = ipcClient,
+  defaultSort: SortSpec = DEFAULT_SORT,
+): BrowserController {
+  const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, () =>
+    createTabsState(defaultSort),
+  );
+  /** 偏好是异步读回来的：第一次变化才需要把默认排序灌进所有标签。 */
+  const appliedSortRef = useRef(defaultSort);
+  useEffect(() => {
+    const applied = appliedSortRef.current;
+    if (applied.key === defaultSort.key && applied.direction === defaultSort.direction) {
+      return;
+    }
+    appliedSortRef.current = defaultSort;
+    dispatchTabs({ type: "applyDefaultSort", sort: defaultSort });
+  }, [defaultSort, dispatchTabs]);
+  const [bootNonce, setBootNonce] = useState(0);
+  const [clipboard, setClipboard] = useState(initialClipboardState);
+  /**
+   * 提交文件操作失败时的错误；由 ErrorBanner 展示，用户可见。
+   * 横幅是跨域出口（navigation / mutations / operations 都会写），状态留装配层。
+   */
+  const [operationError, setOperationError] = useState<IpcError | null>(null);
+  /**
+   * 会话内登记过的 UNC 根（票 #55）。
+   *
+   * 启动根清单只来自盘符位图；UNC 根是用户敲地址栏时才存在的。后端随导航
+   * 结果带回根描述符，这里按应用级收集：分屏里另一栏也能立刻在侧栏看到它。
+   * 跨重启的「最近 UNC 根」需要持久化，属票 #73；这里只活到进程退出。
+   */
+  const [discoveredRoots, setDiscoveredRoots] = useState<RootDescriptor[]>([]);
+  const activeId = tabsState.activeId;
+  const active = activeTab(tabsState);
+  const activeState = active.browser;
+  const state = useMemo(
+    () => withDiscoveredRoots(activeState, discoveredRoots),
+    [activeState, discoveredRoots],
+  );
+  const target = currentTarget(state);
+  // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
+  // 事件闭包拿到的 state 可能还是上一帧，粘贴必须读到刚写入的剪贴板。
+  const clipboardRef = useRef(clipboard);
+  const stateRef = useRef(state);
+  const targetRef = useRef(target);
+  /** 全部标签的实时快照：分页请求按标签身份取目标，不依赖活动栏闭包。 */
+  const tabsStateRef = useRef(tabsState);
+  // FileList 的 effect 先于本 hook 的 effect 执行：换目录/同目录刷新的那一帧
+  // 必须让子组件的 ensurePages 读到新目标与第二代，否则会拿旧目录的页冒充新页。
+  // eslint-disable-next-line react-hooks/refs -- 最新值镜像，非渲染输入；仅此一处写入。
+  tabsStateRef.current = tabsState;
+  /**
+   * 目录监听降级集合的实时镜像（票 #14）：对象在这里创建、watch 域负责同步、
+   * paging 域在分页回调里读取——两个域互不依赖，靠这个共享 ref 解环。
+   */
+  const watchDegradedRef = useRef<ReadonlySet<string>>(new Set());
+
+  const dispatchClipboard = useCallback((action: Parameters<typeof clipboardReducer>[1]) => {
+    const next = clipboardReducer(clipboardRef.current, action);
+    clipboardRef.current = next;
+    setClipboard(next);
+  }, []);
+
+  /** 登记后端回来的根描述符；同一个根只留一份。 */
+  const rememberRoot = useCallback((root: RootDescriptor) => {
+    setDiscoveredRoots((previous) =>
+      previous.some((known) => known.id === root.id) ? previous : [...previous, root],
+    );
+  }, []);
+
+  useEffect(() => {
+    stateRef.current = state;
+    targetRef.current = target;
+  }, [state, target]);
+
+  const dispatch = useCallback((action: BrowserAction) => {
+    dispatchTabs({ type: "browser", action });
+  }, []);
+
+  /** 把浏览器动作精确派发到某个标签（分屏下多栏同时拉分页时用）。 */
+  const dispatchAt = useCallback((tabId: string, action: BrowserAction) => {
+    dispatchTabs({ type: "browserAt", tabId, action });
+  }, []);
+
+  const { notice, showNotice, dismissNotice } = useNotices();
+
+  /**
+   * 提交类错误的统一出口（票 #33）。
+   *
+   * 选区过期（`selectionExpired`）不是普通失败：行号已经对不上用户看到的条目，
+   * 必须刷新列表（`refreshExpired` 会连带清空选区）并让用户重选，而不是把
+   * 一条看不懂的错误丢进横幅。
+   */
+  const reportError = useCallback(
+    (error: unknown) => {
+      const ipcError = toIpcError(error);
+      if (ipcError.messageKey === "ipc.error.selectionExpired") {
+        setOperationError(null);
+        // 后端已明确判行号过期：这里必须整表重拉（连带清选区与回顶），
+        // 不能走「同目录刷新」的指纹比对——那会给过期行号第二次机会。
+        for (const tabId of paneTabIds(tabsStateRef.current)) {
+          dispatchAt(tabId, { type: "refreshExpired" });
+        }
+        showNotice("browser.notice.selectionExpired", [], []);
+        return;
+      }
+      setOperationError(ipcError);
+    },
+    [dispatchAt, showNotice],
+  );
+
+  // 分页域先行：refreshTab 是 refreshVisible / watch / panes 的公共依赖。
+  const {
+    retryNonce,
+    bumpRetry,
+    refreshTab,
+    requestPage,
+    ensurePagesFor,
+    retryTab,
+    retryPagesFor,
+  } = usePaging({
+    client,
+    dispatchAt,
+    tabsStateRef,
+    watchDegradedRef,
+  });
+
+  /**
+   * 刷新所有可见栏：文件操作可能同时影响源栏与目的栏的列表。
+   *
+   * 读 `tabsStateRef` 而不是闭包里的 `tabsState`：进度事件订阅的 effect 依赖
+   * 这个回调，身份稳定后订阅才不会被每一次 dispatch 拆掉重装（票 #34 第 6 项）。
+   */
+  const refreshVisible = useCallback(() => {
+    for (const tabId of paneTabIds(tabsStateRef.current)) {
+      refreshTab(tabId);
+    }
+  }, [refreshTab, tabsStateRef]);
+
+  /** 清掉所有可见栏的选区：自己的变更落盘后，旧行号不再指向原条目。 */
+  const clearVisibleSelection = useCallback(() => {
+    for (const tabId of paneTabIds(tabsStateRef.current)) {
+      dispatchAt(tabId, { type: "clearSelection" });
+    }
+  }, [dispatchAt, tabsStateRef]);
+
+  const mutations = useMutations({
+    client,
+    state,
+    dispatch,
+    activeId,
+    stateRef,
+    targetRef,
+    refreshVisible,
+    clearVisibleSelection,
+    showNotice,
+    reportError,
+  });
+
+  /** 活动栏实时镜像的稳定读取口：身份恒定，操作域回调不随渲染重建。 */
+  const getTarget = useCallback(() => targetRef.current, [targetRef]);
+  const getSelection = useCallback(() => selectionIntent(stateRef.current), [stateRef]);
+
+  const {
+    conflictPrompt,
+    permanentDeletePrompt,
+    operationIdRef,
+    currentOperation,
+    operationViews,
+    chooseOperation,
+    cancelOperation,
+    dismissOperation,
+    submitTransfer,
+    resolveConflicts,
+    cancelConflicts,
+    deleteSelection,
+    confirmPermanentDelete,
+    cancelPermanentDelete,
+  } = useOperationPipeline({
+    client,
+    dispatchClipboard,
+    refreshUndoState: mutations.refreshUndoState,
+    refreshVisible,
+    clearVisibleSelection,
+    showNotice,
+    reportError,
+    setOperationError,
+    getTarget,
+    getSelection,
+  });
+
+  const navigation = useNavigation({
+    client,
+    dispatch,
+    dispatchAt,
+    dispatchTabs,
+    rememberRoot,
+    tabsState,
+    tabsStateRef,
+    stateRef,
+    targetRef,
+    bootNonce,
+    showNotice,
+    reportError,
+    dispatchClipboard,
+  });
+
+  const { watchDegraded, bumpWatch, refreshCurrent } = useWatch({
+    client,
+    tabsState,
+    tabsStateRef,
+    refreshTab,
+    refreshVisible,
+    renamingRef: mutations.renamingRef,
+    watchDegradedRef,
+  });
+
+  const { dragOverTabId } = useDragIn({ client, tabsStateRef, reportError, operationIdRef });
+
+  const pasteIntoCurrent = useCallback(async () => {
+    const payload = clipboardRef.current.payload;
+    const currentTargetValue = targetRef.current;
+    if (!payload || !currentTargetValue) {
+      return;
+    }
+    if (clipboardMatchesTarget(payload, currentTargetValue)) {
+      return; // 同目录粘贴无意义。
+    }
+    await submitTransfer(
+      payload.kind,
+      payload.source,
+      currentTargetValue,
+      { entries: payload.entries, range: payload.range ?? null },
+      true,
+    );
+  }, [submitTransfer, targetRef]);
+
+  const panesResult = usePanes({
+    client,
+    tabsState,
+    activeId,
+    dispatchTabs,
+    dispatchAt,
+    refreshTab,
+    ensurePagesFor,
+    retryPagesFor,
+    retryNonce,
+    openIndexAt: navigation.openIndexAt,
+    renaming: mutations.renaming,
+    cancelRename: mutations.cancelRename,
+    commitRename: mutations.commitRename,
+    dragOverTabId,
+    submitTransfer,
+    reportError,
+    stateRef,
+    targetRef,
+  });
+
+  const reload = useCallback(() => {
+    setBootNonce((value) => value + 1);
+  }, []);
+
+  /** 顶层错误横幅的重试入口：活动栏失败页 + 降级监听一起重试（票 #34 第 2 项）。 */
+  const retry = useCallback(() => {
+    // 顶层错误横幅绑活动栏的 `browser.state.error`，重试范围就是活动栏。
+    retryTab(activeId);
+    bumpRetry((value) => value + 1);
+    // 降级过的目录借这次重试重新订阅一次（仍是声明式，不做后台轮询）。
+    bumpWatch((value) => value + 1);
+  }, [activeId, bumpRetry, bumpWatch, retryTab]);
+
+  const { onKeyDown, onContextMenuKeyDown } = useMemo(
+    () =>
+      // 工厂只在事件期调用这些回调（读 ref 的时机与拆分前 onKeyDown 闭包一致），
+      // useMemo 本体不在渲染期触达任何 ref；规则按数据流保守报错，此处豁免。
+      // eslint-disable-next-line react-hooks/refs
+      createKeyboardController({
+        newTab: panesResult.newTab,
+        cycleTab: panesResult.cycleTab,
+        addPane: panesResult.addPane,
+        toggleSplit: panesResult.toggleSplit,
+        closeTab: panesResult.closeTab,
+        refreshCurrent,
+        focusFilter: navigation.focusFilter,
+        copySelection: navigation.copySelection,
+        copySelectionPaths: navigation.copySelectionPaths,
+        cutSelection: navigation.cutSelection,
+        pasteIntoCurrent,
+        deleteSelection,
+        undoLast: mutations.undoLast,
+        createFolder: mutations.createFolder,
+        beginRename: mutations.beginRename,
+        copySelectionToOtherPane: panesResult.copySelectionToOtherPane,
+        moveSelectionToOtherPane: panesResult.moveSelectionToOtherPane,
+        cancelOperation,
+        dismissOperation,
+        currentOperation,
+        openIndex: navigation.openIndex,
+        dispatch,
+        cursor: state.cursor,
+        total: state.total,
+        filterApplied: state.filter.applied,
+        filterDraft: state.filter.draft,
+      }),
+    [
+      // 与拆分前 onKeyDown useCallback 的依赖清单逐位一致（搬家不重写）。
+      panesResult.addPane,
+      mutations.beginRename,
+      panesResult.closeTab,
+      cancelOperation,
+      navigation.copySelection,
+      navigation.copySelectionPaths,
+      panesResult.copySelectionToOtherPane,
+      mutations.createFolder,
+      currentOperation,
+      navigation.cutSelection,
+      panesResult.cycleTab,
+      deleteSelection,
+      dismissOperation,
+      dispatch,
+      navigation.focusFilter,
+      panesResult.moveSelectionToOtherPane,
+      panesResult.newTab,
+      navigation.openIndex,
+      pasteIntoCurrent,
+      refreshCurrent,
+      state.cursor,
+      state.filter.applied,
+      state.filter.draft,
+      state.total,
+      panesResult.toggleSplit,
+      mutations.undoLast,
+    ],
+  );
+
+  // 首屏：虚拟列表还没测量出可见范围时，先把活动栏第一页拉回来。
+  // 其余可见栏由各自的 FileList 在挂载时经 ensurePages 触发。
+  useEffect(() => {
+    if (state.boot === "ready" && target && state.phase === "loading") {
+      requestPage(activeId, 0);
+    }
+  }, [activeId, requestPage, state.boot, state.phase, target]);
+
+  const dismissOperationError = useCallback(() => setOperationError(null), []);
+
+  return {
+    state,
+    target,
+    addressText: state.addressText,
+    addressFocusRequest: state.addressFocusRequest,
+    selected: selectedCount(state),
+    canGoBack: canGoBack(state),
+    canGoForward: canGoForward(state),
+    canGoUp: canGoUp(state),
+    sortBy: navigation.sortBy,
+    applyDefaultSort: navigation.applyDefaultSort,
+    tabs: panesResult.tabs,
+    activeTabId: activeId,
+    hasClipboard: clipboard.payload !== null,
+    clipboardKind: clipboard.payload?.kind ?? null,
+    operation: currentOperation,
+    operations: operationViews,
+    selectOperation: chooseOperation,
+    dismissOperation,
+    operationError,
+    dismissOperationError,
+    canUndo: mutations.undoState?.canUndo ?? false,
+    undoDepth: mutations.undoState?.depth ?? 0,
+    busy: mutations.busy,
+    notice,
+    dismissNotice,
+    renaming: mutations.renaming,
+    conflictPrompt,
+    resolveConflicts,
+    cancelConflicts,
+    permanentDeletePrompt,
+    confirmPermanentDelete,
+    cancelPermanentDelete,
+    externalConfirmPrompt: navigation.externalConfirmPrompt,
+    confirmExternalOpen: navigation.confirmExternalOpen,
+    cancelExternalOpen: navigation.cancelExternalOpen,
+    deleteSelection,
+    beginRename: mutations.beginRename,
+    commitRename: mutations.commitRename,
+    cancelRename: mutations.cancelRename,
+    createFolder: mutations.createFolder,
+    undoLast: mutations.undoLast,
+    copySelection: navigation.copySelection,
+    copySelectionPaths: navigation.copySelectionPaths,
+    showEntryProperties: navigation.showEntryProperties,
+    revealEntry: navigation.revealEntry,
+    cutSelection: navigation.cutSelection,
+    pasteIntoCurrent,
+    cancelOperation,
+    refresh: refreshCurrent,
+    isSplit: isSplit(tabsState),
+    panes: panesResult.panes,
+    toggleSplit: panesResult.toggleSplit,
+    addPane: panesResult.addPane,
+    copySelectionToOtherPane: panesResult.copySelectionToOtherPane,
+    moveSelectionToOtherPane: panesResult.moveSelectionToOtherPane,
+    dropIntoPane: panesResult.dropIntoPane,
+    startExternalDrag: panesResult.startExternalDrag,
+    newTab: panesResult.newTab,
+    closeTab: panesResult.closeTab,
+    activateTab: panesResult.activateTab,
+    onKeyDown,
+    onContextMenuKeyDown,
+    navigateTo: navigation.navigateTo,
+    openRoot: navigation.openRoot,
+    navigateFromAddress: navigation.navigateFromAddress,
+    focusAddress: navigation.focusAddress,
+    goBack: navigation.goBack,
+    goForward: navigation.goForward,
+    goUp: navigation.goUp,
+    retry,
+    reload,
+    refreshRoots: navigation.refreshRoots,
+    filter: state.filter,
+    setFilterDraft: navigation.setFilterDraft,
+    commitFilter: mutations.commitFilter,
+    focusFilter: navigation.focusFilter,
+    clearFilter: navigation.clearFilter,
+    focusList: navigation.focusList,
+    watchDegraded: target !== null && watchDegraded.has(targetKey(target)),
+  };
+}
