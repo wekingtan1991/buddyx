@@ -57,7 +57,9 @@ jobs:
           workspaces: src-tauri -> target
 
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      # 票 #282：perf-bench 基准默认不编译；带 feature 编译只为保住 clippy 覆盖
+      # （不运行任何测试，不产生大夹具）。
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features perf-bench -- -D warnings
 
   test:
     name: test

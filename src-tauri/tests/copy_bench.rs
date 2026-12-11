@@ -1,9 +1,10 @@
 //! 复制/移动基准（票 #161 第一步：先测再上，基准不显著就不上并行层）。
 //!
-//! `#[ignore]` 的真机基准——CI 不跑，只在开发机收集数据：
+//! `#[ignore]` 的真机基准——CI 不跑，且默认**不编译**（票 #282 的 `perf-bench`
+//! 门控，一次约 14 GiB 写盘）。只在开发机手动收集数据：
 //!
 //! ```text
-//! cargo test --release --test copy_bench -- --ignored --nocapture
+//! cargo test --release --features perf-bench --test copy_bench -- --ignored --nocapture
 //! ```
 //!
 //! 场景与判读：
@@ -224,7 +225,7 @@ fn fresh_dest(parent: &Path, tag: &str) -> PathBuf {
 }
 
 #[test]
-#[ignore = "真机基准，手动跑：cargo test --release --test copy_bench -- --ignored --nocapture"]
+#[ignore = "真机基准（需 --features perf-bench），手动跑：cargo test --release --features perf-bench --test copy_bench -- --ignored --nocapture"]
 fn bench_small_files_same_volume() {
     let scenario = "small-files-10k-same-volume";
     let tmp = TempDir::new().unwrap();
@@ -307,7 +308,7 @@ fn bench_small_files_same_volume() {
 }
 
 #[test]
-#[ignore = "真机基准，手动跑：cargo test --release --test copy_bench -- --ignored --nocapture"]
+#[ignore = "真机基准（需 --features perf-bench），手动跑：cargo test --release --features perf-bench --test copy_bench -- --ignored --nocapture"]
 fn bench_large_files_same_volume() {
     let scenario = "large-files-8x256m-same-volume";
     let tmp = TempDir::new().unwrap();
@@ -363,7 +364,7 @@ fn bench_large_files_same_volume() {
 }
 
 #[test]
-#[ignore = "真机基准，手动跑：cargo test --release --test copy_bench -- --ignored --nocapture"]
+#[ignore = "真机基准（需 --features perf-bench），手动跑：cargo test --release --features perf-bench --test copy_bench -- --ignored --nocapture"]
 fn bench_small_files_cross_volume() {
     let exclude = temp_drive_letter();
     let volumes = fixed_volumes(exclude);
@@ -411,7 +412,7 @@ fn bench_small_files_cross_volume() {
 }
 
 #[test]
-#[ignore = "真机基准，手动跑：cargo test --release --test copy_bench -- --ignored --nocapture"]
+#[ignore = "真机基准（需 --features perf-bench），手动跑：cargo test --release --features perf-bench --test copy_bench -- --ignored --nocapture"]
 fn bench_move_same_volume() {
     let scenario = "move-10k-same-volume";
     let tmp = TempDir::new().unwrap();

@@ -3,11 +3,13 @@
 //!
 //! ADR-0005 的「文件夹切换 p95 <150ms」落在 `ListingService::page()`：
 //! **冷** = 全新服务第一次进该目录（扫描 + 排序 + 指纹），**热** = 同一目录
-//! 的后续翻页（缓存命中，只做 mtime 校验与切片）。默认 ignored，本地手动跑：
+//! 的后续翻页（缓存命中，只做 mtime 校验与切片）。默认 ignored，且默认
+//! **不编译**（票 #282 的 `perf-bench` 门控），本地手动跑：
 //!
 //! ```bash
 //! BUDDYX_PERF_LARGE_DIR=D:\perf-fixture-100k cargo test --release \
-//!   --manifest-path src-tauri/Cargo.toml --test listing_perf -- --ignored --nocapture
+//!   --manifest-path src-tauri/Cargo.toml --features perf-bench \
+//!   --test listing_perf -- --ignored --nocapture
 //! ```
 //!
 //! **必须带 `--release`**：预算按发布形态定义，debug 构建实测慢 6 倍以上
@@ -86,7 +88,7 @@ fn ms(duration: Duration) -> f64 {
 }
 
 #[test]
-#[ignore = "性能实测：本地手动跑，需 BUDDYX_PERF_LARGE_DIR 指向 10 万项夹具"]
+#[ignore = "性能实测（需 --features perf-bench）：本地手动跑，需 BUDDYX_PERF_LARGE_DIR 指向 10 万项夹具"]
 fn folder_switch_p95_measures_cold_and_warm_listing() {
     // debug 构建的枚举/排序比发布形态慢一个数量级：在这里直接拒绝运行，
     // 免得有人拿着 debug 数字去改预算或者开「性能回归」票。
@@ -177,7 +179,7 @@ fn folder_switch_p95_measures_cold_and_warm_listing() {
 ///
 /// 与上面的 p95 测试一样默认 ignored：造 / 持有 10 万项夹具只适合本地实测。
 #[test]
-#[ignore = "需要 BUDDYX_PERF_LARGE_DIR 指向 10 万项夹具；手动本地跑"]
+#[ignore = "需要 BUDDYX_PERF_LARGE_DIR 指向 10 万项夹具；手动本地跑（需 --features perf-bench）"]
 fn one_name_change_does_not_rescan_a_large_directory() {
     let dir = fixture_dir();
     assert!(dir.is_dir(), "夹具目录不存在：{}", dir.display());

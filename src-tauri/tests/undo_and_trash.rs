@@ -21,12 +21,20 @@ use buddyx_lib::contract::{
 use buddyx_lib::fs::{listing, mutations, paths, roots, staging::StagingArea};
 use buddyx_lib::undo::{self, UndoService, UndoStep};
 
+mod common;
+
+use common::CleanupGuard;
+
 /// 旧测试不涉及覆盖还原：临时造一个空暂存区驱动 apply。
+///
+/// 暂存根由 `TempDir` 承管：`apply` 返回后目录随 `TempDir` 一起删除，不再在
+/// `%TEMP%` 里留 `buddyx-undo-apply-*` 空目录（票 #282）。
 fn apply_step(step: UndoStep) -> undo::UndoReport {
-    let staging = StagingArea::with_root(
-        std::env::temp_dir().join(format!("buddyx-undo-apply-{}", std::process::id())),
-    )
-    .expect("测试暂存区");
+    let dir = tempfile::Builder::new()
+        .prefix("buddyx-undo-apply-")
+        .tempdir()
+        .expect("测试暂存区");
+    let staging = StagingArea::with_root(dir.path().to_path_buf()).expect("测试暂存区");
     undo::apply(step, &staging)
 }
 
@@ -758,6 +766,9 @@ fn deleting_a_junction_recycles_only_the_link_and_the_undo_step_restores_it() {
 fn deleting_a_dangling_junction_removes_the_link_without_reporting_an_error() {
     let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
+    // 悬空联接会被真的推进回收站：登记后由守卫在退出时清掉，否则每次跑
+    // `cargo test` 都在用户回收站留 1 条 `悬空联接`（票 #282 / #98）。
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let target = dir.path().join("已删除的目标");
     std::fs::create_dir_all(&target).expect("链接目标");
     let link = dir.path().join("悬空联接");
@@ -766,6 +777,8 @@ fn deleting_a_dangling_junction_removes_the_link_without_reporting_an_error() {
 
     let target_root = target_of(dir.path());
     let entries = entries_for(&target_root, dir.path(), &["悬空联接"]);
+    let deleted_at = SystemTime::now();
+    guard.track([link.clone()], deleted_at);
     let report =
         mutations::delete(&delete_request(&target_root, entries)).expect("删除 Transaction");
 
