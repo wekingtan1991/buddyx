@@ -350,8 +350,8 @@ fn cache_picks_up_entries_added_after_the_first_page() {
     assert_eq!(after.total, 2);
     assert_eq!(
         names(&after),
-        vec!["已有.txt", "新增.txt"],
-        "M0 名称排序按码位（已 U+5DF2 < 新 U+65B0），不做拼音排序"
+        vec!["新增.txt", "已有.txt"],
+        "补丁路径与全量扫描同一套排序：拼音序 新(xin) < 已(yi)（票 #162）"
     );
 }
 

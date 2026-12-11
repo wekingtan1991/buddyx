@@ -144,6 +144,7 @@ const SINGLE_ENTRY: EntrySummary = {
   kind: "file",
   sizeBytes: 1024,
   modifiedAtMs: 1_796_025_600_000,
+  label: null,
   isPlaceholder: false,
   isSymlink: false,
 };
@@ -446,6 +447,24 @@ describe("列表状态的逐码视觉（票 #66）", () => {
     expect(screen.getByText("链接")).not.toBeNull();
     expect(screen.getByText("联机可用")).not.toBeNull();
   });
+
+  it("本地化目录显示 label，无本地化名时回退 name（票 #162）", () => {
+    const localized: EntrySummary = { ...SINGLE_ENTRY, name: "Documents", label: "文档" };
+    const state: BrowserState = {
+      ...stateWithEntry(),
+      pages: new Map([[0, { entries: [localized], generation: 1 }]]),
+    };
+    render(<FileList pane={paneWith(state, () => undefined)} />);
+
+    const cell = rowCell("name");
+    expect(cell?.textContent).toBe("文档");
+    expect(cell?.querySelector("span")?.getAttribute("title")).toBe("文档");
+  });
+
+  it("无本地化名的条目仍显示真实名称（票 #162）", () => {
+    render(<FileList pane={paneWith(stateWithEntry(), () => undefined)} />);
+    expect(rowCell("name")?.textContent).toBe("a.txt");
+  });
 });
 
 /** 票 #103：表头 / 行 / 骨架的真实轨道来自内联 style，不再依赖 JIT 抓不到的拼接类名。 */
@@ -679,6 +698,7 @@ describe("同目录刷新的视口锚点（票 #158）", () => {
       kind: "file",
       sizeBytes: 1,
       modifiedAtMs: null,
+      label: null,
       isPlaceholder: false,
       isSymlink: false,
     });

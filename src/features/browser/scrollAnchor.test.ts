@@ -13,6 +13,7 @@ function makeEntry(id: string): EntrySummary {
     kind: "file",
     sizeBytes: 1,
     modifiedAtMs: null,
+    label: null,
     isPlaceholder: false,
     isSymlink: false,
   };

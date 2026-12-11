@@ -565,8 +565,9 @@ function EntryCell({
             onCancel={onRenameCancel}
           />
         ) : (
-          <span className="truncate" title={entry.name}>
-            {entry.name}
+          // 本地化目录显示 desktop.ini 的展示名（#162）；改名输入框仍回真实名。
+          <span className="truncate" title={entry.label ?? entry.name}>
+            {entry.label ?? entry.name}
           </span>
         )}
       </div>

@@ -7,6 +7,7 @@
 //! 缓存以「根 + 片段 + 排序」为键、以目录修改时间为有效期：翻页与返回上级
 //! 不必重复扫描 10 万条，外部改动（目录 mtime 变化）又会自动失效。
 
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -70,10 +71,11 @@ impl ListingService {
         let target = request.target.clone();
         Ok(page_from(
             &snapshot.entries,
+            &snapshot.labels,
             &snapshot.revision,
             request.page,
             &query,
-            |entry| summarize_visible(entry, &path, &target),
+            |entry| summarize_visible(entry, &path, &target, &snapshot.labels),
         ))
     }
 
@@ -113,8 +115,14 @@ impl ListingService {
 
         // 与 `page_from` 同构的单趟扫描：`total` 是命中总数，行号只在命中集
         // 上计数，否则「过滤后的第 N 行」和「全量排序的第 N 行」会错位。
+        // 过滤词命中本地化名的行也要计入（#162）：否则过滤视图下选区提交
+        // 的 total 与 page 看到的总数对不上，选区会被整单拒绝。
         for entry in snapshot.entries.iter() {
-            if !query.matches(&entry.name) {
+            let label = snapshot
+                .labels
+                .get(entry.name.as_str())
+                .map(|label| &**label);
+            if !query.matches(&entry.name) && !label.is_some_and(|label| query.matches(label)) {
                 continue;
             }
             if total >= start && total <= end {
@@ -184,8 +192,14 @@ impl ListingService {
                 self.invalidate(target);
                 return;
             }
-            let kind = paths::path_attributes(&path.join(name)).map(|attributes| attributes.kind());
-            changes.push((name.to_owned(), kind));
+            let attributes = paths::path_attributes(&path.join(name));
+            let kind = attributes.as_ref().map(|attributes| attributes.kind());
+            // 新条目也可能带 desktop.ini（#162）：补丁路径与全量扫描同一套
+            // 判定，否则补丁后的列表漏掉本地化名。
+            let label = attributes
+                .filter(paths::EntryAttributes::is_localization_candidate)
+                .and_then(|_| localized_label(&path.join(name)));
+            changes.push((name.to_owned(), kind, label));
         }
 
         let mut cache = self.lock_cache();
@@ -202,10 +216,15 @@ impl ListingService {
             // 替换缓存项，读者手里的旧 Arc 自然保持旧视图（写时复制）。
             let previous_snapshot = Arc::clone(&entry.snapshot);
             let mut entries = previous_snapshot.entries.clone();
+            let mut labels = previous_snapshot.labels.clone();
             let path = previous_snapshot.path.clone();
-            for (name, kind) in &changes {
+            for (name, kind, label) in &changes {
                 entries.retain(|current| current.name.as_str() != name.as_str());
+                labels.remove(name.as_str());
                 if let Some(kind) = kind {
+                    if let Some(label) = label {
+                        labels.insert(name.as_str().into(), label.as_str().into());
+                    }
                     entries.push(IndexedEntry {
                         name: name.clone(),
                         kind: *kind,
@@ -216,6 +235,7 @@ impl ListingService {
             let revision = revision_of(target, &entries);
             entry.snapshot = Arc::new(ListingSnapshot {
                 entries,
+                labels,
                 revision,
                 path,
             });
@@ -258,6 +278,17 @@ impl ListingService {
         // 中间行不带 id 与展示字段：10 万条时它们只该存在于「可见页」这一层
         // （#101 / #191）。
         let revision = revision_of(target, &entries);
+        // 本地化名在指纹之后收进独立小表（#162）：指纹跟 id 一样只看真实名，
+        // 本地化名变化不重铸条目身份。
+        let labels = entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .label
+                    .as_ref()
+                    .map(|label| (entry.name.as_str().into(), label.as_str().into()))
+            })
+            .collect::<HashMap<_, _>>();
         let indexed = entries
             .into_iter()
             .map(|entry| IndexedEntry {
@@ -267,6 +298,7 @@ impl ListingService {
             .collect();
         let snapshot = Arc::new(ListingSnapshot {
             revision,
+            labels,
             entries: indexed,
             path: path.to_path_buf(),
         });
@@ -332,6 +364,10 @@ struct CachedListing {
 struct ListingSnapshot {
     /// 只留名称与种类：排序用完整摘要在扫描期完成，分页展示字段按需读盘。
     entries: Vec<IndexedEntry>,
+    /// 名称 → 本地化展示名（票 #162）。绝大多数目录是空表（HashMap 空表
+    /// 不分配）；IndexedEntry 本身不加字段，10 万条缓存行的内存纪律（#191）
+    /// 不因少数本地化目录回潮。
+    labels: HashMap<Box<str>, Box<str>>,
     revision: String,
     /// 条目的真实目录，仅后端持有；可见页用它读取即时展示元数据。
     path: PathBuf,
@@ -405,6 +441,8 @@ fn inspect_target(target: &DirTarget) -> Result<(PathBuf, Option<SystemTime>), I
 /// 的形式留在提交内存里，正好吃掉 150MB 硬上限的余量。
 struct ScanEntry {
     name: String,
+    /// 本地化展示名（票 #162）：只有只读 / 系统属性目录读了 desktop.ini 才有。
+    label: Option<String>,
     kind: EntryKind,
     size_bytes: Option<u64>,
     modified_at_ms: Option<i64>,
@@ -417,6 +455,10 @@ impl order::SortEntry for ScanEntry {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     fn size_bytes(&self) -> Option<u64> {
@@ -452,9 +494,19 @@ fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcErro
         // 可供删除（票 #132）。
         let display = attributes.display_or_own();
         let kind = attributes.kind();
+        let name = entry_name(&item);
+
+        // 只对带只读 / 系统属性的目录解析 desktop.ini（Shell 同款判据，#162）：
+        // 普通条目零额外读取，扫描成本不变。
+        let label = if attributes.is_localization_candidate() {
+            localized_label(&item.path())
+        } else {
+            None
+        };
 
         entries.push(ScanEntry {
-            name: entry_name(&item),
+            name,
+            label,
             kind,
             size_bytes: if needs_size && kind == EntryKind::File {
                 Some(display.len())
@@ -470,6 +522,112 @@ fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcErro
     }
 
     Ok(entries)
+}
+
+/// 读取目录的 desktop.ini 本地化资源名（票 #162 P3）。
+///
+/// Windows Shell 只对带只读 / 系统属性的目录解析 desktop.ini——调用方已用
+/// [`paths::EntryAttributes::is_localization_candidate`] 预筛过。任何失败
+/// （文件不存在、编码不合、没有键、间接串展开不了）都返回 `None`：本地化名
+/// 是展示增强，绝不让这一条拖垮扫描。
+fn localized_label(directory: &Path) -> Option<String> {
+    let ini = directory.join("desktop.ini");
+    let bytes = std::fs::read(paths::verbose_path(&ini)).ok()?;
+    let text = decode_desktop_ini(&bytes)?;
+    let value = shell_class_info_value(&text, "LocalizedResourceName")?;
+    match value {
+        value if value.is_empty() => None,
+        // `@shell32.dll,-21781` 这类间接串指向系统 DLL 的字符串资源表，
+        // zh-CN 系统目录的真实形态；展开成当前 UI 语言的文本。
+        value if value.starts_with('@') => load_indirect_string(&value[1..]),
+        value => Some(value),
+    }
+}
+
+/// desktop.ini 的编码：Shell 写入的是带 BOM 的 UTF-16LE（系统目录全部如此），
+/// 也有工具写 UTF-8。按 BOM 分派；无 BOM 按 UTF-8 解（孤立字节替换掉，不让
+/// 手工文件挂掉整个扫描）。
+fn decode_desktop_ini(bytes: &[u8]) -> Option<String> {
+    let utf16 = |rest: &[u8], little_endian: bool| -> String {
+        let units = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                if little_endian {
+                    u16::from_le_bytes(*pair)
+                } else {
+                    u16::from_be_bytes(*pair)
+                }
+            })
+            .collect::<Vec<_>>();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => Some(utf16(rest, true)),
+        [0xFE, 0xFF, rest @ ..] => Some(utf16(rest, false)),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => Some(String::from_utf8_lossy(rest).into_owned()),
+        [] => None,
+        _ => Some(String::from_utf8_lossy(bytes).into_owned()),
+    }
+    .map(|text| text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_owned())
+}
+
+/// 在 INI 文本里取 `[.ShellClassInfo]` 段的指定键值（段名与键名大小写不敏感）。
+///
+/// 只实现本票需要的单段单键；desktop.ini 其余键（ConfirmFileOp 等）与本地化
+/// 名无关。缺段或缺键返回 `None`。
+fn shell_class_info_value(text: &str, key: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line.eq_ignore_ascii_case("[.ShellClassInfo]");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=')
+            && name.trim().eq_ignore_ascii_case(key)
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// 用 Shell 解析 `@dll,-resourceID` 形式的间接串（shlwapi 的既有能力）。
+///
+/// 资源 id 指向系统 DLL 的字符串表；展开失败（DLL 不存在 / id 无值）返回
+/// `None`，该条目退回真实目录名。
+#[cfg(windows)]
+fn load_indirect_string(source: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::SHLoadIndirectString;
+
+    let mut source: Vec<u16> = source.encode_utf16().collect();
+    source.push(0);
+    let mut buffer = [0u16; 512];
+    let status = unsafe {
+        SHLoadIndirectString(
+            source.as_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&unit| unit == 0)?;
+    String::from_utf16(&buffer[..end])
+        .ok()
+        .filter(|label| !label.is_empty())
+}
+
+#[cfg(not(windows))]
+fn load_indirect_string(_source: &str) -> Option<String> {
+    None
 }
 
 /// 条目名称转 `String`：合法 UTF-8 的常见情况直接接管原缓冲区，不再多一次
@@ -527,6 +685,7 @@ fn modified_ms(metadata: &std::fs::Metadata) -> Option<i64> {
 
 fn page_from<F>(
     entries: &[IndexedEntry],
+    labels: &HashMap<Box<str>, Box<str>>,
     revision: &str,
     page: PageRequest,
     query: &FilterQuery,
@@ -542,8 +701,10 @@ where
 
     // 单趟扫描：`total` 是命中总数（不受分页影响），但只为落进本页窗口的条目
     // 构造完整摘要——10 万条目不进前端，也不在后端缓存里长期驻留（ADR-0005）。
+    // 过滤词命中本地化名的行同样计入（#162）：用户看到的名字就该搜得到。
     for entry in entries {
-        if !query.matches(&entry.name) {
+        let label = labels.get(entry.name.as_str()).map(|label| &**label);
+        if !query.matches(&entry.name) && !label.is_some_and(|label| query.matches(label)) {
             continue;
         }
         let index = usize::try_from(total).unwrap_or(usize::MAX);
@@ -572,7 +733,12 @@ where
 ///
 /// 元数据读失败（条目刚被外部删改）不抛错也不挪行：快照已经定过这份视图，
 /// 这里只把该行降级成「无大小 / 无时间」，让前端仍能按同一行号渲染。
-fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> EntrySummary {
+fn summarize_visible(
+    entry: &IndexedEntry,
+    path: &Path,
+    target: &DirTarget,
+    labels: &HashMap<Box<str>, Box<str>>,
+) -> EntrySummary {
     let child = path.join(&entry.name);
     // 与扫描期同一套合并探测：普通行一次 lstat 拿到全部展示字段，只有链接
     // 才多读一次跟随属性（#192）。≤200 行，不把标记塞进 10 万条缓存索引。
@@ -583,6 +749,9 @@ fn summarize_visible(entry: &IndexedEntry, path: &Path, target: &DirTarget) -> E
     EntrySummary {
         id: mint_entry_id(target, &entry.name, entry.kind),
         name: entry.name.clone(),
+        label: labels
+            .get(entry.name.as_str())
+            .map(|label| label.to_string()),
         kind: entry.kind,
         size_bytes: if entry.kind == EntryKind::Directory {
             None
@@ -671,6 +840,7 @@ mod tests {
         EntrySummary {
             id: entry.name.clone(),
             name: entry.name.clone(),
+            label: None,
             kind: entry.kind,
             size_bytes: Some(1),
             modified_at_ms: Some(0),
@@ -742,6 +912,7 @@ mod tests {
 
         let first = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 0,
@@ -756,6 +927,7 @@ mod tests {
 
         let last = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 4,
@@ -773,6 +945,7 @@ mod tests {
         let entries = vec![indexed("only")];
         let page = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 10,
@@ -796,6 +969,7 @@ mod tests {
 
         let page = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 4,
@@ -827,6 +1001,7 @@ mod tests {
 
         let page = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 0,
@@ -845,6 +1020,7 @@ mod tests {
         let entries = vec![indexed("a.txt")];
         let page = page_from(
             &entries,
+            &HashMap::new(),
             TEST_REVISION,
             PageRequest {
                 offset: 0,
@@ -943,6 +1119,156 @@ mod tests {
         assert!(!row("占位.txt").is_symlink);
         assert!(!row("a.txt").is_placeholder);
         assert_eq!(row("a.txt").size_bytes, Some(3));
+    }
+
+    /// 写一份 Shell 同款形态的 desktop.ini：UTF-16LE BOM + `.ShellClassInfo` 段。
+    #[cfg(windows)]
+    fn write_utf16_ini(path: &Path, value: &str) {
+        let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+        for unit in format!("[.ShellClassInfo]\r\nLocalizedResourceName={value}\r\n").encode_utf16()
+        {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(paths::verbose_path(path), bytes).expect("写 desktop.ini");
+    }
+
+    #[cfg(windows)]
+    fn set_readonly(path: &Path, enabled: bool) {
+        let flag = if enabled { "+R" } else { "-R" };
+        let output = std::process::Command::new("attrib")
+            .arg(flag)
+            .arg(path)
+            .output()
+            .expect("attrib 必须可用");
+        assert!(output.status.success(), "attrib {flag} 失败: {path:?}");
+    }
+
+    #[test]
+    fn desktop_ini_parsing_covers_the_shell_written_shapes() {
+        // UTF-16LE BOM（系统目录的真实形态）；键名大小写不敏感。
+        let mut utf16le: Vec<u8> = vec![0xFF, 0xFE];
+        for unit in
+            "[.ShellClassInfo]\r\nLocalizedResourceName=@shell32.dll,-21781\r\n".encode_utf16()
+        {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let text = decode_desktop_ini(&utf16le).expect("UTF-16LE 可解");
+        assert_eq!(
+            shell_class_info_value(&text, "localizedresourcename").as_deref(),
+            Some("@shell32.dll,-21781")
+        );
+
+        // UTF-8 直读；其它段里的同名键不误取；键名比较大小写不敏感。
+        let utf8 =
+            b"[Other]\r\nLocalizedResourceName=wrong\r\n[.ShellClassInfo]\r\nlocalizedName=doc";
+        let text = decode_desktop_ini(utf8).expect("UTF-8 可解");
+        assert_eq!(
+            shell_class_info_value(&text, "localizedresourcename"),
+            None,
+            "其它段里的同名键不误取"
+        );
+        assert_eq!(
+            shell_class_info_value(&text, "localizedName").as_deref(),
+            Some("doc"),
+            "键名大小写不敏感"
+        );
+        assert_eq!(decode_desktop_ini(b""), None, "空文件不给空标签");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn indirect_string_that_cannot_expand_falls_back_to_none() {
+        // 不存在的 DLL：SHLoadIndirectString 失败 → 该条目退回真实目录名。
+        assert_eq!(load_indirect_string("@no-such-dll-buddyx.dll,-1"), None);
+    }
+
+    /// 票 #162 P3 集成：只读目录的 desktop.ini 本地化名出现在列表里；普通
+    /// 目录即便有 desktop.ini 也不读（Shell 同款判据）；名称排序与过滤跟随
+    /// 本地化名，路径操作仍用真实名（id / 改名输入框用 name）。
+    #[cfg(windows)]
+    #[test]
+    fn localized_labels_surface_for_readonly_directories_and_drive_sort_and_filter() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let make = |name: &str, value: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir(paths::verbose_path(&path)).expect("目录夹具");
+            write_utf16_ini(&path.join("desktop.ini"), value);
+            path
+        };
+        // 真实名序（aa < zz）与本地化名序（白菜 < 苹果）刻意相反。
+        let white = make("zz目录", "a白菜");
+        let apple = make("aa目录", "z苹果");
+        make("普通目录", "不该生效的名字");
+        set_readonly(&white, true);
+        set_readonly(&apple, true);
+
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+        let sort = SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        };
+        let page = service
+            .page(&DirListingRequest {
+                target: target.clone(),
+                page: PageRequest {
+                    offset: 0,
+                    limit: 20,
+                },
+                sort,
+                filter: None,
+            })
+            .expect("枚举含本地化目录");
+        let row = |name: &str| {
+            page.entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{name} 必须出现在列表里"))
+        };
+
+        assert_eq!(
+            row("zz目录").label.as_deref(),
+            Some("a白菜"),
+            "只读目录的本地化名必须随页下发"
+        );
+        assert_eq!(row("aa目录").label.as_deref(), Some("z苹果"));
+        assert_eq!(row("普通目录").label, None, "无只读属性不读 desktop.ini");
+        assert_eq!(
+            row("zz目录").name,
+            "zz目录",
+            "真实名保持不动（路径操作用它）"
+        );
+
+        let order = page
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        let white_at = order
+            .iter()
+            .position(|name| *name == "zz目录")
+            .expect("zz目录");
+        let apple_at = order
+            .iter()
+            .position(|name| *name == "aa目录")
+            .expect("aa目录");
+        assert!(white_at < apple_at, "排序必须跟随本地化名: {order:?}");
+
+        // 过滤词命中本地化名（真实名里没有「白菜」二字）。
+        let filtered = service
+            .page(&DirListingRequest {
+                target,
+                page: PageRequest {
+                    offset: 0,
+                    limit: 20,
+                },
+                sort,
+                filter: Some("白菜".to_owned()),
+            })
+            .expect("按本地化名过滤");
+        assert_eq!(filtered.total, 1, "过滤词命中本地化名");
+        assert_eq!(filtered.entries[0].name, "zz目录");
+        assert_eq!(filtered.entries[0].label.as_deref(), Some("a白菜"));
     }
 
     #[test]
