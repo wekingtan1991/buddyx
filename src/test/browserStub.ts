@@ -259,6 +259,19 @@ export class StubIpcClient implements IpcClient {
     this.dragInSummaryListener?.(summary);
   }
 
+  /** 票 #163：单实例 --open 导航监听器；测试注入后模拟后端推送。 */
+  private singleInstanceNavigateListener: ((target: DirTarget) => void) | null = null;
+
+  onSingleInstanceNavigate(listener: (target: DirTarget) => void): Promise<UnlistenFn> {
+    this.singleInstanceNavigateListener = listener;
+    return Promise.resolve(noopUnlisten);
+  }
+
+  /** 模拟第二次启动 --open 转发（票 #163）。 */
+  emitSingleInstanceNavigate(target: DirTarget): void {
+    this.singleInstanceNavigateListener?.(target);
+  }
+
   dropPaths(request: DropPathsRequest): Promise<OperationAccepted> {
     this.dropPathsRequests.push(request);
     return Promise.resolve({ operationId: request.operationId, total: request.handles.length });

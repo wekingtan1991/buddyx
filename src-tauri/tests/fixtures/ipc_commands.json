@@ -35,6 +35,7 @@
     "OPERATION_PROGRESS_EVENT": "buddyx://operation-progress",
     "DIRECTORY_CHANGED_EVENT": "buddyx://directory-changed",
     "THUMBNAILS_INVALIDATED_EVENT": "buddyx://thumbnails-invalidated",
-    "DRAG_IN_SUMMARY_EVENT": "buddyx://drag-in-summary"
+    "DRAG_IN_SUMMARY_EVENT": "buddyx://drag-in-summary",
+    "SINGLE_INSTANCE_NAVIGATE_EVENT": "buddyx://single-instance-navigate"
   }
 }

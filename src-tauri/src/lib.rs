@@ -22,6 +22,13 @@ pub const DIRECTORY_CHANGED_EVENT: &str = "buddyx://directory-changed";
 /// 走 `get_entry_thumbnail` 取图；不新增取图命令，也不带路径。
 pub const THUMBNAILS_INVALIDATED_EVENT: &str = "buddyx://thumbnails-invalidated";
 
+/// 票 #163：单实例第二次启动的 --open 目录转发事件。
+///
+/// 第二次启动被插件拦截后，把 --open 解析出的 DirTarget 推给已运行实例；
+/// 前端收到后在当前活动标签页导航到该目录。无 --open 时只聚焦窗口，
+/// 不导航（避免覆盖用户当前浏览位置）。
+pub const SINGLE_INSTANCE_NAVIGATE_EVENT: &str = "buddyx://single-instance-navigate";
+
 /// 声明 IPC 命令名、前端参数键与 handler 的单一真相源（票 #71）。
 ///
 /// 命令清单、`generate_handler!` 与 Tauri 反射出的真实命令名由同一份路径生成：
@@ -227,7 +234,33 @@ pub fn run() {
     let watch_listings = Arc::clone(&app_state.listings);
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
-        // 更新器插件提供配置与 `app.updater_builder()`；三段命令在 commands::updater。
+        // 票 #163：单实例机制——第二次启动不产生新进程，把 --open 转发给已运行实例并聚焦。
+        // 插件稳定版 2.5.5（ADR-0001 禁 alpha）。第二次实例的参数（含 argv[0]）
+        // 以 Vec<String> 传入回调；非 UTF-8 部分已被插件替换为 U+FFFD。
+        .plugin(tauri_plugin_single_instance::init(
+            |app_handle, args, _cwd| {
+                // args[0] 是可执行文件路径，跳过；与 cli::parse 同逻辑提取 --open 值。
+                let options = cli::parse(
+                    args.iter()
+                        .skip(1)
+                        .map(|s| std::ffi::OsString::from(s.clone())),
+                );
+
+                // 聚焦主窗口（票 #163 验收：已运行实例聚焦到前台）。
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.set_focus();
+                    let _ = window.unminimize();
+                }
+
+                // 有 --open 时解析目标并推事件给前端导航；无 --open 时只聚焦不导航。
+                if let Some(target) = startup_target(&options)
+                    && let Err(error) = app_handle.emit(SINGLE_INSTANCE_NAVIGATE_EVENT, target)
+                {
+                    eprintln!("[buddyx][single-instance] 导航事件发送失败：{error}");
+                }
+            },
+        ))
+        // 更新器插件提供配置与 pp.updater_builder()；三段命令在 commands::updater。
         .plugin(tauri_plugin_updater::Builder::new().build())
         // process 插件保留给「装完自动重启」的兜底路径；NSIS 的 `/R` 是主路径。
         .plugin(tauri_plugin_process::init())
