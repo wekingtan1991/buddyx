@@ -1235,7 +1235,8 @@ pub struct OperationProgress {
     pub state: TransactionState,
     /// 已成功完成的条目数。
     pub completed: u32,
-    /// 跳过的条目数（部分失败）。
+    /// 失败并被跳过的条目数（部分失败）；取消跳过的条目不计入（票 #290，
+    /// 前端按 total − completed − failed 派生「已取消」差额，零契约变更）。
     pub failed: u32,
     /// 本次 Transaction 的条目总数。
     pub total: u32,

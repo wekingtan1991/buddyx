@@ -46,6 +46,9 @@ export function OperationPanel({
   const visibleFailures = operation.failures.slice(0, MAX_VISIBLE_FAILURES);
   // failed 是后端全量计数，明细可能被截断；差额就是没渲染出来的条目数。
   const hiddenFailures = Math.max(0, operation.failed - visibleFailures.length);
+  // 取消≠失败：后端只把失败记进 failed，取消跳过的条目按差额派生（票 #290，
+  // 零契约变更）。只在取消终态展示——Running 态的差额只是「还没处理到」。
+  const cancelledCount = Math.max(0, operation.total - operation.completed - operation.failed);
 
   return (
     <motion.div
@@ -134,6 +137,11 @@ export function OperationPanel({
         {operation.failed > 0 ? (
           <span className="shrink-0 text-danger">
             {t("browser.operation.skipped", { count: operation.failed })}
+          </span>
+        ) : null}
+        {operation.state === "cancelled" && cancelledCount > 0 ? (
+          <span className="shrink-0 text-text-muted">
+            {t("browser.operation.cancelledCount", { count: cancelledCount })}
           </span>
         ) : null}
       </div>

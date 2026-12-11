@@ -118,3 +118,46 @@ describe("进度卡片的标题与关闭入口（票 #178）", () => {
     expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
   });
 });
+
+describe("取消跳过条目的差额展示（票 #290）", () => {
+  it("取消终态且有差额时展示「已取消 M 项」，M = total − completed − failed", () => {
+    const cancelled = {
+      ...view([], 0),
+      state: "cancelled" as const,
+      completed: 2,
+      failed: 1,
+      total: 100,
+    };
+    renderPanel(cancelled);
+
+    expect(screen.getByText("已取消 97 项")).toBeDefined();
+  });
+
+  it("取消终态但差额为 0 时不展示", () => {
+    const cancelled = {
+      ...view([], 0),
+      state: "cancelled" as const,
+      completed: 3,
+      failed: 0,
+      total: 3,
+    };
+    renderPanel(cancelled);
+
+    // 只匹配差额条目本身，不撞标题里的状态词「已取消」。
+    expect(screen.queryByText(/^已取消 \d+ 项$/)).toBeNull();
+  });
+
+  it("非取消态差额再大也恒不展示（running 的差额只是还没处理到）", () => {
+    const running = {
+      ...view([], 0),
+      state: "running" as const,
+      canCancel: true,
+      completed: 1,
+      failed: 0,
+      total: 10,
+    };
+    renderPanel(running);
+
+    expect(screen.queryByText(/^已取消 \d+ 项$/)).toBeNull();
+  });
+});
