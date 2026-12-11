@@ -1,5 +1,11 @@
 import { CircleAlert, CircleCheck, CircleX, Info, X } from "lucide-react";
+import { motion, useIsPresent } from "motion/react";
 import type { ReactNode } from "react";
+
+import { IconButton } from "./ui/Button";
+import { useShouldReduceMotion } from "./ui/motion";
+import { NOTIFICATION_TRANSITION_MS, useNotificationPaused } from "./NotificationStack";
+import { useAutoDismiss } from "./useAutoDismiss";
 
 export type ToastTone = "status" | "success" | "warning" | "danger";
 
@@ -27,11 +33,18 @@ const TONE_STYLES: Record<ToastTone, { role: "status" | "alert"; shell: string; 
   },
 };
 
+/** 纯告知类提示 5s 自动消失；带失败或降级信息的必须常驻到用户关闭（票 #178）。 */
+const AUTO_DISMISS_TONES: ReadonlySet<ToastTone> = new Set<ToastTone>(["status", "success"]);
+
+const ENTER_OFFSET = 6;
+
 /**
- * 右下角轻提示（票 #67）。
+ * 右下角轻提示（票 #67 / #178）。
  *
- * 只做一次性告知：插入即被屏幕阅读器播报，不抢焦点、不自动消失。关闭按钮可
- * Tab 到达；位置避开底部状态栏，窄窗下收进视口。动效遵守 prefers-reduced-motion。
+ * 只做一次性告知：插入即被屏幕阅读器播报，不抢焦点。status / success 在
+ * `AUTO_DISMISS_MS` 后自动消失，warning / danger 常驻——失败明细只在这里和
+ * 进度卡片有落点，消失就无迹可查。关闭按钮可 Tab 到达；动效遵守
+ * prefers-reduced-motion。
  */
 export function Toast({
   tone,
@@ -47,13 +60,22 @@ export function Toast({
   dismissLabel: string;
 }) {
   const style = TONE_STYLES[tone];
+  const reduce = useShouldReduceMotion();
+  const paused = useNotificationPaused();
+  // 退场中的旧提示不再计时：否则它到点会把刚顶替它的新提示一起关掉。
+  const present = useIsPresent();
+  useAutoDismiss(AUTO_DISMISS_TONES.has(tone) && present, paused, onDismiss);
 
   return (
-    <div
+    <motion.div
       role={style.role}
       aria-live={style.role === "alert" ? "assertive" : "polite"}
       data-tone={tone}
-      className={`toast-enter fixed bottom-10 right-4 z-[60] w-[min(24rem,calc(100vw-2rem))] rounded-md border px-3 py-2 text-meta shadow-md ${style.shell}`}
+      initial={reduce ? false : { opacity: 0, y: ENTER_OFFSET }}
+      animate={reduce ? undefined : { opacity: 1, y: 0 }}
+      exit={reduce ? undefined : { opacity: 0, y: ENTER_OFFSET }}
+      transition={{ duration: NOTIFICATION_TRANSITION_MS / 1000 }}
+      className={`pointer-events-auto w-full rounded-md border px-3 py-2 text-meta shadow-md ${style.shell}`}
     >
       <div className="flex items-start gap-2">
         <span aria-hidden="true" className={`mt-0.5 shrink-0 ${style.icon}`}>
@@ -71,15 +93,10 @@ export function Toast({
           <div className="font-medium">{title}</div>
           {children ? <div className="mt-1 space-y-0.5 text-text">{children}</div> : null}
         </div>
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={dismissLabel}
-          className="shrink-0 rounded px-1 py-0.5 transition-colors duration-[var(--motion-fast)] hover:underline motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
-        >
-          <X size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
+        <IconButton label={dismissLabel} onClick={onDismiss} className="size-6 shrink-0">
+          <X size={14} strokeWidth={2} />
+        </IconButton>
       </div>
-    </div>
+    </motion.div>
   );
 }

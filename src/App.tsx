@@ -17,7 +17,8 @@ import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
-import { OperationPanel } from "./components/OperationPanel";
+import { OperationAutoDismiss, OperationPanel } from "./components/OperationPanel";
+import { NotificationStack } from "./components/NotificationStack";
 import { Sidebar } from "./components/Sidebar";
 import { SplitPanes } from "./components/SplitPanes";
 import { StatusBar } from "./components/StatusBar";
@@ -427,6 +428,11 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   const error = browser.state.bootError ?? browser.state.error;
   const operation = browser.operation;
 
+  /** 通知卡片卸载后焦点落到 body 时，把它还给活动栏列表（票 #178）。 */
+  const restoreListFocus = useCallback(() => {
+    findPaneList(browser.activeTabId)?.focus();
+  }, [browser.activeTabId]);
+
   return (
     <div
       className={`flex h-full min-h-0 flex-col bg-surface text-body text-text density-${preferences.density}`}
@@ -483,28 +489,39 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
         />
       ) : null}
 
-      {browser.notice ? (
-        <NoticeToast notice={browser.notice} onDismiss={browser.dismissNotice} />
-      ) : null}
-
-      {startupUpdateFailure ? (
-        <Toast
-          tone="danger"
-          title={t(updateFailureMessageKey(startupUpdateFailure.stage))}
-          dismissLabel={t("browser.notice.dismiss")}
-          onDismiss={() => setStartupUpdateFailure(null)}
-        />
-      ) : null}
-
-      {operation ? (
-        <OperationPanel
-          operation={operation}
+      <NotificationStack onFocusLost={restoreListFocus}>
+        {operation ? (
+          <OperationPanel
+            key={operation.operationId}
+            operation={operation}
+            operations={browser.operations}
+            onSelect={browser.selectOperation}
+            onCancel={browser.cancelOperation}
+            onDismiss={() => browser.dismissOperation(operation.operationId)}
+          />
+        ) : null}
+        <OperationAutoDismiss
+          key="operation-auto-dismiss"
           operations={browser.operations}
-          onSelect={browser.selectOperation}
-          onCancel={browser.cancelOperation}
-          onDismiss={() => browser.dismissOperation(operation.operationId)}
+          onDismiss={browser.dismissOperation}
         />
-      ) : null}
+        {browser.notice ? (
+          <NoticeToast
+            key={`notice-${browser.notice.id}`}
+            notice={browser.notice}
+            onDismiss={browser.dismissNotice}
+          />
+        ) : null}
+        {startupUpdateFailure ? (
+          <Toast
+            key="startup-update-failure"
+            tone="danger"
+            title={t(updateFailureMessageKey(startupUpdateFailure.stage))}
+            dismissLabel={t("browser.notice.dismiss")}
+            onDismiss={() => setStartupUpdateFailure(null)}
+          />
+        ) : null}
+      </NotificationStack>
 
       {/* 票 205：PaneDragProvider 提升到主区（栏 + 列表共享）——单栏也能起手，
           拖拽越出窗口边界即交给 Rust 的 OLE 对外拖出；跨栏落点仍在 SplitPanes。 */}

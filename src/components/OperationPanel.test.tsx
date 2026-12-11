@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "../i18n";
 import type { OperationView } from "../features/browser/useDirectoryBrowser";
@@ -24,6 +24,7 @@ function view(failures: OperationView["failures"], failed: number): OperationVie
     total: failures.length + 1,
     currentName: "",
     canCancel: false,
+    undoDegraded: false,
     failures,
   };
 }
@@ -73,5 +74,47 @@ describe("操作进度面板的失败汇总（票 #140）", () => {
 
     expect(screen.getAllByRole("listitem")).toHaveLength(201);
     expect(screen.getByText("另有 800 项…")).toBeDefined();
+  });
+});
+
+describe("进度卡片的标题与关闭入口（票 #178）", () => {
+  it("单操作也显示「操作类型 · 状态」", () => {
+    renderPanel(view([], 0));
+
+    expect(screen.getByText("复制 · 部分完成")).toBeDefined();
+  });
+
+  it("终态给 × 关闭按钮，运行中给取消按钮", () => {
+    const onDismiss = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <OperationPanel
+        operation={view([], 0)}
+        operations={[view([], 0)]}
+        onSelect={() => undefined}
+        onCancel={onCancel}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "取消操作" })).toBeNull();
+  });
+
+  it("运行中只有取消入口，关闭入口不出现", () => {
+    const running = { ...view([], 0), state: "running" as const, canCancel: true };
+    render(
+      <OperationPanel
+        operation={running}
+        operations={[running]}
+        onSelect={() => undefined}
+        onCancel={() => undefined}
+        onDismiss={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "取消操作（Esc）" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
   });
 });

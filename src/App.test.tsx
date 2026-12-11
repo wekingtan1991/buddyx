@@ -100,6 +100,9 @@ describe("主窗口", () => {
     expect(status.textContent).toContain("docs → docs (冲突恢复)");
 
     fireEvent.click(screen.getByRole("button", { name: "知道了" }));
-    expect(screen.queryByRole("status")).toBeNull();
+    // 关闭走 140ms 退场（票 #178），元素不是立刻消失。
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).toBeNull();
+    });
   });
 });

@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App";
+import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import { createBrowserStub } from "./test/browserStub";
+
+vi.mock("@tanstack/react-virtual", async () => {
+  const { virtualItem, virtualTotal } = await import("./test/virtualizerStub");
+  return {
+    useVirtualizer: ({ count }: { count: number }) => {
+      const visible = Math.min(count, 20);
+      return {
+        getVirtualItems: () => Array.from({ length: visible }, (_, index) => virtualItem(index)),
+        getTotalSize: () => virtualTotal(count),
+        scrollToIndex: () => undefined,
+        scrollToOffset: () => undefined,
+      };
+    },
+  };
+});
+
+afterEach(async () => {
+  cleanup();
+  await i18n.changeLanguage(DEFAULT_LANGUAGE);
+});
+
+/** 选中一行、提交固定盘删除，再推一份指定状态的进度。 */
+async function mountWithDelete(state: "running" | "completed") {
+  const stub = createBrowserStub();
+  render(<App client={stub} />);
+  await screen.findByText("共 3 项");
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+  fireEvent.keyDown(window, { key: "Delete" });
+  await waitFor(() => {
+    expect(stub.deletions).toHaveLength(1);
+  });
+  stub.emitOperationProgress({
+    operationId: stub.deletions[0]?.operationId ?? "",
+    kind: "delete",
+    state,
+    completed: state === "completed" ? 1 : 0,
+    failed: 0,
+    total: 1,
+    currentName: "",
+    failures: [],
+    undoDegraded: false,
+  });
+  return stub;
+}
+
+function notificationStack(): HTMLElement {
+  const stack = document.querySelector<HTMLElement>("[data-notification-stack]");
+  if (!stack) {
+    throw new Error("通知栈未渲染");
+  }
+  return stack;
+}
+
+describe("右下角进度卡片（票 #178）", () => {
+  it("卡片挂在固定定位的通知栈里，不占文档流", async () => {
+    await mountWithDelete("running");
+    await screen.findByRole("progressbar");
+
+    const stack = notificationStack();
+    expect(stack.className).toContain("fixed");
+    expect(stack.className).toContain("pointer-events-none");
+    expect(stack.querySelector('[role="progressbar"]')).not.toBeNull();
+    // 卡片标题带操作类型：单操作时也能看出「删除 · 正在处理」。
+    expect(stack.textContent).toContain("删除 · 正在处理");
+  });
+
+  it("终态按 Esc 关闭卡片，焦点回到列表", async () => {
+    await mountWithDelete("completed");
+    const close = await screen.findByRole("button", { name: "关闭" });
+    close.focus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("progressbar")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute("role")).toBe("listbox");
+    });
+  });
+
+  it("点 × 关闭卡片后焦点回到列表", async () => {
+    await mountWithDelete("completed");
+    fireEvent.click(await screen.findByRole("button", { name: "关闭" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("progressbar")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute("role")).toBe("listbox");
+    });
+  });
+
+  it("运行中按 Esc 仍是取消，卡片不消失", async () => {
+    const stub = await mountWithDelete("running");
+    await screen.findByRole("progressbar");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(stub.cancelledOperations).toHaveLength(1);
+    });
+    expect(screen.getByRole("progressbar")).toBeDefined();
+  });
+});

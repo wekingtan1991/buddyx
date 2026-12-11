@@ -170,22 +170,6 @@
   background-color: var(--color-border);
 }
 
-/* 右下角 Toast 入场：快动效一档；系统要求减少动效时直接静态呈现。 */
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.toast-enter {
-  animation: toast-in var(--motion-fast) var(--ease) both;
-}
-
 /*
  * 列表行 / 网格卡片的首次挂载进场（票 #243）：只走 opacity + 4px 位移，
  * 不碰 filter / box-shadow。滚动复用行由 useEntryEntrance 的已见集合拦下，
@@ -207,7 +191,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .toast-enter,
   .row-enter {
     animation: none;
   }
