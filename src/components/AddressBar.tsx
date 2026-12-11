@@ -107,7 +107,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
   if (address.mode === "editing") {
     return (
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1 rounded-md border border-accent bg-surface px-1">
+        <div className="flex min-w-0 items-center gap-1 rounded-lg border border-accent/70 bg-surface-2/80 px-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.02)]">
           <input
             ref={inputRef}
             aria-label={t("browser.address.edit")}
@@ -130,7 +130,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
             label={t("browser.address.submit")}
             disabled={submitting}
             onClick={() => void submit()}
-            className="text-accent-strong hover:bg-accent-soft"
+            className="text-accent-strong hover:bg-accent-soft hover:text-on-accent"
           >
             <CornerDownLeft size={14} strokeWidth={2} aria-hidden="true" />
           </IconButton>
@@ -166,7 +166,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
   return (
     <div
       onClick={beginEdit}
-      className="relative flex min-w-0 flex-1 items-center gap-1 rounded-md border border-border bg-surface px-1"
+      className="relative flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-border/70 bg-surface/80 px-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.015)] transition-colors duration-[var(--motion-fast)] hover:border-border-strong/70 motion-reduce:transition-none"
     >
       <nav
         ref={containerRef}
@@ -195,7 +195,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                     event.stopPropagation();
                     controller.navigateTo(crumb.target);
                   }}
-                  className="shrink-0 rounded px-2 py-1 text-body text-text transition-colors duration-[var(--motion-fast)] hover:bg-accent-soft motion-reduce:transition-none"
+                  className="shrink-0 rounded-md px-2 py-1 text-body text-text transition-colors duration-[var(--motion-fast)] hover:bg-accent-soft/70 hover:text-accent-strong motion-reduce:transition-none"
                 >
                   {crumb.label}
                 </button>
@@ -212,7 +212,7 @@ export function AddressBar({ controller }: { controller: BrowserController }) {
                 <span
                   aria-current="location"
                   title={controller.addressText}
-                  className="min-w-0 truncate rounded px-2 py-1 text-body font-medium text-accent-strong"
+                  className="min-w-0 truncate rounded-md px-2 py-1 text-body font-medium text-accent-strong"
                 >
                   {current.label}
                 </span>
