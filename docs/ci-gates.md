@@ -161,8 +161,17 @@ pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径
   跑前确认空闲空间，跑后用 `tools/perf/clean-test-trash.ps1 -Apply` 收尾。
 
 大规模测试在回收站留下残留时（#97 守卫被安全软件拦截、或更早的历史遗留），用
-`tools/perf/clean-test-trash.ps1` 按 undo_perf 夹具白名单清理：默认 dry-run 只列出
-命中条目，加 `-Apply` 才真删（票 #98，本地工具，不进 CI）。
+`tools/perf/clean-test-trash.ps1` 清理：默认 dry-run 只列出命中条目，加 `-Apply`
+才真删（票 #98 / #285，本地工具，不进 CI）。
+
+白名单覆盖 `src-tauri/tests/` 下所有会真删进回收站的夹具（`buddyx-perf-*`、
+`buddyx-undo-*`、`buddyx-guard-*`，以及 `%TEMP%\.tmp*\f####.txt` 这类 chunk
+删除夹具）；`target/`、`node_modules/`、`.git/` 下的旧文件按构建产物分类跳过，
+构建工具「删旧建新」的痕迹不归这个脚本管。规则正确性用 `-SelfTest` 单独验证
+（12 个样本，判定逻辑不依赖回收站权限，火绒环境也能跑）。
+
+退出码：`0` 正常；`1` `-Apply` 有条目删失败；`2` 有疑似夹具在 `buddyx-` 前缀
+之外没进白名单。
 
 退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败（含采样对象突变：root≠1 / 组成变化）/ `3` 场景或夹具不可用。
 

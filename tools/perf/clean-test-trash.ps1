@@ -9,11 +9,19 @@
     u64 版本 | u64 原始大小 | u64 删除时间(FILETIME) | u32 路径长度 | UTF-16 路径），
     按白名单模式筛出 undo_perf 测试夹具条目，把对应的 `$R` 数据文件一并删除。
 
-    白名单按 src-tauri/tests/undo_perf.rs 当前实际命名（2026-12-04 核对）：
+    白名单按 src-tauri/tests/ 当前实际命名（票 #285 复核）：
       buddyx-perf-<N>-<pid>        大规模实测夹具目录
       buddyx-perf-staging-<pid>    撤销暂存区目录
       buddyx-chunk-cal-<pid>       批大小校准夹具目录
       buddyx-guard-<pid>           清理守卫测试夹具目录
+      buddyx-undo-<rand>           undo_and_trash 真实回收站用例夹具目录
+      buddyx-undo-apply-<rand>     同文件的暂存区目录
+      <Temp>\.tmp<rand>\f####.txt  fs::operations chunk 删除测试（票 #282 降量后仍在）
+      <Temp>\.tmp<rand>\g####.txt  同上
+
+    后两条按「目录段」匹配不出来（`.tmpXXXXXX` 是 tempfile 的通用默认名，别的程序
+    也用），所以改按整路径正则匹配「Temp 下的 .tmp* 目录 + fNNNN/gNNNN 文件名」，
+    两个条件同时成立才认，避免误删其他程序的临时文件。
 
     匹配锚定「夹具目录段」而不比对完整路径：`$I` 记录的是长名，而 TEMP 可能是
     8.3 短名（docs/ci-gates.md §7），按完整路径比对会在短名环境下漏配。模式带
@@ -47,7 +55,10 @@ param(
     [switch]$Apply,
 
     # 只输出汇总不逐条列明细（命中条目上万时干跑输出很长）。
-    [switch]$SummaryOnly
+    [switch]$SummaryOnly,
+
+    # 只跑白名单分类自检，不扫盘（无回收站权限 / CI 上也能验证规则）。
+    [switch]$SelfTest
 )
 
 # ---------------------------------------------------------------------------
@@ -58,7 +69,24 @@ $script:FixtureDirPatterns = @(
     '^buddyx-perf-\d+-\d+$',        # large_delete_and_undo_measures_real_io 夹具目录
     '^buddyx-perf-staging-\d+$',    # 同测试的撤销暂存区目录
     '^buddyx-chunk-cal-\d+$',       # delete_chunk_size_calibration 夹具目录
-    '^buddyx-guard-\d+$'            # cleanup_guard_survives_panic 夹具目录
+    '^buddyx-guard-\d+$',           # cleanup_guard_survives_panic 夹具目录
+    '^buddyx-undo-[A-Za-z0-9]+$',   # undo_and_trash 真实回收站用例的夹具目录
+    '^buddyx-undo-apply-[A-Za-z0-9]+$' # 同文件的暂存区目录
+)
+
+# 整路径模式（票 #285）：夹具目录名太通用，只能靠「目录段 + 文件名形态」定位。
+# 命中即视为测试条目，不再看目录名。
+$script:FixturePathPatterns = @(
+    # fs::operations chunk 删除测试：tempfile 默认 `.tmpXXXXXX` 目录 + fNNNN/gNNNN 文件
+    '\\Temp\\\.tmp[^\\]+\\[fg]\d{4,5}\.txt$'
+)
+
+# 明确不是夹具的路径：构建产物与依赖目录。名字里带 buddyx- 只是包名，不是夹具；
+# 它们进回收站是编辑器 / 构建工具「删旧建新」的结果，清不清由用户决定，脚本不碰。
+$script:NotFixturePatterns = @(
+    '\\target[s]?\\',      # cargo target（本机全局 CARGO_TARGET_DIR 在 E:\rust\targets）
+    '\\node_modules\\',
+    '\\\.git\\'
 )
 
 # 近似提示前缀：命中它但不匹配上面模式的条目只 WARNING 不删。
@@ -167,10 +195,19 @@ function Format-Bytes {
 }
 
 # ---------------------------------------------------------------------------
-# 分类：'hit' 白名单命中可删；'near-miss' 疑似测试条目只警告；'other' 用户条目跳过。
+# 分类：'hit' 白名单命中可删；'build-output' 构建/依赖产物不碰；
+#       'near-miss' 疑似测试条目只警告；'other' 用户条目跳过。
 # ---------------------------------------------------------------------------
 function Get-EntryClass {
     param([Parameter(Mandatory)][string]$OriginalPath)
+
+    foreach ($pattern in $script:FixturePathPatterns) {
+        if ($OriginalPath -match $pattern) { return 'hit' }
+    }
+
+    foreach ($pattern in $script:NotFixturePatterns) {
+        if ($OriginalPath -match $pattern) { return 'build-output' }
+    }
 
     # `$I` 记长名、TEMP 可能是 8.3 短名（ci-gates §7）：锚定夹具目录段，不比对完整路径。
     foreach ($segment in $OriginalPath -split '\\') {
@@ -187,12 +224,49 @@ function Get-EntryClass {
 }
 
 # ---------------------------------------------------------------------------
+# 自检：白名单规则的正确性不该靠「回收站里恰好有残留」来验证。
+# 真删要碰 `$Recycle.Bin`，装了安全软件的机器根本删不动，所以把判定逻辑单独
+# 拿出来用样本表测。加 -SelfTest 即跑，不进主流程、不读盘。
+# ---------------------------------------------------------------------------
+if ($SelfTest) {
+    $cases = @(
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\.tmpWqOvi2\f0109.txt'; Want = 'hit' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\.tmpWqOvi2\g0058.txt'; Want = 'hit' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\buddyx-undo-xsAFZ7\批量-0.txt'; Want = 'hit' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\buddyx-undo-apply-20076'; Want = 'hit' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\buddyx-guard-41008\guard-00.txt'; Want = 'hit' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\buddyx-perf-3-1234\big.bin'; Want = 'hit' }
+        @{ Path = 'E:\rust\targets\shared\debug\deps\buddyx-2.natvis'; Want = 'build-output' }
+        @{ Path = 'E:\rust\targets\shared\debug\incremental\buddyx-3tora40pmmpeu\dep-graph.bin'; Want = 'build-output' }
+        @{ Path = 'D:\wk-codings\ais\buddyx\node_modules\.vite-temp\x.tmp'; Want = 'build-output' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\.tmpWqOvi2\notes.txt'; Want = 'other' }
+        @{ Path = 'C:\Users\39320\Documents\季度报告.docx'; Want = 'other' }
+        @{ Path = 'C:\Users\39320\AppData\Local\Temp\.tmpAbC\f1.txt'; Want = 'other' }
+    )
+    $failed = 0
+    foreach ($case in $cases) {
+        $got = Get-EntryClass -OriginalPath $case.Path
+        if ($got -ne $case.Want) {
+            $failed++
+            Write-Host ('  FAIL want={0} got={1}  {2}' -f $case.Want, $got, $case.Path)
+        }
+    }
+    if ($failed -eq 0) {
+        Write-Host ('白名单自检通过：{0} 个样本全部符合预期。' -f @($cases).Count)
+        exit 0
+    }
+    Write-Warning ('白名单自检失败 {0}/{1}。' -f $failed, @($cases).Count)
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
 # 主流程：扫描 → 分类 → 汇总 →（-Apply 时）删除。
 # ---------------------------------------------------------------------------
 $hits = @()
 $nearMisses = @()
 $parseFailures = 0
 $otherEntries = 0
+$buildOutputs = 0
 $skippedSidDirs = 0
 $totalInfoFiles = 0
 
@@ -218,6 +292,10 @@ foreach ($drive in $drives) {
             $class = Get-EntryClass -OriginalPath $info.OriginalPath
             if ($class -eq 'other') {
                 $otherEntries++
+                continue
+            }
+            if ($class -eq 'build-output') {
+                $buildOutputs++
                 continue
             }
             if ($class -eq 'near-miss') {
@@ -269,6 +347,9 @@ Write-Host ('扫描        : {0} 个固定盘 / {1} 个 $I 元数据 / 跳过 {2
 Write-Host ('命中测试条目: {0} 条  逻辑 {1}  磁盘 {2}' -f @($hits).Count, (Format-Bytes $totalLogical), (Format-Bytes $totalOnDisk))
 if ($orphanInfos -gt 0) { Write-Host ('  其中孤立 $I（$R 缺失）: {0} 条，仅删元数据' -f $orphanInfos) }
 Write-Host ('非测试条目  : {0} 条（跳过不动）' -f $otherEntries)
+if ($buildOutputs -gt 0) {
+    Write-Host ('构建产物    : {0} 条（target / node_modules / .git 下的旧文件，不碰）' -f $buildOutputs)
+}
 if ($parseFailures -gt 0) { Write-Host ('无法解析的 $I: {0} 条（跳过不动）' -f $parseFailures) }
 
 # 逐条明细：原路径 + 删除时间，供复核白名单是否误命中。

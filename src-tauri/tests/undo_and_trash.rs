@@ -29,13 +29,26 @@ use common::CleanupGuard;
 ///
 /// 暂存根由 `TempDir` 承管：`apply` 返回后目录随 `TempDir` 一起删除，不再在
 /// `%TEMP%` 里留 `buddyx-undo-apply-*` 空目录（票 #282）。
+///
+/// 收尾用 `close()` 而不是等 `Drop`：#285 实测跑完会剩下空目录，说明删除失败
+/// 被 `Drop` 吞掉了。先放掉暂存区（可能还持有目录句柄 / 旧文件），再显式收尾，
+/// 失败就打印出来——静默留垃圾正是要修掉的那个行为。
 fn apply_step(step: UndoStep) -> undo::UndoReport {
     let dir = tempfile::Builder::new()
         .prefix("buddyx-undo-apply-")
         .tempdir()
         .expect("测试暂存区");
     let staging = StagingArea::with_root(dir.path().to_path_buf()).expect("测试暂存区");
-    undo::apply(step, &staging)
+    let report = undo::apply(step, &staging);
+    drop(staging);
+    let leftover = dir.path().to_path_buf();
+    if let Err(error) = dir.close() {
+        eprintln!(
+            "[buddyx][test] 暂存区目录清理失败（{}）：{error:?}",
+            leftover.display()
+        );
+    }
+    report
 }
 
 fn temp_dir() -> tempfile::TempDir {
@@ -78,6 +91,24 @@ fn delete_request(target: &DirTarget, entries: Vec<OperationEntry>) -> DeleteReq
         range: None,
         allow_permanent: false,
     }
+}
+
+/// 删除前把待删路径交给守卫登记，跑完由守卫从回收站取回（票 #285）。
+///
+/// 两条理由：用例本身不进还原路径（悬空联接）；还原路径删 `$I` 元数据失败时
+/// 会留只剩 `$I` 的空壳条目（安全软件拦 `$Recycle.Bin` 下的删除时必然发生）。
+/// 登记必须在删除**之前**，否则中途 panic 的条目就再也找不回来了。
+fn delete_with_guard(
+    guard: &CleanupGuard,
+    target: &DirTarget,
+    dir: &Path,
+    entries: Vec<OperationEntry>,
+) -> mutations::DeleteReport {
+    guard.track(
+        entries.iter().map(|entry| dir.join(&entry.name)),
+        SystemTime::now(),
+    );
+    mutations::delete(&delete_request(target, entries)).expect("删除成功")
 }
 
 /// 视图区间选区（票 #33）：行号只在「根 + 片段 + 排序 + 过滤词」这套视图里有意义。
@@ -133,12 +164,13 @@ fn deleting_to_trash_is_undoable_and_restores_content() {
     let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let file = dir.path().join("季度 报告 😀.txt");
     std::fs::write(&file, "不可丢失的内容".as_bytes()).expect("写入夹具");
 
     let entries = entries_for(&target, dir.path(), &["季度 报告 😀.txt"]);
 
-    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
+    let report = delete_with_guard(&guard, &target, dir.path(), entries);
     assert_eq!(
         report.outcome.completed, 1,
         "删除未落地：{:?}",
@@ -162,11 +194,12 @@ fn restore_renames_with_conflict_marker_when_original_path_is_taken() {
     let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let file = dir.path().join("报告.txt");
     std::fs::write(&file, "旧内容".as_bytes()).expect("写入夹具");
 
     let entries = entries_for(&target, dir.path(), &["报告.txt"]);
-    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
+    let report = delete_with_guard(&guard, &target, dir.path(), entries);
     assert_eq!(
         report.outcome.completed, 1,
         "删除未落地：{:?}",
@@ -241,6 +274,7 @@ fn partially_completed_delete_still_rolls_back_the_successful_entries() {
     let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let ok_file = dir.path().join("能删.txt");
     let locked_file = dir.path().join("被占用.txt");
     std::fs::write(&ok_file, b"ok").expect("写入可删文件");
@@ -249,7 +283,7 @@ fn partially_completed_delete_still_rolls_back_the_successful_entries() {
     let entries = entries_for(&target, dir.path(), &["能删.txt", "被占用.txt"]);
 
     let _lock = LockedFile::new(&locked_file);
-    let report = mutations::delete(&delete_request(&target, entries)).expect("整批提交");
+    let report = delete_with_guard(&guard, &target, dir.path(), entries);
 
     assert_eq!(report.outcome.completed, 1, "只有一个条目真的进了回收站");
     assert_eq!(report.outcome.skipped, 1);
@@ -500,11 +534,12 @@ fn restored_file_is_not_hidden_or_system() {
 
     let dir = temp_dir();
     let target = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let file = dir.path().join("可见性.txt");
     std::fs::write(&file, b"content").expect("写入夹具");
 
     let entries = entries_for(&target, dir.path(), &["可见性.txt"]);
-    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
+    let report = delete_with_guard(&guard, &target, dir.path(), entries);
     assert_eq!(
         report.outcome.completed, 1,
         "删除未落地：{:?}",
@@ -577,6 +612,7 @@ fn deleting_a_view_range_removes_every_row_and_undoes_as_one_step() {
     let _only_trash_user = exclusive_trash();
     let dir = temp_dir();
     let target = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     for index in 0..5 {
         std::fs::write(
             dir.path().join(format!("批量-{index}.txt")),
@@ -592,7 +628,7 @@ fn deleting_a_view_range_removes_every_row_and_undoes_as_one_step() {
         .expect("区间必须解析成 5 个条目");
     assert_eq!(entries.len(), 5);
 
-    let report = mutations::delete(&delete_request(&target, entries)).expect("删除成功");
+    let report = delete_with_guard(&guard, &target, dir.path(), entries);
     assert_eq!(
         report.outcome.completed, 5,
         "整段区间都要进回收站：{:?}",
@@ -737,9 +773,9 @@ fn deleting_a_junction_recycles_only_the_link_and_the_undo_step_restores_it() {
     create_junction(&link, &target);
 
     let target_root = target_of(dir.path());
+    let guard = CleanupGuard::new(dir.path().to_path_buf());
     let entries = entries_for(&target_root, dir.path(), &["联接"]);
-    let report =
-        mutations::delete(&delete_request(&target_root, entries)).expect("删除 Transaction");
+    let report = delete_with_guard(&guard, &target_root, dir.path(), entries);
     assert_eq!(report.outcome.completed, 1, "链接本身必须能进回收站");
     assert!(
         paths::verbose_metadata(&link).is_err(),
@@ -777,10 +813,7 @@ fn deleting_a_dangling_junction_removes_the_link_without_reporting_an_error() {
 
     let target_root = target_of(dir.path());
     let entries = entries_for(&target_root, dir.path(), &["悬空联接"]);
-    let deleted_at = SystemTime::now();
-    guard.track([link.clone()], deleted_at);
-    let report =
-        mutations::delete(&delete_request(&target_root, entries)).expect("删除 Transaction");
+    let report = delete_with_guard(&guard, &target_root, dir.path(), entries);
 
     assert_eq!(report.outcome.completed, 1, "悬空链接也必须能删掉");
     assert_eq!(report.outcome.skipped, 0);
