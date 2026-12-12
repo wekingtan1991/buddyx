@@ -488,9 +488,7 @@ impl DropPathsRequest {
     pub fn validate(&self) -> Result<(), IpcError> {
         validate_target(&self.destination)?;
 
-        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
-            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
-        }
+        validate_operation_id(&self.operation_id)?;
 
         if self.handles.is_empty() {
             return Err(IpcError::contract_violation("ipc.error.dropEmpty"));
@@ -1179,9 +1177,7 @@ impl DeleteRequest {
     /// 校验目标与条目只含逻辑标识；`entries` / `range` 必须且只能给一个。
     pub fn validate(&self) -> Result<(), IpcError> {
         validate_target(&self.target)?;
-        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
-            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
-        }
+        validate_operation_id(&self.operation_id)?;
         validate_selection(&self.entries, self.range.as_ref())
     }
 }
@@ -1225,9 +1221,7 @@ impl FileOperationRequest {
         validate_target(&self.source)?;
         validate_target(&self.destination)?;
 
-        if self.operation_id.is_empty() || self.operation_id.len() > 128 {
-            return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
-        }
+        validate_operation_id(&self.operation_id)?;
 
         validate_selection(&self.entries, self.range.as_ref())
     }
@@ -1342,6 +1336,29 @@ pub fn validate_target(target: &DirTarget) -> Result<(), IpcError> {
 
     for (index, segment) in target.segments.iter().enumerate() {
         validate_segment(segment).map_err(|err| err.with_param("index", index.to_string()))?;
+    }
+
+    Ok(())
+}
+
+/// 操作标识只允许 ASCII 字母、数字、下划线、连字符（票 #148）。
+///
+/// 该 id 前端可控，且直接参与暂存区路径拼装：`fs::staging` 用
+/// `{operation_id}#{index}` 作 key 去 `root.join(key)`。放行 `..` / `\` /
+/// `/` 会让覆盖备份逃出暂存根目录。路径只在后端拼（coding-standards §7），
+/// 所以白名单也必须守在契约层——三个携带 operation_id 的请求共用这道闸。
+/// `#` 由后端拼 key 时自加，无需放行。
+const MAX_OPERATION_ID_LEN: usize = 128;
+
+fn validate_operation_id(operation_id: &str) -> Result<(), IpcError> {
+    let invalid = operation_id.is_empty()
+        || operation_id.len() > MAX_OPERATION_ID_LEN
+        || !operation_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'));
+
+    if invalid {
+        return Err(IpcError::contract_violation("ipc.error.operationIdInvalid"));
     }
 
     Ok(())
@@ -1651,6 +1668,73 @@ mod tests {
                 .expect_err("超长 id 必须被拒")
                 .message_key,
             "ipc.error.operationIdInvalid"
+        );
+    }
+
+    #[test]
+    fn operation_id_accepts_only_safe_characters() {
+        // 前端生成的形态（op-<时间戳>-<序号> / drop-... / del-...）必须放行。
+        for valid in ["op-1733932800000-1", "drop_1733932800000_2", "a", "A0_-z"] {
+            assert_eq!(
+                validate_operation_id(valid),
+                Ok(()),
+                "合法 id <{valid}> 必须放行"
+            );
+        }
+
+        // 暂存区用 {operation_id}#{index} 作 key 去 join，含分隔符或路径片段
+        // 的 id 会逃出暂存根目录，一律拒绝。
+        for invalid in [
+            "..", "op-..", "a\\b", "C:\\temp", "a/b", "op id", "操作1", "a#b", "a:b", "a\0b",
+        ] {
+            assert_eq!(
+                validate_operation_id(invalid).map_err(|err| err.message_key),
+                Err("ipc.error.operationIdInvalid".to_owned()),
+                "非法 id <{invalid}> 必须被拒"
+            );
+        }
+    }
+
+    #[test]
+    fn all_operation_requests_share_the_character_whitelist() {
+        let target = sample_target();
+        // 三处携带 operation_id 的请求共用同一道闸，删一处就会漏。
+        let delete = DeleteRequest {
+            operation_id: "op..evil".to_owned(),
+            target: target.clone(),
+            entries: vec![sample_entry("e-1", "a.txt")],
+            range: None,
+            allow_permanent: false,
+        };
+        assert_eq!(
+            delete.validate().map_err(|err| err.message_key),
+            Err("ipc.error.operationIdInvalid".to_owned())
+        );
+
+        let copy = FileOperationRequest {
+            operation_id: "op..evil".to_owned(),
+            kind: OperationKind::Copy,
+            source: target.clone(),
+            destination: sample_target(),
+            entries: vec![sample_entry("e-1", "a.txt")],
+            range: None,
+            conflict_policy: ConflictPolicy::default(),
+            allow_permanent_overwrite: false,
+        };
+        assert_eq!(
+            copy.validate().map_err(|err| err.message_key),
+            Err("ipc.error.operationIdInvalid".to_owned())
+        );
+
+        let drop = DropPathsRequest {
+            operation_id: "op..evil".to_owned(),
+            destination: target,
+            handles: vec!["d0:1a2b3c4d".to_owned()],
+            effect: DragEffect::Copy,
+        };
+        assert_eq!(
+            drop.validate().map_err(|err| err.message_key),
+            Err("ipc.error.operationIdInvalid".to_owned())
         );
     }
 
