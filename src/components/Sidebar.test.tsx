@@ -32,6 +32,16 @@ describe("侧栏导航", () => {
     );
   });
 
+  it("截断的导航项带 title 显示全名（票 #235 第 4 条）", async () => {
+    render(<Harness client={createBrowserStub()} />);
+
+    const home = await screen.findByRole("button", { name: "主目录" });
+    expect(home.getAttribute("title")).toBe("主目录");
+    expect(screen.getByRole("button", { name: "本地磁盘 (C:)" }).getAttribute("title")).toBe(
+      "本地磁盘 (C:)",
+    );
+  });
+
   it("点击快速访问项跳转到对应目录", async () => {
     const client = createBrowserStub();
     render(<Harness client={client} />);

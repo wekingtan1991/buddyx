@@ -20,6 +20,13 @@ const ICON_REQUESTED_CAPACITY = 2048;
 export type EntryIconUrls = ReadonlyMap<string, string>;
 
 /**
+ * 模块级复用解码 canvas（票 #235 第 14 条）：每次取图都 createElement 会把
+ * canvas 分配压力压在滚动热路径上。toDataURL 是同步的，复用同一个实例安全；
+ * 设置 width/height 会清空旧内容，无需手动清理。
+ */
+let sharedDecodeCanvas: HTMLCanvasElement | null = null;
+
+/**
  * 只为可见条目取图（票 #14）。
  *
  * - 请求只有不透明 id，路径反解与 Shell 调用都在 Rust 专用线程。
@@ -32,6 +39,14 @@ export function useEntryIcons(
 ): EntryIconUrls {
   const [fetched, setFetched] = useState<Map<string, string>>(new Map());
   const requestedRef = useRef<Set<string>>(new Set());
+  // 卸载守卫：取图是异步的，组件卸载后 resolve 不能再 setState（票 #235 第 14 条）。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 用 NUL 拼接做依赖键：数组引用每次渲染都变，字符串只在可见集合真变了才变。
   const key = visibleIds.join("\u0000");
@@ -53,6 +68,9 @@ export function useEntryIcons(
             // 降级结果给一次性重试窗口（票 #142）：释放 id，否则它永远粘在
             // requestedRef 里，滚回来被「已请求」短路，永久停在类型字形。
             requestedRef.current.delete(id);
+            return;
+          }
+          if (!mountedRef.current) {
             return;
           }
           setFetched((previous) => {
@@ -110,7 +128,7 @@ function iconToDataUrl(icon: EntryIcon): string | null {
     return null;
   }
   try {
-    const canvas = document.createElement("canvas");
+    const canvas = (sharedDecodeCanvas ??= document.createElement("canvas"));
     canvas.width = icon.width;
     canvas.height = icon.height;
     const context = canvas.getContext("2d");

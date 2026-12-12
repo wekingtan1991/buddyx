@@ -84,4 +84,34 @@ describe("可见窗口缩略图管线（票 #59）", () => {
     await waitFor(() => expect(result.current.get("one")).toBe("data:image/png;base64,THUMB"));
     expect(get).toHaveBeenCalledTimes(2);
   });
+
+  it("解码复用同一个 canvas，不为每张缩略图重复创建（票 #235 第 14 条）", async () => {
+    const createSpy = vi.spyOn(document, "createElement");
+    const get = vi.fn((entryId: string) => Promise.resolve(shellThumbnail(entryId)));
+    renderHook(() => useEntryThumbnails(get, ["c1", "c2", "c3"], true, 0, 0));
+
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    // 单例可能已被本文件前面的用例建好；关键是 3 张图不会各自 createElement。
+    expect(createSpy.mock.calls.filter(([tag]) => tag === "canvas").length).toBeLessThanOrEqual(1);
+  });
+
+  it("卸载后异步 resolve 不产生 React 警告或异常（票 #235 第 14 条）", async () => {
+    const holder: { resolve: ((thumb: EntryThumbnail) => void) | null } = { resolve: null };
+    const get = vi.fn(
+      () =>
+        new Promise<EntryThumbnail>((resolve) => {
+          holder.resolve = resolve;
+        }),
+    );
+    const { unmount } = renderHook(() => useEntryThumbnails(get, ["late"], true, 0, 0));
+    await waitFor(() => expect(get).toHaveBeenCalledOnce());
+
+    unmount();
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    holder.resolve?.(shellThumbnail("late"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });

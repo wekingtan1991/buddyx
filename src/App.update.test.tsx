@@ -103,10 +103,14 @@ describe("更新对话框（票 #198）", () => {
     await within(updateDialog()).findByText("版本 0.2.0 已下载完成，可以安装。");
 
     fireEvent.click(within(updateDialog()).getByRole("button", { name: "安装更新" }));
-    expect(await within(updateDialog()).findByText("正在安装更新…")).toBeDefined();
+    // 正文与 footer 都是「正在安装更新…」：正文说明不可取消，footer 换中性文案（票 #235 第 16 条）。
+    expect((await within(updateDialog()).findAllByText("正在安装更新…")).length).toBeGreaterThan(0);
     expect(
-      within(updateDialog()).getByRole("button", { name: "取消下载" }).hasAttribute("disabled"),
+      within(updateDialog())
+        .getByRole("button", { name: "正在安装更新…" })
+        .hasAttribute("disabled"),
     ).toBe(true);
+    expect(within(updateDialog()).queryByRole("button", { name: "取消下载" })).toBeNull();
     expect(
       within(updateDialog()).getByText("安装阶段无法取消，Windows 安装器接管后必须完成。"),
     ).toBeDefined();
@@ -165,6 +169,16 @@ describe("更新对话框（票 #198）", () => {
     await waitFor(() =>
       expect(screen.queryByText("上次下载更新失败，请检查网络后重试。")).toBeNull(),
     );
+  });
+
+  it("版本信息缺失时不渲染空版本插值文案（票 #235 第 16 条）", async () => {
+    const stub = createBrowserStub();
+    stub.updateCheckOutcome = { ...AVAILABLE, version: "" };
+    await openCheckDialog(stub);
+
+    expect(await within(updateDialog()).findByText("发现新版本，是否更新？")).toBeDefined();
+    // 旧实现会用带 {{version}} 的模板产出「发现新版本 ，是否更新？」（版本位为空串）。
+    expect(screen.queryByText("发现新版本 ，是否更新？")).toBeNull();
   });
 
   it("无更新时明确告知，不静默", async () => {

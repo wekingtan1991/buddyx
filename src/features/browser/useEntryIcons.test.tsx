@@ -110,4 +110,35 @@ describe("可见窗口取图（票 #14）", () => {
       expect(getEntryIcon.mock.calls.filter(([id]) => id === "id-0").length).toBe(2),
     );
   });
+
+  it("解码复用同一个 canvas，不为每张图重复创建（票 #235 第 14 条）", async () => {
+    const createSpy = vi.spyOn(document, "createElement");
+    const getEntryIcon = vi.fn((entryId: string) => Promise.resolve(shellIcon(entryId)));
+    renderHook(() => useEntryIcons(getEntryIcon, ["c1", "c2", "c3"]));
+
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledTimes(3));
+    // 单例可能已被本文件前面的用例建好；关键是 3 张图不会各自 createElement。
+    expect(createSpy.mock.calls.filter(([tag]) => tag === "canvas").length).toBeLessThanOrEqual(1);
+  });
+
+  it("卸载后异步 resolve 不产生 React 警告或异常（票 #235 第 14 条）", async () => {
+    const holder: { resolve: ((icon: EntryIcon) => void) | null } = { resolve: null };
+    const getEntryIcon = vi.fn(
+      () =>
+        new Promise<EntryIcon>((resolve) => {
+          holder.resolve = resolve;
+        }),
+    );
+    const { unmount } = renderHook(() => useEntryIcons(getEntryIcon, ["late"]));
+    await waitFor(() => expect(getEntryIcon).toHaveBeenCalledOnce());
+
+    unmount();
+    // 卸载后 resolve：有守卫时不会 setState；没有时 React 会打印 act/内存泄漏警告。
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    holder.resolve?.(shellIcon("late"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });

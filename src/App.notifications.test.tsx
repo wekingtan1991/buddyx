@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
+import type { UndoOutcome } from "./ipc/contract";
 import { createBrowserStub } from "./test/browserStub";
 
 vi.mock("@tanstack/react-virtual", async () => {
@@ -116,5 +117,28 @@ describe("右下角进度卡片（票 #178）", () => {
       expect(stub.cancelledOperations).toHaveLength(1);
     });
     expect(screen.getByRole("progressbar")).toBeDefined();
+  });
+});
+
+describe("通知条目全文提示（票 #235 第 5 条）", () => {
+  it("改名恢复通知的截断条目带 title 显示完整条目名", async () => {
+    const stub = createBrowserStub();
+    stub.undoState = { canUndo: true, depth: 1, capacity: 20 };
+    const outcome: UndoOutcome = {
+      kind: "delete",
+      completed: 1,
+      skipped: 0,
+      failures: [],
+      renames: [{ from: "docs", to: "docs (冲突恢复)" }],
+      state: { canUndo: false, depth: 0, capacity: 20 },
+    };
+    stub.nextUndoOutcome = outcome;
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+
+    const item = await screen.findByText("docs → docs (冲突恢复)");
+    expect(item.getAttribute("title")).toBe("docs → docs (冲突恢复)");
   });
 });

@@ -192,6 +192,24 @@ describe("分屏与跨栏操作", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(1);
   });
 
+  it("在非活动栏的栏头 ✕ 上按下不会先激活该栏（票 #235 第 9 条）", async () => {
+    await mount();
+
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    await waitPanesLoaded(2);
+    expect(closeButtons()).toHaveLength(2);
+
+    // 初始第一栏活动、第二栏非活动；活动栏容器带 border-accent。
+    expect(paneContainer(0).className).toContain("border-accent");
+    expect(paneContainer(1).className).not.toContain("border-accent");
+
+    // 只在第二栏的 ✕ 上按下（不 click，避免真的关闭），mousedown 不应冒泡激活它。
+    fireEvent.mouseDown(closeButtons()[1]);
+
+    expect(paneContainer(1).className).not.toContain("border-accent");
+    expect(paneContainer(0).className).toContain("border-accent");
+  });
+
   it("点击切换活动栏：地址栏面包屑随之指向活动栏目录", async () => {
     await mount();
 

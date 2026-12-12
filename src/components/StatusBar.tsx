@@ -29,9 +29,11 @@ export function StatusBar({ controller }: { controller: BrowserController }) {
       {controller.busy ? (
         <span className="shrink-0 text-accent">{t("browser.status.busy")}</span>
       ) : null}
-      <span className="shrink-0">
-        {t("browser.status.undo", { depth: formatCount(controller.undoDepth, locale) })}
-      </span>
+      {controller.undoDepth > 0 ? (
+        <span className="shrink-0">
+          {t("browser.status.undo", { depth: formatCount(controller.undoDepth, locale) })}
+        </span>
+      ) : null}
       {controller.watchDegraded ? (
         <span className="shrink-0 text-danger" title={t("browser.watch.hint")}>
           {t("browser.watch.degraded")}

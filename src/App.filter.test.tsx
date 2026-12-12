@@ -100,6 +100,21 @@ describe("当前目录实时过滤（票 #14）", () => {
     expect(lastCall(stub)?.filter).toBeNull();
   });
 
+  it("草稿已输入但未落定时也可清除（票 #235 第 7 条）", async () => {
+    render(<App client={createBrowserStub()} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const box = filterBox();
+    // fireEvent.change 同步派发：draft 已变、debounce 未到，applied 仍空。
+    fireEvent.change(box, { target: { value: "无" } });
+
+    const clear = screen.getByRole("button", { name: "清除筛选（Esc）" });
+    fireEvent.click(clear);
+
+    expect((box as HTMLInputElement).value).toBe("");
+  });
+
   it("过滤框里打字不会触发列表快捷键（F5 不搬文件）", async () => {
     const stub = createBrowserStub();
     render(<App client={stub} />);

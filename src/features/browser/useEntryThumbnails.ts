@@ -14,6 +14,12 @@ const EMPTY_URLS: ReadonlyMap<string, string> = new Map();
 /** entryId → PNG data URL；无缩略图 / 降级时表里没有该 id，渲染类型映射字形。 */
 export type EntryThumbnailUrls = ReadonlyMap<string, string>;
 
+/**
+ * 模块级复用解码 canvas（票 #235 第 14 条）：避免滚动时每张缩略图都
+ * createElement。toDataURL 同步，复用同一实例安全，设置尺寸即清空旧内容。
+ */
+let sharedDecodeCanvas: HTMLCanvasElement | null = null;
+
 interface ThumbnailSnapshot {
   generation: number;
   urls: Map<string, string>;
@@ -42,6 +48,14 @@ export function useEntryThumbnails(
   });
   const negativeRef = useRef<Set<string>>(new Set());
   const requestedRef = useRef<Set<string>>(new Set());
+  // 卸载守卫：异步取图 resolve 后组件可能已卸载（票 #235 第 14 条）。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // 只丢像素时不要把刚清空的缓存立刻 refill：取图 effect 只认 reloadNonce。
   // 该 effect 声明在取图 effect 之前，同一批 commit 里先同步清空号。
   const clearNonceRef = useRef(clearNonce);
@@ -76,6 +90,9 @@ export function useEntryThumbnails(
           const url = thumbnailToDataUrl(thumb);
           if (url === null) {
             negativeRef.current.add(id);
+            return;
+          }
+          if (!mountedRef.current) {
             return;
           }
           setSnapshot((previous) => {
@@ -136,7 +153,7 @@ function thumbnailToDataUrl(thumb: EntryThumbnail): string | null {
     return null;
   }
   try {
-    const canvas = document.createElement("canvas");
+    const canvas = (sharedDecodeCanvas ??= document.createElement("canvas"));
     canvas.width = thumb.width;
     canvas.height = thumb.height;
     const context = canvas.getContext("2d");

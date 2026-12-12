@@ -25,6 +25,22 @@ describe("主窗口", () => {
     expect(screen.getByRole("listbox").getAttribute("aria-label")).toBe("目录内容");
   });
 
+  it("撤销深度为 0 时不显示「可撤销」提示（票 #235 第 6 条）", async () => {
+    render(<App client={createBrowserStub()} />);
+    await screen.findByText("共 3 项");
+
+    expect(screen.queryByText(/可撤销 \d+ 步/)).toBeNull();
+  });
+
+  it("存在撤销步时状态栏显示可撤销步数（票 #235 第 6 条）", async () => {
+    const stub = createBrowserStub();
+    stub.undoState = { canUndo: true, depth: 3, capacity: 20 };
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    expect(await screen.findByText("可撤销 3 步")).toBeDefined();
+  });
+
   it("Alt+↑ 回上级后地址栏面包屑同步", async () => {
     render(<App client={createBrowserStub()} />);
     await screen.findByText("共 3 项");
