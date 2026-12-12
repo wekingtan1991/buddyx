@@ -143,6 +143,8 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
         return;
       }
       const filter = tab.browser.filter.applied;
+      // 可见性口径随请求显式下发（票 #232）：同一标签的分页窗口只属于一个口径。
+      const showHidden = tab.browser.showHidden;
       const key = `${tabId}:${generation}`;
       let bucket = bucketsRef.current.get(key);
       if (!bucket) {
@@ -167,6 +169,7 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
         sort,
         // 空过滤词发 null：后端按不过滤处理，缓存也照旧命中。
         filter: filter === "" ? null : filter,
+        showHidden,
       };
 
       void client

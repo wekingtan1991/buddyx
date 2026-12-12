@@ -121,6 +121,7 @@ export class StubIpcClient implements IpcClient {
     sidebarVisible: true,
     defaultView: "list",
     parallelCopy: false,
+    showHidden: false,
   };
   /** 每次控件变化写回的整份偏好，供断言「改动即存」。 */
   readonly preferenceUpdates: AppPreferences[] = [];

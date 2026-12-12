@@ -87,6 +87,7 @@ fn sample_request() -> DirListingRequest {
             direction: SortDirection::Asc,
         },
         filter: Some("报告 😀".to_owned()),
+        show_hidden: false,
     }
 }
 
@@ -218,6 +219,7 @@ fn sample_app_preferences() -> AppPreferences {
         sidebar_visible: false,
         default_view: ViewModePreference::Grid,
         parallel_copy: true,
+        show_hidden: true,
     }
 }
 
@@ -291,6 +293,7 @@ fn sample_source_selection_range() -> SourceSelectionRequest {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         }),
     }
 }
@@ -855,6 +858,7 @@ fn sample_operation_request_range() -> FileOperationRequest {
                 direction: SortDirection::Asc,
             },
             filter: Some("报告 😀".to_owned()),
+            show_hidden: false,
         }),
         conflict_policy: Default::default(),
         allow_permanent_overwrite: false,
@@ -1019,6 +1023,7 @@ fn sample_delete_request_range() -> DeleteRequest {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         }),
         allow_permanent: false,
     }

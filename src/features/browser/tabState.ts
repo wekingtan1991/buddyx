@@ -33,10 +33,14 @@ export interface TabsState {
   splitMode: boolean;
   /** 应用级默认排序；新标签从这里起步，会话内表头排序仍可临时覆盖。 */
   defaultSort: SortSpec;
+  /** 应用级可见性口径（票 #232）；新标签从这里起步，口径变化落到全部标签。 */
+  showHidden: boolean;
 }
 
 export type TabsAction =
   | { type: "applyDefaultSort"; sort: SortSpec }
+  /** 应用级「显示隐藏文件」变化：全部标签口径换代重拉（票 #232）。 */
+  | { type: "applyShowHidden"; showHidden: boolean }
   | { type: "browser"; action: BrowserAction }
   | { type: "browserAt"; tabId: string; action: BrowserAction }
   /**
@@ -55,18 +59,22 @@ export type TabsAction =
   | { type: "splitExited" };
 
 /** 会话从单一标签起步；启动信息随后由 `browser` action 落进这个标签。 */
-export function createTabsState(defaultSort: SortSpec = DEFAULT_SORT): TabsState {
+export function createTabsState(
+  defaultSort: SortSpec = DEFAULT_SORT,
+  showHidden = false,
+): TabsState {
   return {
     tabs: [
       {
         id: "tab-1",
-        browser: { ...initialBrowserState, sort: defaultSort },
+        browser: { ...initialBrowserState, sort: defaultSort, showHidden },
       },
     ],
     activeId: "tab-1",
     nextTabNumber: 2,
     splitMode: false,
     defaultSort,
+    showHidden,
   };
 }
 
@@ -139,6 +147,19 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         })),
       };
 
+    case "applyShowHidden":
+      return {
+        ...state,
+        showHidden: action.showHidden,
+        tabs: state.tabs.map((tab) => ({
+          ...tab,
+          browser: browserReducer(tab.browser, {
+            type: "setShowHidden",
+            showHidden: action.showHidden,
+          }),
+        })),
+      };
+
     case "browser":
       return {
         ...state,
@@ -182,7 +203,12 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       // 新标签从当前目录起步，但历史、选区、分页窗口各自独立。
       const tab: TabRecord = {
         id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
+        browser: freshBrowser(
+          source.browser,
+          currentTarget(source.browser),
+          state.defaultSort,
+          state.showHidden,
+        ),
       };
       // 追加在末尾并激活：未分屏时追加到标签条尾部，分屏时末尾即最右栏。
       return {
@@ -191,6 +217,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         nextTabNumber: state.nextTabNumber + 1,
         splitMode: state.splitMode,
         defaultSort: state.defaultSort,
+        showHidden: state.showHidden,
       };
     }
 
@@ -211,6 +238,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
                 source.browser,
                 source.browser.history[0] ?? null,
                 state.defaultSort,
+                state.showHidden,
               ),
             },
           ],
@@ -218,6 +246,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
           nextTabNumber: state.nextTabNumber + 1,
           splitMode: false,
           defaultSort: state.defaultSort,
+          showHidden: state.showHidden,
         };
       }
 
@@ -253,7 +282,12 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       const id = nextTabId(state);
       const companion: TabRecord = {
         id,
-        browser: freshBrowser(source.browser, currentTarget(source.browser), state.defaultSort),
+        browser: freshBrowser(
+          source.browser,
+          currentTarget(source.browser),
+          state.defaultSort,
+          state.showHidden,
+        ),
       };
       return {
         tabs: [...state.tabs, companion],
@@ -261,6 +295,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         nextTabNumber: state.nextTabNumber + 1,
         splitMode: true,
         defaultSort: state.defaultSort,
+        showHidden: state.showHidden,
       };
     }
 
@@ -284,9 +319,10 @@ function freshBrowser(
   source: BrowserState,
   initialTarget: DirTarget | null,
   defaultSort: SortSpec,
+  showHidden: boolean,
 ) {
   return browserReducer(
-    { ...initialBrowserState, sort: defaultSort },
+    { ...initialBrowserState, sort: defaultSort, showHidden },
     {
       type: "homeLoaded",
       home: {

@@ -71,7 +71,7 @@ export type AppLanguage = "zh-CN" | "en-US";
 export type ViewModePreference = "list" | "grid";
 
 /**
- * 写盘的应用级偏好：只有六项（主题偏好已删，票 #238 / #244）。
+ * 写盘的应用级偏好：只有七项（主题偏好已删，票 #238 / #244）。
  *
  * 标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），不在此结构里。
  * 旧配置的 `theme` 键由后端解码前剔除。
@@ -84,6 +84,8 @@ export interface AppPreferences {
   defaultView: ViewModePreference;
   /** 海量小文件复制的并行 IO 段（票 #161）；新设置默认关闭。 */
   parallelCopy: boolean;
+  /** 列出 hidden 条目（票 #232）；受保护的系统文件不受它影响。 */
+  showHidden: boolean;
 }
 
 export interface PageRequest {
@@ -115,6 +117,13 @@ export interface DirListingRequest {
    * 缺省表示不过滤。
    */
   filter?: string | null;
+  /**
+   * 「显示隐藏文件」开关（票 #232）；缺省 `false`，对齐 Explorer 出厂默认。
+   *
+   * `false` 时 hidden 与 system 条目都不列出；`true` 只放行 hidden——受保护的
+   * 系统文件仍隐藏（二级开关属 #299）。口径随请求显式传给后端，属于视图。
+   */
+  showHidden?: boolean;
 }
 
 /** 浏览根的种类：盘符根 / UNC 共享根（票 #55）。 */
@@ -470,6 +479,11 @@ export interface ViewRange {
   sort: SortSpec;
   /** 选区所依据的过滤词；语义与 `DirListingRequest.filter` 完全相同。 */
   filter?: string | null;
+  /**
+   * 选区所依据的可见性口径（票 #232）；语义与 `DirListingRequest.showHidden`
+   * 完全相同——行号只在同一口径下有意义。
+   */
+  showHidden?: boolean;
 }
 
 /** 文件操作请求：源/目标都是逻辑目标，后端负责拼路径与越界校验。 */

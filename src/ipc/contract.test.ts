@@ -112,6 +112,7 @@ const sampleRequest: DirListingRequest = {
   page: { offset: 0, limit: DEFAULT_PAGE_SIZE },
   sort: { key: "name", direction: "asc" },
   filter: "报告 😀",
+  showHidden: false,
 };
 
 const sampleAppPreferences: AppPreferences = {
@@ -121,6 +122,7 @@ const sampleAppPreferences: AppPreferences = {
   sidebarVisible: false,
   defaultView: "grid",
   parallelCopy: true,
+  showHidden: true,
 };
 
 const sampleDirectoryChange: DirectoryChange = {
@@ -169,6 +171,7 @@ const sampleSourceSelectionRange: SourceSelectionRequest = {
     expectedRevision: "9f2c1a7b4e6d8035",
     sort: { key: "name", direction: "asc" },
     filter: null,
+    showHidden: false,
   },
 };
 
@@ -415,6 +418,7 @@ const sampleOperationRequestRange: FileOperationRequest = {
     expectedRevision: "9f2c1a7b4e6d8035",
     sort: { key: "name", direction: "asc" },
     filter: "报告 😀",
+    showHidden: false,
   },
   conflictPolicy: { default: "skip", overrides: {} },
   allowPermanentOverwrite: false,
@@ -434,6 +438,7 @@ const sampleDeleteRequestRange: DeleteRequest = {
     expectedRevision: "9f2c1a7b4e6d8035",
     sort: { key: "name", direction: "asc" },
     filter: null,
+    showHidden: false,
   },
   allowPermanent: false,
 };

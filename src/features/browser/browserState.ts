@@ -133,6 +133,13 @@ export interface BrowserState {
   revealName: string | null;
   /** 当前目录的实时过滤状态（票 #14）；随标签独立。 */
   filter: FilterState;
+  /**
+   * 视图可见性口径（票 #232）：是否列出 hidden 条目。
+   *
+   * 应用级偏好落到每个标签；变化等同口径换代（同 `sort`），分页窗口、
+   * 选区与指纹一起作废后按新口径重拉。受保护的系统文件不受它影响。
+   */
+  showHidden: boolean;
 }
 
 export type BrowserAction =
@@ -154,6 +161,11 @@ export type BrowserAction =
   | { type: "setSort"; key: SortKey }
   /** 应用级默认排序：显式带上方向，启动时一次落到每个标签。 */
   | { type: "setSortSpec"; sort: SortSpec }
+  /**
+   * 视图可见性口径（票 #232）：「显示隐藏文件」开关落到全部标签。
+   * 与 `sort` 一样属于口径换代，不是同目录刷新。
+   */
+  | { type: "setShowHidden"; showHidden: boolean }
   | { type: "pageLoaded"; generation: number; offset: number; page: DirListingPage }
   | { type: "pageFailed"; generation: number; pageIndex: number; error: IpcError }
   | { type: "retry" }
@@ -213,6 +225,7 @@ export const initialBrowserState: BrowserState = {
   scrollToCursorNonce: 0,
   revealName: null,
   filter: initialFilterState,
+  showHidden: false,
 };
 
 export function browserReducer(state: BrowserState, action: BrowserAction): BrowserState {
@@ -302,6 +315,12 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
 
     case "setSortSpec":
       return resetListing({ ...state, sort: action.sort });
+
+    case "setShowHidden":
+      // 幂等：偏好异步读回时可能带着同一个值到达，不能白换代。
+      return state.showHidden === action.showHidden
+        ? state
+        : resetListing({ ...state, showHidden: action.showHidden });
 
     case "pageLoaded": {
       if (action.generation !== state.generation) {
@@ -700,6 +719,7 @@ export function selectionIntent(state: BrowserState): SelectionIntent | null {
       expectedRevision: state.revision,
       sort: state.sort,
       filter: state.filter.applied === "" ? null : state.filter.applied,
+      showHidden: state.showHidden,
     },
   };
 }

@@ -11,7 +11,7 @@ import {
 } from "./preferences";
 
 describe("应用级偏好（票 #60；主题字段已随 #244 删除）", () => {
-  it("默认偏好只有六项应用级字段，会话态一律不在其中", () => {
+  it("默认偏好只有七项应用级字段，会话态一律不在其中", () => {
     expect(Object.keys(DEFAULT_PREFERENCES).sort()).toEqual(
       [
         "density",
@@ -20,6 +20,7 @@ describe("应用级偏好（票 #60；主题字段已随 #244 删除）", () => 
         "sidebarVisible",
         "defaultView",
         "parallelCopy",
+        "showHidden",
       ].sort(),
     );
     for (const sessionKey of ["tabs", "panes", "selection", "undoStack", "clipboard", "theme"]) {
@@ -53,6 +54,7 @@ describe("应用级偏好（票 #60；主题字段已随 #244 删除）", () => 
       sidebarVisible: true,
       defaultView: "list",
       parallelCopy: false,
+      showHidden: false,
     };
     expect(JSON.stringify(sample)).not.toMatch(/tabs|panes|selection|undoStack|theme/);
   });

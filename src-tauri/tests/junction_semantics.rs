@@ -197,6 +197,7 @@ fn a_dangling_junction_is_listed_and_its_copy_fails_only_that_entry() {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         })
         .expect("悬空链接不得让目录枚举报错");
     assert_eq!(page.entries.len(), 1);

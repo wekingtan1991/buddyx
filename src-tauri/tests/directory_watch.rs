@@ -74,6 +74,7 @@ fn listing_request(target: &DirTarget) -> DirListingRequest {
             direction: SortDirection::Asc,
         },
         filter: None,
+        show_hidden: false,
     }
 }
 
@@ -478,6 +479,7 @@ fn one_name_change_patches_the_cache_before_the_refresh_notice() {
             direction: SortDirection::Asc,
         },
         filter: None,
+        show_hidden: false,
     };
     let error = listings
         .resolve_range(&target, &stale)

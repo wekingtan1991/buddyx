@@ -17,6 +17,7 @@
       "key": "name",
       "direction": "asc"
     },
-    "filter": null
+    "filter": null,
+    "showHidden": false
   }
 }

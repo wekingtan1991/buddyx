@@ -57,7 +57,7 @@
 
 ## 应用级偏好（票 #60）
 
-`AppPreferences` 只有主题（跟随系统 / 浅 / 深）、密度、默认排序（键 + 方向）、语言（zh-CN / en-US）、侧栏状态与默认视图（列表 / 网格）六项。存储走 Rust 侧 `tauri-plugin-store` 稳定版（ADR-0001 禁 alpha），文件位置与 JSON 形状不跨 IPC；读写只经上面两条契约命令。文件缺失或内容损坏时保留 `AppPreferences::default()`，应用照常启动。标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），结构里没有这些字段，两侧测试都锁死。
+`AppPreferences` 只有七项：密度、默认排序（键 + 方向）、语言（zh-CN / en-US）、侧栏状态、默认视图（列表 / 网格）、并行复制（票 #161）与「显示隐藏文件」（票 #232；主题偏好已随单一暗色基准删除，票 #244）。存储走 Rust 侧 `tauri-plugin-store` 稳定版（ADR-0001 禁 alpha），文件位置与 JSON 形状不跨 IPC；读写只经上面两条契约命令。文件缺失或内容损坏时保留 `AppPreferences::default()`，应用照常启动；新增字段带 `serde(default)`，旧版本写盘的偏好原样升级。标签页 / 分屏 / 选区 / 撤销栈属于会话态（ADR-0003），结构里没有这些字段，两侧测试都锁死。
 
 ## 更新器三段命令（票 #198）
 
@@ -136,6 +136,13 @@
 - **事件**：`buddyx://directory-changed` 下发 `DirectoryChange { changed, degraded }`——只有逻辑目标，没有路径、没有事件明细。前端按目标匹配标签刷新，保留过滤词与滚动位置；同目录刷新只换代重拉可见窗口，不清缓存页、不显示加载态（票 #74）。
 - **断连降级**：网络盘断连、路径打不开时订阅失败只进 `degraded`，前端状态栏提示「自动刷新已暂停」，列表与手动操作照常；重新进入目录或按 Ctrl+R（手动刷新，票 #34）才会再次尝试订阅。命令是异步 + `spawn_blocking`，订阅阻塞不会冻结 UI。
 - **上限**：同时监听 ≤ `MAX_WATCH_TARGETS`（8）个目录，超限 `ipc.error.watchTargetLimit`。
+
+## 隐藏 / 系统条目（票 #232）
+
+- **默认对齐 Explorer**：`DirListingRequest.showHidden=false`（缺省）时 hidden 与 system 属性条目都不列出；`true` 只放行 hidden——「隐藏受保护的操作系统文件」二级开关属 #299，system 恒隐藏。
+- **过滤在扫描期、排序前**：被隐藏条目根本不进快照，`total` / `revision` / 行号都只描述用户看得到的清单。可见性进缓存键（同一目录的两种口径是两份快照），名字级补丁按各自口径逐份判定。
+- **视图口径随请求走**：`showHidden` 由前端按应用偏好在每次枚举与 `ViewRange` 里显式下发，后端不读全局设置；开关变化走 setSort 同款换代重拉，选区与分页窗口一起作废。
+- **preferences**：`AppPreferences.showHidden` 默认 `false`，`serde(default)` 保证旧配置平滑升级。
 
 ## 选区意图（票 #33）
 

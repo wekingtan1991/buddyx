@@ -285,6 +285,7 @@ describe("浏览状态机", () => {
       expectedRevision: PAGE.revision,
       sort: { key: "name", direction: "asc" },
       filter: null,
+      showHidden: false,
     });
 
     // 没有选区时不产生意图：调用方据此直接返回，不发空请求。

@@ -175,6 +175,7 @@ mod tests {
             "sidebarVisible": true,
             "defaultView": "list",
             "parallelCopy": false,
+            "showHidden": false,
         });
         assert_eq!(
             AppPreferences::from_store_value(Some(&junk)),
@@ -189,6 +190,7 @@ mod tests {
             "sidebarVisible": true,
             "defaultView": "list",
             "parallelCopy": false,
+            "showHidden": false,
             "volume": 11,
         });
         assert_eq!(
@@ -204,6 +206,7 @@ mod tests {
             "sidebarVisible": false,
             "defaultView": "grid",
             "parallelCopy": false,
+            "showHidden": false,
             "tabs": ["tab-1"],
             "undoStack": [],
         });
@@ -216,7 +219,8 @@ mod tests {
 
     #[test]
     fn legacy_theme_key_is_stripped_and_other_fields_survive() {
-        // 旧版配置带 `theme`（票 #244 删除前写盘的形状）；其余偏好必须原样保留。
+        // 旧版配置带 `theme`（票 #244 删除前写盘的形状），且没有 `showHidden`
+        // （票 #232 之前写盘的形状）：其余偏好必须原样保留，新字段回默认。
         let legacy = serde_json::json!({
             "theme": "dark",
             "density": "compact",
@@ -233,6 +237,7 @@ mod tests {
             "sidebarVisible": false,
             "defaultView": "grid",
             "parallelCopy": false,
+            "showHidden": false,
         });
         let decoded = AppPreferences::from_store_value(Some(&legacy));
         assert_eq!(
@@ -260,6 +265,7 @@ mod tests {
                 "sidebarVisible",
                 "defaultView",
                 "parallelCopy",
+                "showHidden",
             ]),
             "新增持久字段必须先过「不是会话态」这一关"
         );
@@ -284,6 +290,7 @@ mod tests {
             "sidebarVisible": false,
             "defaultView": "grid",
             "parallelCopy": true,
+            "showHidden": true,
         });
         let decoded = AppPreferences::from_store_value(Some(&sample));
         assert_eq!(

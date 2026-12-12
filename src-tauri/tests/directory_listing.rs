@@ -38,6 +38,7 @@ fn request_for(
         page: PageRequest { offset, limit },
         sort: SortSpec { key, direction },
         filter: None,
+        show_hidden: false,
     }
 }
 
@@ -460,5 +461,57 @@ fn blank_filter_behaves_like_no_filter_and_reuses_the_cache() {
             .iter()
             .map(|entry| entry.id.as_str())
             .collect::<Vec<_>>()
+    );
+}
+
+/// 隐藏 / 系统属性的可见性口径（票 #232）：默认两者都不列出；打开「显示
+/// 隐藏文件」只放行 hidden——受保护的系统文件仍隐藏（二级开关属 #299）。
+#[cfg(windows)]
+#[test]
+fn hidden_files_follow_the_visibility_switch_and_system_files_stay_hidden() {
+    fn set_attributes(path: &Path, flag: &str) {
+        let output = std::process::Command::new("attrib")
+            .arg(flag)
+            .arg(path)
+            .output()
+            .expect("attrib 必须可用");
+        assert!(output.status.success(), "attrib {flag} 失败: {path:?}");
+    }
+
+    let dir = temp_dir();
+    write_file(dir.path(), "普通.txt", 1);
+    let hidden = write_file(dir.path(), "隐藏.txt", 1);
+    let system = write_file(dir.path(), "系统.txt", 1);
+    set_attributes(&hidden, "+H");
+    set_attributes(&system, "+S");
+
+    let service = ListingService::new();
+    let default_view = service
+        .page(&request_at(dir.path(), SortKey::Name, SortDirection::Asc))
+        .expect("默认视图");
+    assert_eq!(names(&default_view), vec!["普通.txt"]);
+
+    let mut request = request_at(dir.path(), SortKey::Name, SortDirection::Asc);
+    request.show_hidden = true;
+    let with_hidden = service.page(&request).expect("显示隐藏文件");
+    assert_eq!(names(&with_hidden), vec!["普通.txt", "隐藏.txt"]);
+    assert_eq!(with_hidden.total, 2);
+    assert_ne!(
+        with_hidden.revision, default_view.revision,
+        "口径不同 = 不同快照，指纹必须分开"
+    );
+
+    // 过滤与可见性组合：过滤只在当前口径的命中集里找，默认视图搜不到隐藏条目。
+    let mut filtered = filtered_request_at(dir.path(), "隐藏");
+    assert_eq!(
+        service.page(&filtered).expect("默认视图过滤").total,
+        0,
+        "默认视图里隐藏条目根本不存在，过滤词不该把它捞出来"
+    );
+    filtered.show_hidden = true;
+    assert_eq!(
+        service.page(&filtered).expect("显示隐藏后过滤").total,
+        1,
+        "打开显示隐藏文件后同一过滤词必须命中"
     );
 }

@@ -62,6 +62,7 @@ describe("选区跨未加载页（票 #33）", () => {
       expectedRevision: "a1a1a1a1a1a1a1a1",
       sort: { key: "name", direction: "asc" },
       filter: null,
+      showHidden: false,
     });
     // 区间形态同样不夹带路径（coding-standards §7）。
     expect(JSON.stringify(request)).not.toContain("C:\\");
