@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use crate::contract::{EntryKind, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoState};
+use crate::contract::{
+    EntryKind, OperationKind, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoState,
+};
 use crate::fs::mutations::{CreatedFolder, DeletedEntry, RenamedEntry};
+use crate::fs::operations::{CompletedEntry, ResolvedEntry};
 
 /// 默认容量：20 步，超出丢弃最旧的一步。
 pub const UNDO_CAPACITY: usize = 20;
@@ -288,6 +291,58 @@ fn estimate_strings(parts: &[&str]) -> usize {
     const ITEM_OVERHEAD: usize = 64; // 枚举标签 / 时间戳等字段
     parts.iter().map(|part| part.len()).sum::<usize>()
         + (PATH_OVERHEAD + ITEM_OVERHEAD) * parts.len()
+}
+
+/// 由一次复制 / 移动的执行结果合成一步撤销（GLOSSARY「一个 Operation 一步撤销」）。
+///
+/// 纯合成规则（票 #146 抽出，命令层只负责推栈与降级判定）：
+/// - 移动完成的条目 → `move_back`（`to` 按请求条目回查源路径，回查不到以目标
+///   兜底，撤销时该条目按失败跳过）；
+/// - 覆盖成功且拿到暂存备份 → `restore_overwritten`；
+/// - 两者并存（移动 + 覆盖）→ `overwrite_and_move_back` 合成一步；
+/// - 都没有 → `None`，不登记。
+///
+/// 条目 / 字节上限由 [`UndoService::push`] 判定（被拒记 `undoDegraded`），
+/// 本函数不裁剪清单，保证三形态构造可独立断言。
+pub fn compose_operation_undo_step(
+    kind: OperationKind,
+    completed: &[CompletedEntry],
+    entries: &[ResolvedEntry],
+) -> Option<UndoStep> {
+    let overwritten: Vec<OverwrittenItem> = completed
+        .iter()
+        .filter_map(|completed| {
+            completed.staged.as_ref().map(|backup| OverwrittenItem {
+                staging_key: backup.key.clone(),
+                path: backup.original_path.clone(),
+                name: backup.name.clone(),
+                kind: backup.kind,
+            })
+        })
+        .collect();
+    let moved: Vec<MoveBackItem> = if kind == OperationKind::Move {
+        completed
+            .iter()
+            .map(|completed| MoveBackItem {
+                from: completed.destination.clone(),
+                to: match entries.iter().find(|entry| entry.id == completed.entry_id) {
+                    Some(entry) => entry.source.clone(),
+                    None => completed.destination.clone(),
+                },
+                name: completed.name.clone(),
+                kind: completed.kind,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    match (overwritten.is_empty(), moved.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(UndoStep::restore_overwritten(overwritten)),
+        (true, false) => Some(UndoStep::move_back(moved)),
+        (false, false) => Some(UndoStep::overwrite_and_move_back(overwritten, moved)),
+    }
 }
 
 /// 单窗口的撤销栈。容量满时丢弃最旧的一步——这是票 #11 的验收项。
@@ -656,5 +711,142 @@ mod tests {
         let step = service.pop("main").expect("移动回退仍可撤销");
         assert_eq!(step.kind, UndoKind::Move);
         assert!(matches!(step.action, UndoAction::MoveBack(_)));
+    }
+
+    // ---- 票 #146：compose_operation_undo_step 的形态矩阵 ----
+    // 命令层（commands/operations.rs）的合成规则已抽到这里，四种组合
+    // （移动/复制 × 有无覆盖）必须各自产出正确的反形态，缺一就是撤销语义回归。
+
+    fn staged_backup(key: &str, original: &str) -> crate::fs::staging::StagedBackup {
+        crate::fs::staging::StagedBackup {
+            key: key.to_owned(),
+            name: "a.txt".to_owned(),
+            kind: EntryKind::File,
+            original_path: PathBuf::from(original),
+            data_dir: PathBuf::from(format!(r"C:\staging\{key}")),
+            bytes: 12,
+        }
+    }
+
+    fn completed(
+        entry_id: &str,
+        staged: Option<crate::fs::staging::StagedBackup>,
+    ) -> CompletedEntry {
+        CompletedEntry {
+            entry_id: entry_id.to_owned(),
+            name: "a.txt".to_owned(),
+            kind: EntryKind::File,
+            destination: PathBuf::from(r"C:\to\a.txt"),
+            staged,
+        }
+    }
+
+    fn resolved(entry_id: &str, source: &str) -> ResolvedEntry {
+        ResolvedEntry {
+            id: entry_id.to_owned(),
+            name: "a.txt".to_owned(),
+            kind: EntryKind::File,
+            source: PathBuf::from(source),
+            destination: PathBuf::from(r"C:\to\a.txt"),
+        }
+    }
+
+    #[test]
+    fn plain_move_composes_a_move_back_step() {
+        let entries = [resolved("op#0", r"C:\from\a.txt")];
+        let completed = [completed("op#0", None)];
+
+        let step = compose_operation_undo_step(OperationKind::Move, &completed, &entries)
+            .expect("移动完成必须可撤销");
+
+        assert_eq!(step.kind, UndoKind::Move);
+        match step.action {
+            UndoAction::MoveBack(items) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].from, PathBuf::from(r"C:\to\a.txt"));
+                assert_eq!(items[0].to, PathBuf::from(r"C:\from\a.txt"), "回到源位置");
+            }
+            other => panic!("动作类型变了: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn copy_overwrite_composes_a_restore_overwritten_step() {
+        let entries = [resolved("op#0", r"C:\from\a.txt")];
+        let completed = [completed(
+            "op#0",
+            Some(staged_backup("op#0", r"C:\to\a.txt")),
+        )];
+
+        let step = compose_operation_undo_step(OperationKind::Copy, &completed, &entries)
+            .expect("覆盖完成必须可撤销");
+
+        assert_eq!(step.kind, UndoKind::Overwrite);
+        match step.action {
+            UndoAction::RestoreOverwritten(items) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].staging_key, "op#0");
+                assert_eq!(
+                    items[0].path,
+                    PathBuf::from(r"C:\to\a.txt"),
+                    "旧文件回到原位"
+                );
+            }
+            other => panic!("动作类型变了: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn move_overwrite_composes_one_combined_step() {
+        let entries = [resolved("op#0", r"C:\from\a.txt")];
+        let completed = [completed(
+            "op#0",
+            Some(staged_backup("op#0", r"C:\to\a.txt")),
+        )];
+
+        // 一个 Operation 一步撤销（GLOSSARY）：移动 + 覆盖不能拆成两步，
+        // 否则先撤销移动会把暂存区里的旧文件孤立在新文件下面。
+        let step = compose_operation_undo_step(OperationKind::Move, &completed, &entries)
+            .expect("移动+覆盖必须可撤销");
+
+        assert_eq!(step.kind, UndoKind::Overwrite);
+        match step.action {
+            UndoAction::OverwriteAndMoveBack { overwritten, moved } => {
+                assert_eq!(overwritten.len(), 1);
+                assert_eq!(overwritten[0].path, PathBuf::from(r"C:\to\a.txt"));
+                assert_eq!(moved.len(), 1);
+                assert_eq!(moved[0].from, PathBuf::from(r"C:\to\a.txt"));
+                assert_eq!(moved[0].to, PathBuf::from(r"C:\from\a.txt"));
+            }
+            other => panic!("动作类型变了: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plain_copy_and_empty_outcome_compose_nothing() {
+        // 复制不覆盖没有反向动作：撤销栈不该出现「无可回滚」的一步。
+        let entries = [resolved("op#0", r"C:\from\a.txt")];
+        let completed = [completed("op#0", None)];
+        assert!(
+            compose_operation_undo_step(OperationKind::Copy, &completed, &entries).is_none(),
+            "纯复制不该进撤销栈"
+        );
+        assert!(
+            compose_operation_undo_step(OperationKind::Copy, &[], &entries).is_none(),
+            "空完成集不该进撤销栈"
+        );
+    }
+
+    #[test]
+    fn move_back_falls_back_to_destination_when_entry_id_is_missing() {
+        // 防御兜底：id 对不上（不应发生）时 to 退化为当前位置，宁可原地不动
+        // 也不能把文件搬去错误路径。
+        let completed = [completed("op#0", None)];
+        let step = compose_operation_undo_step(OperationKind::Move, &completed, &[])
+            .expect("移动完成必须可撤销");
+        match step.action {
+            UndoAction::MoveBack(items) => assert_eq!(items[0].to, PathBuf::from(r"C:\to\a.txt")),
+            other => panic!("动作类型变了: {other:?}"),
+        }
     }
 }

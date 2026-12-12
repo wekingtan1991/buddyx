@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::contract::StorageMedium;
+use crate::contract::{IpcError, StorageMedium};
 
 /// 判定 `path` 所在介质。
 ///
@@ -49,6 +49,23 @@ pub fn medium_of(path: &Path) -> StorageMedium {
         let _ = path;
         StorageMedium::Unknown
     }
+}
+
+/// 删除强确认闸门（票 #12 / #146）：不可回收介质必须显式拿到强确认，
+/// 才允许永久删除；未确认就在提交阶段结构化拒绝，绝不「先删了再说」。
+///
+/// 抽成对介质枚举的纯函数，让这道防数据丢失的最后一道护栏可以单测锁定——
+/// 改坏判定而不红测试，就是本票要堵的缺口。
+pub fn ensure_permanent_confirmed(
+    medium: StorageMedium,
+    allow_permanent: bool,
+) -> Result<(), IpcError> {
+    if medium.is_recyclable() || allow_permanent {
+        return Ok(());
+    }
+    Err(IpcError::contract_violation(
+        "ipc.error.operation.needsPermanentConfirmation",
+    ))
 }
 
 /// `STORAGE_BUS_TYPE` 的关键档位，取值与 winioctl.h 一致。windows-sys 的
@@ -231,6 +248,30 @@ mod tests {
         assert!(!StorageMedium::Removable.is_recyclable());
         assert!(!StorageMedium::Network.is_recyclable());
         assert!(!StorageMedium::Unknown.is_recyclable());
+    }
+
+    /// 票 #146：强确认闸门矩阵——固定盘未确认也放行（走回收站）；
+    /// 其余介质未确认必须拒绝、已确认放行。
+    #[test]
+    fn delete_gate_blocks_only_unconfirmed_non_recyclable_media() {
+        assert!(
+            ensure_permanent_confirmed(StorageMedium::Fixed, false).is_ok(),
+            "固定盘可回收，未确认也放行"
+        );
+        for medium in [
+            StorageMedium::Removable,
+            StorageMedium::Network,
+            StorageMedium::Unknown,
+        ] {
+            assert!(
+                ensure_permanent_confirmed(medium, false).is_err(),
+                "{medium:?} 未确认必须在提交阶段拒绝"
+            );
+            assert!(
+                ensure_permanent_confirmed(medium, true).is_ok(),
+                "{medium:?} 已拿到强确认必须放行"
+            );
+        }
     }
 
     #[test]

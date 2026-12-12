@@ -6,11 +6,15 @@
 use std::sync::atomic::AtomicBool;
 
 use buddyx_lib::contract::{
-    ConflictPolicy, EntryKind, FailureKind, MAX_PROGRESS_FAILURES, OperationKind,
-    OperationProgress, TransactionState,
+    ConflictPolicy, DirTarget, EntryKind, FailureKind, FileOperationRequest, IpcErrorCode,
+    MAX_PROGRESS_FAILURES, OperationEntry, OperationKind, OperationProgress, TransactionState,
 };
-use buddyx_lib::fs::operations::{self, OverwriteBackup, ResolvedEntry};
-use buddyx_lib::fs::staging::StagingArea;
+use buddyx_lib::fs::{
+    listing,
+    operations::{self, OverwriteBackup, ResolvedEntry},
+    roots,
+    staging::StagingArea,
+};
 use tempfile::TempDir;
 
 fn temp_dir() -> TempDir {
@@ -40,6 +44,29 @@ fn entry(
         kind,
         source: source.join(name),
         destination: destination.join(name),
+    }
+}
+
+fn target_of(dir: &std::path::Path) -> DirTarget {
+    roots::target_from_path(dir).expect("临时目录必须能解析为逻辑目标")
+}
+
+/// 票 #146：id 防伪 / 过期句柄用例的请求构造。
+fn operation_request(
+    kind: OperationKind,
+    source: &DirTarget,
+    destination: &DirTarget,
+    entries: Vec<OperationEntry>,
+) -> FileOperationRequest {
+    FileOperationRequest {
+        operation_id: "op-test-entries".to_owned(),
+        kind,
+        source: source.clone(),
+        destination: destination.clone(),
+        entries,
+        range: None,
+        conflict_policy: ConflictPolicy::default(),
+        allow_permanent_overwrite: false,
     }
 }
 
@@ -587,5 +614,71 @@ fn parallel_flag_leaves_moves_untouched() {
     for item in &entries {
         assert!(!item.source.exists(), "移动后源必须消失");
         assert!(item.destination.exists(), "目标必须存在");
+    }
+}
+
+// ---- 票 #146：id 防伪与过期句柄在复制/移动提交阶段必须被拦下 ----
+// 删除侧（`mutations::delete`）的同类用例在 `undo_and_trash.rs`；复制/移动走
+// `resolve_entries`，与删除共用「source + 名称片段 + 盘上真实种类」重算口径，
+// 两种 kind 都锁住，防止以后给某个 kind 单独开旁路。
+
+/// 用「另一个名称」铸造的 id 挂到真身条目上：必须 ContractViolation，
+/// 且不碰文件系统——这是防越界操作的最后一道闸。
+#[test]
+fn forged_ids_are_rejected_before_copy_or_move_touch_the_filesystem() {
+    let dir = temp_dir();
+    let (source_path, destination_path) = paths(&dir);
+    let source = target_of(&source_path);
+    let destination = target_of(&destination_path);
+    let file = source_path.join("真身.txt");
+    std::fs::write(&file, b"x").expect("写入夹具");
+
+    let forged = listing::mint_entry_id(&source, "别的名字.txt", EntryKind::File);
+    for kind in [OperationKind::Copy, OperationKind::Move] {
+        let request = operation_request(
+            kind,
+            &source,
+            &destination,
+            vec![OperationEntry {
+                id: forged.clone(),
+                name: "真身.txt".to_owned(),
+            }],
+        );
+        let error = operations::resolve_entries(&request).expect_err("伪造 id 必须被拒绝");
+        assert_eq!(error.code, IpcErrorCode::ContractViolation);
+        assert!(file.exists(), "被拒绝的请求不得碰文件系统");
+        assert!(
+            destination_path
+                .read_dir()
+                .expect("目标目录")
+                .next()
+                .is_none(),
+            "被拒绝的请求不得在目标目录留任何产物"
+        );
+    }
+}
+
+/// 条目已从盘上消失（前端列表过期）：必须 NotFound，让前端刷新后重选。
+#[test]
+fn expired_entry_handles_expire_before_copy_or_move_start() {
+    let dir = temp_dir();
+    let (source_path, destination_path) = paths(&dir);
+    let source = target_of(&source_path);
+    let destination = target_of(&destination_path);
+
+    let id = listing::mint_entry_id(&source, "已消失.txt", EntryKind::File);
+    for kind in [OperationKind::Copy, OperationKind::Move] {
+        let request = operation_request(
+            kind,
+            &source,
+            &destination,
+            vec![OperationEntry {
+                id: id.clone(),
+                name: "已消失.txt".to_owned(),
+            }],
+        );
+        let error =
+            operations::resolve_entries(&request).expect_err("盘上不存在的条目必须按过期处理");
+        assert_eq!(error.code, IpcErrorCode::NotFound);
     }
 }
