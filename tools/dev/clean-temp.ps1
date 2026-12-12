@@ -14,11 +14,12 @@
       - <UserProfile>\BuddyX-update-smoke、<各盘根>\BuddyX-update-smoke   更新冒烟夹具
       - <各盘根>\perf-fixture-*、buddyx-perf-fixtures、buddyx-perf-*      盘符根违规夹具
       - <LocalAppData>\BuddyX\perf-fixtures\<一级子项>                    按龄清（可重建）
+      - <repo>\src-tauri\target                                          按龄清（可重建，票 #219）
 
     两级制（票 #218 第 3 条）：
       - 一次性产物：默认清（不受 -OlderThanDays 约束）。
-      - 可重建缓存（.scratch\cargo-target*、perf-fixtures）：**默认不删**，只有显式给
-        -OlderThanDays 且目录确实够旧、且没有进程占用时才删。
+      - 可重建缓存（.scratch\cargo-target*、src-tauri\target、perf-fixtures）：**默认不删**，
+        只有显式给 -OlderThanDays 且目录确实够旧、且没有进程占用时才删。
 
     保护名单：
       - <repo>\.scratch\ui-e2e（整棵）—— 常驻 CDP 构建缓存，harness.mjs 直接复用，
@@ -68,6 +69,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 输出统一 UTF-8：脚本被 `powershell -File` 起成子进程时，默认按控制台代码页（中文机器是 936）
+# 编码 stdout，调用方按 UTF-8 解就会把中文读成「½«É¾³ý」。只影响本进程的输出流。
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 function Write-Fail {
     param([Parameter(Mandatory)][string]$Message)
@@ -179,6 +184,15 @@ function Get-TempPathClass {
             return 'refused-nested'
         }
 
+        # 默认 cargo target（票 #219）：不覆盖 CARGO_TARGET_DIR 时 cargo / IDE 往这里写。
+        # 不归 refused-repo-source —— 那是给源码用的判定，套在构建产物上会让它一路长到 10 GB
+        # 也没人管（#219 实测）。归 cache：只有 -OlderThanDays 才删，默认只报告。
+        $cargoTarget = Join-Path $repo 'src-tauri\target'
+        if (Test-PathWithin -Path $p -Root $cargoTarget) {
+            if ($p.Equals($cargoTarget, [StringComparison]::OrdinalIgnoreCase)) { return 'cache' }
+            return 'refused-nested'
+        }
+
         return 'refused-repo-source'
     }
 
@@ -283,6 +297,10 @@ if ($SelfTest) {
         # 可重建缓存
         @{ Path = 'D:\wk-codings\ais\buddyx\.scratch\cargo-target'; Want = 'cache' }
         @{ Path = 'D:\wk-codings\ais\buddyx\.scratch\cargo-target-check'; Want = 'cache' }
+        @{ Path = 'D:\wk-codings\ais\buddyx\src-tauri\target'; Want = 'cache' }
+        @{ Path = 'D:\wk-codings\ais\buddyx\src-tauri\target\'; Want = 'cache' }
+        @{ Path = 'D:\wk-codings\ais\buddyx\src-tauri\target\debug\buddyx.exe'; Want = 'refused-nested' }
+        @{ Path = 'D:\wk-codings\ais\buddyx\src-tauri\targeted-elsewhere'; Want = 'refused-repo-source' }
         @{ Path = 'C:\Users\39320\AppData\Local\BuddyX\perf-fixtures\typical-1000'; Want = 'cache' }
         # 非白名单
         @{ Path = 'C:\Users\39320\AppData\Local\Temp\other-app.log'; Want = 'other' }
@@ -328,19 +346,27 @@ if (-not (Test-Path -LiteralPath $TempRoot -PathType Container)) {
 }
 
 # ---------------------------------------------------------------------------
-# 体积：目录递归求和。100k 文件的夹具目录会慢，但对「即将删掉的东西」多花几秒值得。
+# 体积 + 新旧：目录递归求和，顺带取「树内最新写入」。
+# NTFS 目录的 LastWriteTime 只随直接子项增删变化，子目录内部写入不更新它——
+# 拿它算龄会把「昨天还在构建」的 target 报成「五天没动」，按龄判定随之失真。
 # ---------------------------------------------------------------------------
-function Measure-TreeBytes {
+function Measure-TreeStats {
     param([Parameter(Mandatory)][string]$Path)
 
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if ($null -eq $item) { return [long]0 }
-    if (-not $item.PSIsContainer) { return [long]$item.Length }
+    if ($null -eq $item) { return [pscustomobject]@{ Bytes = [long]0; Newest = $null } }
+    if (-not $item.PSIsContainer) {
+        return [pscustomobject]@{ Bytes = [long]$item.Length; Newest = $item.LastWriteTime }
+    }
 
     $total = [long]0
+    $newest = $item.LastWriteTime
     $files = Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue
-    foreach ($file in @($files)) { $total += [long]$file.Length }
-    return $total
+    foreach ($file in @($files)) {
+        $total += [long]$file.Length
+        if ($file.LastWriteTime -gt $newest) { $newest = $file.LastWriteTime }
+    }
+    return [pscustomobject]@{ Bytes = $total; Newest = $newest }
 }
 
 function Format-Bytes {
@@ -373,7 +399,9 @@ function Get-ProcessSnapshot {
         if (@($hints).Count -eq 0) { continue }
         $snapshot += [pscustomobject]@{ Name = $proc.Name; Hints = $hints }
     }
-    return @($snapshot)
+    # 逗号运算符：没有目标进程时也必须返回空数组而不是 $null，否则调用方把「一个没跑」
+    # 误判成「检测不可用」，干净机器上会永久跳过可重建缓存。
+    return ,@($snapshot)
 }
 
 function Get-PathHolders {
@@ -391,7 +419,8 @@ function Get-PathHolders {
             }
         }
     }
-    return @($holders | Sort-Object -Unique)
+    # 同上：$null 专指「测不了」，空数组专指「没人占用」。混成一个值等于让工具永远不动手。
+    return ,@($holders | Sort-Object -Unique)
 }
 
 # ---------------------------------------------------------------------------
@@ -418,6 +447,9 @@ foreach ($name in @('.scratch', '.box-agent-scratch')) {
         Add-Candidate -List $candidates -Path $child.FullName -Source $name
     }
 }
+
+# 1.5) 默认 cargo target（票 #219）：没被 CARGO_TARGET_DIR 接管时，cargo / IDE 都往这写。
+Add-Candidate -List $candidates -Path (Join-Path $RepoRoot 'src-tauri\target') -Source 'cargo-target'
 
 # 2) 仓库根散落：只认「未跟踪且未被 .gitignore 忽略」的根级普通文件。
 #    用 --exclude-standard 而不是 ls-files：.eslintcache / perf-local.json 这类构建与测量
@@ -480,11 +512,11 @@ foreach ($candidate in $candidates) {
     $meta = $script:ClassTable[$class]
     if ($null -eq $meta) { $meta = $script:ClassTable['other'] }
 
-    $bytes = Measure-TreeBytes -Path $candidate.Path
+    $stats = Measure-TreeStats -Path $candidate.Path
+    $bytes = $stats.Bytes
     $ageDays = $null
-    $item = Get-Item -LiteralPath $candidate.Path -Force -ErrorAction SilentlyContinue
-    if ($null -ne $item) {
-        $ageDays = [int][Math]::Floor(((Get-Date) - $item.LastWriteTime).TotalDays)
+    if ($null -ne $stats.Newest) {
+        $ageDays = [int][Math]::Floor(((Get-Date) - $stats.Newest).TotalDays)
     }
 
     $action = 'SKIP'

@@ -175,8 +175,35 @@ pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径
 
 退出码：`0` 通过 / `1` 超阈值 / `2` 测量失败（含采样对象突变：root≠1 / 组成变化）/ `3` 场景或夹具不可用。
 
-本机如果设了全局 `CARGO_TARGET_DIR`，脚本会自动跟随；手工指定用 `-ExePath`。
 结果落 JSON 用 `-ResultJsonPath perf-local.json`。
+
+### 构建目标目录（`CARGO_TARGET_DIR`，票 #219）
+
+**唯一口径：只认用户级持久变量，禁止任何 per-session 覆盖。**
+
+- 本机把 `CARGO_TARGET_DIR` 设成用户级（`HKCU\Environment`）持久变量指向独立盘；所有脚本都是
+  「有该变量就跟随，没有就走默认 `src-tauri/target`」，于是 CI（无此变量）与本地（有此变量）
+  共用同一套代码，不需要为环境分叉。手工要换 exe 用 `-ExePath`，**不要**去改环境变量。
+- **禁止的写法**（脚本、文档示例、会话命令里都不许出现）：
+
+  ```powershell
+  $env:CARGO_TARGET_DIR = "E:\rust\targets\session-42"  # 会话内覆盖 → 长出一棵没人回收的树
+  CARGO_TARGET_DIR=./target cargo test                   # 同上
+  ```
+
+  理由不是洁癖：#219 实测同一条流水线上躺着三份重复 target（`src-tauri\target` 3.2→10 GB、
+  `.scratch\cargo-target` 994 MB、`.scratch\cargo-target-check` 2.7 GB），覆盖出来的树没有归属、
+  没人负责回收。要隔离就得有归属（见下一条）。
+
+- **IDE 也要吃这条口径**：长期挂着的 VSCode / rust-analyzer 进程不会感知后来设置的变量，会闷头
+  往 `src-tauri/target` 写——#219 里那棵树两天内从 3.2 GB 长到 10 GB 就是这么来的。改完变量
+  **重启 IDE**，或在设置里显式指定 `rust-analyzer.cargo.targetDir`。
+- **确需隔离**（并行构建、A-B 对照测量）时，目标必须落在 `.scratch/<票号>-<用途>/target`，
+  **收口即删**；不许留在仓库内（`src-tauri/target` 是默认路径，不算隔离产物），也不许落在盘符根。
+- 不在 `.cargo/config.toml` 写 `target-dir`：那会把本机绝对路径带进仓库，CI 直接炸。这条纪律
+  只能靠文档 + 清理工具守，不靠配置——所以下面这条兜底是必需的。
+- **复发兜底**：`tools/dev/clean-temp.ps1` 把 `src-tauri/target` 归入「可重建缓存」，只有显式
+  给 `-OlderThanDays N` 且无进程占用才删；默认 dry-run 只报告。别指望「删了一次就不会再长」。
 
 ## 4. 夜间基准（相对比较，不设绝对阈值）
 
