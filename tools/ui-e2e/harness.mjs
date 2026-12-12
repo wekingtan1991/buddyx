@@ -1,4 +1,4 @@
-/* global process, performance, requestAnimationFrame, setTimeout */
+/* global process, performance, requestAnimationFrame, setTimeout, window */
 // 票 #171：把一次性 CDP 探针升格为常驻 harness —— 真 WebView2 + 真 Rust 后端 + 真输入。
 // 会话前置（锁屏守卫、孤儿清理、调试口激活）在 session.ps1；本文件只做连接与断言。
 import { spawnSync } from "node:child_process";
@@ -23,6 +23,17 @@ const BUILD_DIR = join(REPO_ROOT, ".scratch", "ui-e2e", "cdp-build");
 const MANIFEST_PATH = join(BUILD_DIR, "manifest.json");
 const DEFAULT_ARTIFACTS = join(REPO_ROOT, ".scratch", "ui-e2e");
 
+// 票 #173：MAX_PAGE_SIZE=500 与 src/ipc/contract.ts / Rust contract::MAX_PAGE_SIZE
+// 同源（契约快照测试守两侧一致；harness 在 tools/ 不 import TS，这里镜像）。
+const IPC_MAX_PAGE_SIZE = 500;
+// 过滤 spec（票 #14 红线）用词：隔离夹具里造 5 个含此词的顶层文件 + 550 个不含的
+// 普通文件。550 > MAX_PAGE_SIZE(500) 是关键：未过滤的首窗只装得下 ASCII 名（排序
+// 在 CJK 之前），5 个匹配项全部落在首窗之外——若过滤发生在前端（对已取窗口做
+// 本地筛），DOM 一行都出不来；恰出 5 行 = 过滤在后端完成的强证明。
+const FILTER_WORD = "量子";
+const FILTER_MATCH_FILES = 5;
+const FILTER_PLAIN_FILES = 550;
+
 const EXIT_OK = 0;
 const EXIT_RED = 1;
 const EXIT_MEASUREMENT_FAILED = 2;
@@ -44,6 +55,32 @@ const labels = (key) => {
 };
 const nameOr = (values) => new RegExp(`^(${values.map(escapeRegex).join("|")})$`);
 
+/** 票 #173：用例主动跳过（@local 用例缺环境时）。skip 是中性结果，不判红。 */
+class SkipCheck extends Error {}
+
+/**
+ * 票 #173 隔离模型：每用例开工前地址栏导航复位到夹具目录。
+ * 不依赖前一个用例的清理是否成功（#279 口径的推广）——乱序 / 多轮连跑时
+ * 任何用例都可能把视图留在别的目录，这是「顺序打乱仍绿」的前提。
+ */
+async function navigateToFixtureFirst(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  await page.locator('[role="listbox"]').first().focus();
+  const session = await page.context().newCDPSession(page);
+  try {
+    await submitAddressBarPath(page, session, fixtureDir);
+    const location = page.locator('[aria-current="location"]').first();
+    await expect
+      .poll(() => location.textContent(), {
+        timeout: 15000,
+        message: "前置导航未回到夹具目录",
+      })
+      .toContain(fixtureDir.split(/[\\/]/).pop());
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}
+
 // 地址栏草稿是否处于「整段被选中」——focus/select effect 落地的可观察判据。
 const addressFullySelected = (input) =>
   input.selectionStart === 0 && input.selectionEnd === input.value.length && input.value.length > 0;
@@ -56,22 +93,34 @@ const addressFullySelected = (input) =>
  * 插到原文本尾部，提交成错误目录，CI 因此出现「本地磁盘 (C:)」等面包屑不达 WARN。
  * 这里把「全选已落地」变成输入前的确定性前提，并在 Enter 前校验草稿逐字等于目标——
  * 消除竞态而非靠重试碰运气。到达断言由调用方做（面包屑 / 栏头，各自语义不同）。
+ *
+ * 票 #173 补一层自愈：焦点若停在 FilterBox 一类会 stopPropagation 的输入框里
+ * （票 #144 起 FilterBox 的按键不再冒泡给全局快捷键），Ctrl+L 根本到不了全局
+ * handler，地址框永远不会出现——先用 locator.focus() 把焦点夺回列表再补发一次。
  */
 async function submitAddressBarPath(page, session, dir) {
-  const key = async (keyDef) => {
-    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...keyDef });
-    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyDef });
+  const key = async (keyDef, modifiers = 0) => {
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", modifiers, ...keyDef });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...keyDef });
   };
-  await key({
-    key: "l",
-    code: "KeyL",
-    windowsVirtualKeyCode: 76,
-    nativeVirtualKeyCode: 76,
-    modifiers: 2,
-  });
+  const sendCtrlL = () =>
+    key({ key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 }, 2);
   const addressInput = page.getByRole("textbox", {
     name: nameOr(labels("browser.address.edit")),
   });
+  await sendCtrlL();
+  const appeared = await addressInput
+    .waitFor({ state: "visible", timeout: 5000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!appeared) {
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {});
+    await sendCtrlL();
+  }
   await expect(addressInput).toBeVisible({ timeout: 15000 });
   await expect
     .poll(() => addressInput.evaluate(addressFullySelected), {
@@ -94,6 +143,9 @@ const HELP = [
   "  --fps <gate|observe|off>  1000 项滚动帧率探针（票 #245）。gate=本地硬门禁",
   "                          （预算=刷新周期+1ms 自适应，p95 超标判红，pnpm perf:fps）；",
   "                          observe=只出报告不判红（CI 观测 job）；off=不跑（默认）",
+  "  --shuffle               用例顺序随机打乱（票 #173 隔离验收：乱序仍绿=互不污染）",
+  "  --repeat <n>            全套用例连跑 n 轮（n≥1，配 --shuffle 做乱序多轮验收）；",
+  "                          repeat>1 时用例名带 #r<轮> 后缀，便于按轮归因",
   "",
   "调试口端口在构建期由 build-cdp-bin.mjs 用 tauri --config 烘焙进测试二进制，",
   "运行时从 manifest 读取；端口被占会明确拒绝，绝不盲连他人实例（9222 永久跳过）。",
@@ -111,6 +163,8 @@ function parseArgs(argv) {
     build: false,
     buildPort: null,
     fpsMode: "off",
+    shuffle: false,
+    repeat: 1,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -126,6 +180,22 @@ function parseArgs(argv) {
     }
     if (flag === "--build") {
       options.build = true;
+      continue;
+    }
+    if (flag === "--shuffle") {
+      options.shuffle = true;
+      continue;
+    }
+    if (flag === "--repeat") {
+      if (!value || value.startsWith("--")) {
+        throw new Error(`${flag} 缺少取值`);
+      }
+      const repeat = Number(value);
+      if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) {
+        throw new Error(`--repeat 需要整数 1..=20，收到：${value}`);
+      }
+      index += 1;
+      options.repeat = repeat;
       continue;
     }
     if (["--artifacts", "--result-json", "--fixture", "--build-port"].includes(flag)) {
@@ -239,7 +309,9 @@ function stopSession() {
   return result;
 }
 
-async function smokeTypicalRows(page) {
+async function smokeTypicalRows(page, sessionInfo) {
+  // 票 #173 隔离：前置导航复位，不依赖上一个用例留下的视图。
+  await navigateToFixtureFirst(page, sessionInfo);
   // 夹具名进面包屑：先确认打开的是 typical-1000，再确认虚拟列表真的渲染了行。
   const location = page.locator('[aria-current="location"]').first();
   await expect(location).toHaveText(/typical-1000/, { timeout: 15000 });
@@ -253,7 +325,9 @@ async function smokeTypicalRows(page) {
     .toBeGreaterThan(0);
 }
 
-async function smokeWheelScroll(page) {
+async function smokeWheelScroll(page, sessionInfo) {
+  // 票 #173 隔离：前置导航复位，保证起点是 1000 项夹具而不是任何用例留下的目录。
+  await navigateToFixtureFirst(page, sessionInfo);
   const listbox = page.locator('[role="listbox"]').first();
   await expect(listbox).toBeVisible({ timeout: 15000 });
   const firstRow = listbox.locator('[role="option"][data-entry-index]').first();
@@ -271,7 +345,9 @@ async function smokeWheelScroll(page) {
     .not.toBe(before);
 }
 
-async function smokeKeyboard(page) {
+async function smokeKeyboard(page, sessionInfo) {
+  // 票 #173 隔离：前置导航复位（键盘断言只在有 1000 项可聚焦行的夹具里做）。
+  await navigateToFixtureFirst(page, sessionInfo);
   const listbox = page.locator('[role="listbox"]').first();
   await listbox.focus();
   const before = await listbox.getAttribute("aria-activedescendant");
@@ -372,6 +448,26 @@ async function smokePaneDrag(page, sessionInfo) {
         message: "拖拽前夹具列表未渲染出行",
       })
       .toBeGreaterThan(0);
+
+    // 票 #173 隔离：同目录导航是 no-op，前一个用例（如 wheel-scroll）留下的滚动
+    // 不会复位——先把列表滚回顶部、等首行回到 index 0，起手行确定，拖拽链路
+    // 不依赖之前谁滚过这里（真机 r2 复现过：滚在半路时拖影不出现）。
+    await pane1.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect
+      .poll(
+        () =>
+          pane1
+            .locator('[role="option"][data-entry-index]')
+            .first()
+            .getAttribute("data-entry-index"),
+        {
+          timeout: 15000,
+          message: "列表未能回到顶部（首行 index ≠ 0）",
+        },
+      )
+      .toBe("0");
 
     // 单栏 → 分屏走 Ctrl+\（全局键，无 locale 依赖）；持久化残留已分屏则跳过。
     if ((await fileLists().count()) === 1) {
@@ -494,7 +590,14 @@ const ROW_ENTER_TARGET_FILES = 300; // 足够滚出视口（滚 2000px ≈ 50+ �
 
 async function smokeRowEnterNoReplay(page, sessionInfo) {
   const fixtureDir = resolve(sessionInfo.fixture);
-  const enterTarget = resolve(fixtureDir, "..", "ui-e2e-enter-target");
+  // 目录名带进程级随机后缀：entry id 由「根 + 片段 + 名称 + 种类」哈希而来，
+  // --repeat 第二轮重建同名目录会得到与上一轮完全相同的 id，已进 pane 级 seen
+  // 集合 → 首访动画不再播（真机 r2 复现过）。后缀让每轮的 id 全新。
+  const enterTarget = resolve(
+    fixtureDir,
+    "..",
+    `ui-e2e-enter-target-${process.hrtime.bigint().toString(36)}`,
+  );
   rmSync(enterTarget, { recursive: true, force: true });
   mkdirSync(enterTarget, { recursive: true });
   for (let index = 0; index < ROW_ENTER_TARGET_FILES; index += 1) {
@@ -693,12 +796,338 @@ async function fpsScrollProbe(page) {
   return { ...stats, refreshHz, budgetMs, vsyncCalibration: calibration };
 }
 
+/**
+ * 票 #173：页内 invoke 录包器（best-effort，带安装自检）。
+ *
+ * 票面口径是包一层 __TAURI_INTERNALS__.invoke；实测（2026-12-13 真机探针）当前
+ * tauri 注入的 internals 上 invoke / postMessage / transformCallback / callbacks /
+ * runCallback 全部 non-writable + non-configurable，注入脚本在建档期把传输引用收进
+ * 闭包——普通赋值静默失败；window.ipc / window.__TAURI_INTERNALS__ / JSON.stringify /
+ * chrome.webview.postMessage 各层换防都拿不到呼叫路径（探针记录见票 #173 评论）。
+ * 因此这里先包装再自检：装完立即调一次 get_undo_state，若记录没进来就判定录包器
+ * 不可用——红线扫描 skip（WARN 留痕），绝不让死记录假装全绿。未来 tauri 放开
+ * internals 可写性时录包器自动激活。记录挂 window 而非 internals（后者可扩展性未知）。
+ */
+const RECORDER_PROBE_CMD = "get_undo_state";
+
+/** 录包器是否真实生效（runChecks 的安装自检落定；用例按需追加请求侧断言）。 */
+let invokeRecorderActive = false;
+const recorderAvailable = () => invokeRecorderActive;
+
+async function installInvokeRecorder(page) {
+  return page.evaluate(async (probeCmd) => {
+    const internals = window.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.invoke !== "function") {
+      return {
+        installed: false,
+        reason: "页面里没有 __TAURI_INTERNALS__.invoke（未以 Tauri 形态运行）",
+      };
+    }
+    const records = [];
+    const original = internals.invoke;
+    internals.invoke = function recordedInvoke(cmd, payload, options) {
+      let snapshot = null;
+      try {
+        snapshot = payload === undefined ? null : JSON.parse(JSON.stringify(payload));
+      } catch {
+        snapshot = { __recordError: "payload-not-json" };
+      }
+      records.push({ cmd, payload: snapshot, at: Date.now() });
+      return original.call(internals, cmd, payload, options);
+    };
+    window.__buddyxInvokeRecords = records;
+    try {
+      await internals.invoke(probeCmd);
+    } catch {
+      // 探针命令失败不影响判定：看的是记录有没有进来。
+    }
+    const installed = records.some((record) => record.cmd === probeCmd);
+    return {
+      installed,
+      reason: installed
+        ? null
+        : "internals 全 non-configurable，invoke 包装未生效（tauri 注入脚本闭包收编传输引用）",
+    };
+  }, RECORDER_PROBE_CMD);
+}
+
+/** 取走并清空录包器记录（每用例一冲刷：违规可归因到用例）。 */
+async function drainInvokeRecords(page) {
+  return page.evaluate(() => {
+    const records = window.__buddyxInvokeRecords;
+    if (!records) {
+      return [];
+    }
+    const drained = records.map((record) => ({ ...record }));
+    records.length = 0;
+    return drained;
+  });
+}
+
+/**
+ * 票 #173 红线 spec ②（coding-standards §7）：invoke 载荷出现路径字符串即红。
+ * 判据：盘符（X:\ / X:/，前面须是行首或非字母，避免误伤长 token 里的字母段）
+ * 或 UNC（\\）。载荷里合法出现的是逻辑标识（rootId / segments 片段 / 过滤词 /
+ * 条目名）；盘符与 UNC 只会来自前端拼路径。宁可误报红让人看，不可漏报。
+ * 唯一豁免：resolve_navigation_target 的 input——地址栏是用户键入原文，前端
+ * 原样转发给 Rust 解析（红线约束的是前端构造路径，不是转发用户输入）。
+ */
+const PATH_INVOKE_PATTERN = /(^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\/;
+const PATH_SCAN_EXEMPT_FIELDS = { resolve_navigation_target: ["input"] };
+
+function collectPathViolations(record) {
+  const violations = [];
+  const exemptFields = PATH_SCAN_EXEMPT_FIELDS[record.cmd] ?? [];
+  const walk = (node, path) => {
+    if (typeof node === "string") {
+      if (PATH_INVOKE_PATTERN.test(node)) {
+        violations.push({
+          cmd: record.cmd,
+          payloadPath: path || "(root)",
+          sample: node.slice(0, 80),
+        });
+      }
+    } else if (Array.isArray(node)) {
+      node.forEach((item, index) => walk(item, `${path}[${index}]`));
+    } else if (node && typeof node === "object") {
+      for (const [key, value] of Object.entries(node)) {
+        walk(value, path ? `${path}.${key}` : key);
+      }
+    }
+  };
+  const payload = record.payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    for (const [key, value] of Object.entries(payload)) {
+      if (!exemptFields.includes(key)) {
+        walk(value, key);
+      }
+    }
+  } else {
+    walk(payload, "");
+  }
+  return violations;
+}
+
+function shuffleInPlace(list) {
+  for (let index = list.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [list[index], list[swap]] = [list[swap], list[index]];
+  }
+  return list;
+}
+
+/**
+ * 票 #173 spec ①（票 #14 红线机器断言）：过滤输入 → 过滤在后端匹配且响应分页。
+ *
+ * 隔离夹具是证明本体：550 个 ASCII 名普通文件 + 5 个含「量子」的文件 + 1 个
+ * 普通嵌套子文件。550 > MAX_PAGE_SIZE(500)，且任意合理排序下 ASCII 名都在 CJK
+ * 之前——未过滤的首窗装不下 5 个匹配项中的任何一个。因此：
+ * - DOM 恰出 5 行、逐行含匹配词 → 过滤在后端完成（前端对已取窗口本地筛
+ *   必然一行都出不来）；嵌套普通文件出现即递归泄漏。
+ * - 请求侧断言（payload.filter 等于输入词、page.limit 有界）仅在录包器可用时
+ *   追加；录包器在当前 tauri 注入下不可用（见 installInvokeRecorder 注释），
+ *   DOM 证据链独立成立。
+ */
+async function smokeFilterBackend(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(fixtureDir, "..", "ui-e2e-case-filter");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  for (let index = 0; index < FILTER_PLAIN_FILES; index += 1) {
+    writeFileSync(join(caseDir, `entry-${String(index).padStart(3, "0")}.txt`), "plain\n", "utf8");
+  }
+  for (let index = 0; index < FILTER_MATCH_FILES; index += 1) {
+    writeFileSync(join(caseDir, `量子样本-${index}.txt`), "filter\n", "utf8");
+  }
+  mkdirSync(join(caseDir, "子目录"), { recursive: true });
+  writeFileSync(join(caseDir, "子目录", "嵌套普通.txt"), "nested\n", "utf8");
+
+  const session = await page.context().newCDPSession(page);
+  try {
+    // 前置隔离：聚焦第 1 栏再导航（同 pane-drag 口径，不依赖前一用例的清理）。
+    const firstList = page.locator('[role="listbox"]').first();
+    await firstList.focus();
+    await submitAddressBarPath(page, session, caseDir);
+    const location = page.locator('[aria-current="location"]').first();
+    await expect
+      .poll(() => location.textContent(), {
+        timeout: 15000,
+        message: "filter spec 前置导航未到隔离夹具目录",
+      })
+      .toContain("ui-e2e-case-filter");
+
+    // FilterBox 锚点：role=searchbox + aria-label（browser.filter.label，双语各一）。
+    const filterBox = page.getByRole("searchbox", {
+      name: nameOr(labels("browser.filter.label")),
+    });
+    await expect(filterBox).toBeVisible({ timeout: 15000 });
+    await filterBox.click();
+    await session.send("Input.insertText", { text: FILTER_WORD });
+
+    // 请求侧断言：只在录包器可用时追加（不可用时 DOM 证据链独立成立）。
+    if (await recorderAvailable(page)) {
+      let matchedRequest = null;
+      await expect
+        .poll(
+          async () => {
+            for (const record of await drainInvokeRecords(page)) {
+              if (record.cmd === "list_directory_page" && record.payload?.filter === FILTER_WORD) {
+                matchedRequest = record;
+              }
+            }
+            return matchedRequest === null ? 0 : 1;
+          },
+          {
+            timeout: 15000,
+            message: "过滤输入后未录到带 filter 的 list_directory_page 请求（过滤没进后端）",
+          },
+        )
+        .toBe(1);
+      const limit = matchedRequest.payload?.page?.limit;
+      if (typeof limit !== "number" || limit < 1 || limit > IPC_MAX_PAGE_SIZE) {
+        throw new Error(
+          `list_directory_page 请求 page.limit 越界（红线：响应必须分页）：${JSON.stringify(limit)}`,
+        );
+      }
+    }
+
+    // 响应侧（核心证据）：DOM 行数 = 文件系统真相，且逐行都是匹配项。
+    const listbox = page
+      .getByRole("listbox", { name: nameOr(labels("browser.list.label")) })
+      .nth(0);
+    await expect
+      .poll(() => listbox.locator('[role="option"]').count(), {
+        timeout: 15000,
+        message:
+          "过滤后 DOM 行数不等于匹配文件数——0 行 = 过滤在前端做（首窗里没有匹配项可筛），N 行 = 结果混入非匹配项",
+      })
+      .toBe(FILTER_MATCH_FILES);
+    const rows = listbox.locator('[role="option"]');
+    const rowCount = await rows.count();
+    for (let index = 0; index < rowCount; index += 1) {
+      const text = (await rows.nth(index).textContent())?.trim() ?? "";
+      if (!text.includes(FILTER_WORD)) {
+        throw new Error(
+          `第 ${index} 行「${text}」不含过滤词——结果混入非匹配项（递归泄漏或前端过滤）`,
+        );
+      }
+    }
+  } finally {
+    // 清过滤（Ctrl+A + Delete，避免残留词污染后续用例的夹具列表）→ 回夹具
+    //（尽力清理，同 row-enter 口径）→ 删隔离目录。
+    try {
+      const filterBox = page.getByRole("searchbox", {
+        name: nameOr(labels("browser.filter.label")),
+      });
+      await filterBox.click();
+      const key = async (keyDef, modifiers = 0) => {
+        await session.send("Input.dispatchKeyEvent", { type: "keyDown", modifiers, ...keyDef });
+        await session.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...keyDef });
+      };
+      await key({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 }, 2);
+      await key({
+        key: "Delete",
+        code: "Delete",
+        windowsVirtualKeyCode: 46,
+        nativeVirtualKeyCode: 46,
+      });
+      await expect
+        .poll(() => filterBox.inputValue(), { timeout: 10000, message: "过滤词未清空" })
+        .toBe("");
+      // 焦点还回列表：FilterBox 的按键 stopPropagation（票 #144 起），焦点留在
+      // 过滤框里发 Ctrl+L 会被吃掉，地址框永远出不来（真机复现过）。
+      await page
+        .locator('[role="listbox"]')
+        .first()
+        .focus()
+        .catch(() => {});
+      await submitAddressBarPath(page, session, fixtureDir);
+      const location = page.locator('[aria-current="location"]').first();
+      await expect
+        .poll(() => location.textContent(), { timeout: 15000 })
+        .toContain(fixtureDir.split(/[\\/]/).pop());
+    } catch (error) {
+      process.stdout.write(
+        `[ui-e2e] WARN filter 未能回到夹具目录（尽力清理失败）：${
+          error instanceof Error ? error.message : String(error)
+        }\n`,
+      );
+    }
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 票 #173 spec ③：10 万项夹具下 DOM role=option 数有界（分页窗口红线，@local）。
+ *
+ * BUDDYX_PERF_LARGE_DIR 是 perf-check.ps1 的 large 档环境变量（new-fixture.ps1
+ * 生成 large-100000）。环境未配置时用例 skip——CI 没有 10 万项夹具，本地配了才跑。
+ * 断言：导航到大目录后 role=option 总数不超过 MAX_PAGE_SIZE——「前端只持可见
+ * 窗口」的可观察判据（ADR-0005；typical 夹具同断言由 typical-1000-rows 隐含覆盖，
+ * 在 CI 可跑）。
+ */
+async function smokeLargeDirOptionsBounded(page, sessionInfo) {
+  const largeDir = process.env.BUDDYX_PERF_LARGE_DIR;
+  if (!largeDir || !existsSync(largeDir)) {
+    throw new SkipCheck(
+      "未配置 BUDDYX_PERF_LARGE_DIR（10 万项夹具，@local：CI 自动跳过，本地配置后运行）",
+    );
+  }
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const session = await page.context().newCDPSession(page);
+  try {
+    const firstList = page.locator('[role="listbox"]').first();
+    await firstList.focus();
+    await submitAddressBarPath(page, session, largeDir);
+    const location = page.locator('[aria-current="location"]').first();
+    await expect
+      .poll(() => location.textContent(), {
+        timeout: 20000,
+        message: "未导航到 10 万项大目录",
+      })
+      .toContain(largeDir.split(/[\\/]/).pop());
+    const listbox = page
+      .getByRole("listbox", { name: nameOr(labels("browser.list.label")) })
+      .nth(0);
+    await expect
+      .poll(() => listbox.locator('[role="option"][data-entry-index]').count(), {
+        timeout: 20000,
+        message: "大目录未渲染出行",
+      })
+      .toBeGreaterThan(0);
+    const optionCount = await listbox.locator('[role="option"]').count();
+    if (optionCount > IPC_MAX_PAGE_SIZE) {
+      throw new Error(
+        `大目录 DOM 行数 ${optionCount} 超过分页窗口 ${IPC_MAX_PAGE_SIZE}（红线：前端只持可见窗口）`,
+      );
+    }
+  } finally {
+    try {
+      await submitAddressBarPath(page, session, fixtureDir);
+      const location = page.locator('[aria-current="location"]').first();
+      await expect
+        .poll(() => location.textContent(), { timeout: 15000 })
+        .toContain(fixtureDir.split(/[\\/]/).pop());
+    } catch (error) {
+      process.stdout.write(
+        `[ui-e2e] WARN 大目录用例未能回到夹具目录：${
+          error instanceof Error ? error.message : String(error)
+        }\n`,
+      );
+    }
+    await session.detach().catch(() => {});
+  }
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
+  { name: "filter-request-backend-paginated", run: smokeFilterBackend },
+  { name: "large-dir-options-bounded", run: smokeLargeDirOptionsBounded },
 ];
 
 const FPS_CHECK_NAME = "fps-scroll-1000";
@@ -760,7 +1189,50 @@ async function runChecks(options, sessionInfo, result) {
       result.warnings.push(`trace 启动失败（降级为仅截图）：${error.message}`);
     }
 
-    for (const smoke of SMOKES) {
+    // 票 #173：invoke 录包器在任何用例开跑前安装（带自检）。当前 tauri 注入下
+    // 包装不生效（探针证据见 installInvokeRecorder 注释与票评论）——此时红线
+    // 扫描 skip + WARN 留痕，绝不假装全绿；未来 tauri 放开可写性时自动激活。
+    const recorderAttempt = await installInvokeRecorder(page);
+    invokeRecorderActive = recorderAttempt.installed;
+    const ipc = {
+      recorder: invokeRecorderActive ? "active" : "unavailable",
+      recorderUnavailableReason: invokeRecorderActive ? null : recorderAttempt.reason,
+      invokeRecords: 0,
+      pathViolations: [],
+    };
+    if (!invokeRecorderActive) {
+      result.warnings.push(`invoke 录包器不可用，红线扫描 skip：${recorderAttempt.reason}`);
+    }
+    const scanAndDrain = async (caseName) => {
+      if (!invokeRecorderActive) {
+        return;
+      }
+      const records = await drainInvokeRecords(page);
+      ipc.invokeRecords += records.length;
+      for (const record of records) {
+        for (const violation of collectPathViolations(record)) {
+          ipc.pathViolations.push({ case: caseName, ...violation });
+        }
+      }
+    };
+
+    // 票 #173：--repeat / --shuffle——乱序多轮连跑是隔离验收（用例互不污染）。
+    // repeat>1 时用例名带 #r<轮> 后缀，截图 / trace / result 归因互不覆盖。
+    const plan = [];
+    for (let round = 0; round < options.repeat; round += 1) {
+      const order = [...SMOKES];
+      if (options.shuffle) {
+        shuffleInPlace(order);
+      }
+      for (const smoke of order) {
+        plan.push({
+          ...smoke,
+          name: options.repeat > 1 ? `${smoke.name}#r${round + 1}` : smoke.name,
+        });
+      }
+    }
+
+    for (const smoke of plan) {
       const startedAt = Date.now();
       try {
         await smoke.run(page, sessionInfo);
@@ -770,29 +1242,43 @@ async function runChecks(options, sessionInfo, result) {
           durationMs: Date.now() - startedAt,
         });
       } catch (error) {
-        result.checks.push({
-          name: smoke.name,
-          status: "fail",
-          durationMs: Date.now() - startedAt,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        const screenshot = join(options.artifacts, `${smoke.name}.png`);
-        try {
-          await page.screenshot({ path: screenshot });
-          result.artifacts.screenshots.push(screenshot);
-        } catch (shotError) {
-          result.warnings.push(`失败截图落盘失败：${shotError.message}`);
-        }
-        if (tracingStarted) {
-          const trace = join(options.artifacts, `${smoke.name}-trace.zip`);
+        if (error instanceof SkipCheck) {
+          // 票 #173：skip 是中性结果（@local 用例缺环境），不判红，留痕 warnings。
+          const reason = error instanceof Error ? error.message : String(error);
+          result.checks.push({
+            name: smoke.name,
+            status: "skip",
+            durationMs: Date.now() - startedAt,
+            skipReason: reason,
+          });
+          result.warnings.push(`${smoke.name} 跳过：${reason}`);
+        } else {
+          result.checks.push({
+            name: smoke.name,
+            status: "fail",
+            durationMs: Date.now() - startedAt,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          const screenshot = join(options.artifacts, `${smoke.name}.png`);
           try {
-            await context.tracing.stop({ path: trace });
-            tracingStarted = false;
-            result.artifacts.trace = trace;
-          } catch (traceError) {
-            result.warnings.push(`失败 trace 落盘失败：${traceError.message}`);
+            await page.screenshot({ path: screenshot });
+            result.artifacts.screenshots.push(screenshot);
+          } catch (shotError) {
+            result.warnings.push(`失败截图落盘失败：${shotError.message}`);
+          }
+          if (tracingStarted) {
+            const trace = join(options.artifacts, `${smoke.name}-trace.zip`);
+            try {
+              await context.tracing.stop({ path: trace });
+              tracingStarted = false;
+              result.artifacts.trace = trace;
+            } catch (traceError) {
+              result.warnings.push(`失败 trace 落盘失败：${traceError.message}`);
+            }
           }
         }
+      } finally {
+        await scanAndDrain(smoke.name);
       }
     }
 
@@ -827,6 +1313,41 @@ async function runChecks(options, sessionInfo, result) {
         }
       }
       result.checks.push(entry);
+    }
+
+    // fps 探针的滚动也会触发取页请求，一并纳入扫描；随后落终检。
+    await scanAndDrain("(after-fps)");
+
+    // 票 #173 红线 spec ②（coding-standards §7）：录包器扫全部 invoke 载荷，
+    // 出现路径字符串即红。扫到的样本同时落 warnings，供排障看现场。
+    // 录包器不可用时本检查 skip（平台限制，见票 #173 评论的探针记录），
+    // 过滤 spec 的 >窗口夹具提供独立的「过滤在后端」证据链。
+    result.ipc = ipc;
+    if (!invokeRecorderActive) {
+      result.checks.push({
+        name: "invoke-payload-no-path",
+        status: "skip",
+        durationMs: 0,
+        skipReason: `录包器不可用（平台限制）：${ipc.recorderUnavailableReason}`,
+      });
+    } else {
+      const pathClean = ipc.pathViolations.length === 0;
+      result.checks.push({
+        name: "invoke-payload-no-path",
+        status: pathClean ? "pass" : "fail",
+        durationMs: 0,
+        ...(pathClean
+          ? {}
+          : {
+              error: `invoke 载荷发现 ${ipc.pathViolations.length} 处疑似路径字符串（路径只在 Rust 拼）`,
+              violations: ipc.pathViolations.slice(0, 20),
+            }),
+      });
+      if (!pathClean) {
+        result.warnings.push(
+          `录包器扫出路径字符串样本：${JSON.stringify(ipc.pathViolations.slice(0, 5))}`,
+        );
+      }
     }
 
     if (tracingStarted) {
@@ -911,6 +1432,7 @@ async function main() {
     session: null,
     checks: [],
     verdict: null,
+    ipc: null,
     artifacts: { trace: null, screenshots: [] },
     warnings: [],
   };

@@ -1,4 +1,4 @@
-# UI 真机验证 harness（票 #171）
+# UI 真机验证 harness（票 #171；功能夹具 / 隔离 / 红线机器断言见票 #173）
 
 把 #93 / #103 时期 `.scratch/cdp.mjs`、`interact.mjs` 的一次性探针升格为常驻 harness：
 用 Playwright 官方 `chromium.connectOverCDP` 连真 WebView2，验证真渲染、真滚动、
@@ -35,13 +35,35 @@ pnpm test:ui:build                 # 只重建测试二进制（挑空闲端口�
 pnpm test:ui -- --build            # 强制重建后再跑
 pnpm test:ui -- --build-port 9333  # 重建时偏好端口；被占则自动另挑
 pnpm test:ui -- --fixture D:\fixtures\typical-1000
+pnpm test:ui -- --shuffle --repeat 2   # 乱序两轮隔离验收（票 #173）
 pnpm test:ui:verify                # 契约自检：不启应用，任意环境可跑
 ```
 
 其他选项：`--artifacts <dir>`、`--result-json <path>`、`--help`。
 端口由构建期烘焙，运行时不接受 `--port` 覆盖（避免连错实例）。
 
-## 五条 smoke
+@local 用例（`large-dir-options-bounded`）需先备好 10 万项夹具并配环境：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 `
+  -Profile large -Path "$env:LOCALAPPDATA\BuddyX\perf-fixtures\large-100000"
+$env:BUDDYX_PERF_LARGE_DIR = "$env:LOCALAPPDATA\BuddyX\perf-fixtures\large-100000"
+pnpm test:ui
+```
+
+结构形状夹具（嵌套 / unicode / 只读 / 隐藏 / junction / 权限拒绝子目录，票 #173）
+供人工冒烟与后续场景扩面（#175）复用：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 `
+  -Profile functional -Path "$env:LOCALAPPDATA\BuddyX\perf-fixtures\functional-1"
+```
+
+functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`；
+拒读子目录（denied-拒绝）用 `icacls /deny` 实现，`-Force` 重建前会先摘 junction、
+重置 ACL 再递归删除。
+
+## 七条 smoke（票 #173 起含红线机器断言）
 
 1. `typical-1000-rows`：面包屑指向 `typical-1000`，虚拟列表渲染出 `[role="option"]`。
 2. `wheel-scroll-viewport`：真实滚轮滚动后，视口首行的 `data-entry-index` 更新。
@@ -56,6 +78,49 @@ pnpm test:ui:verify                # 契约自检：不启应用，任意环境�
    CDP 合成鼠标按下第 1 栏首行、分段移动过阈值（断言自绘拖影在场）→ 松手落第 2 栏，
    以文件系统为真相核对移动落盘 + 两栏 UI 反映。断言后自动把文件搬回夹具并删目标
    目录，可重复跑不留夹具漂移；恢复失败仅 WARN 不改判。
+6. `filter-request-backend-paginated`（票 #173 spec ① / 票 #14 红线）：在隔离夹具
+   （`perf-fixtures/ui-e2e-case-filter`，550 个 ASCII 名普通文件 + 5 个含「量子」
+   的文件 + 普通嵌套子目录）经 FilterBox（`role="searchbox"`）真输入过滤词。
+   550 > `MAX_PAGE_SIZE`(500)，未过滤首窗里没有匹配项——DOM 恰出 5 行且逐行含
+   匹配词 = 过滤在后端完成的强证明（前端对已取窗口本地筛必然一行都出不来）；
+   嵌套普通文件出现即递归泄漏。录包器可用时追加请求侧断言（payload.filter /
+   page.limit 有界）。finally 清过滤词、回夹具、删隔离目录。
+7. `large-dir-options-bounded`（票 #173 spec ③，**@local**）：`BUDDYX_PERF_LARGE_DIR`
+   指向 large-100000 时导航进去断言 `role=option` 总数 ≤ `MAX_PAGE_SIZE`(500)
+   ——「前端只持可见窗口」的可观察判据。环境未配置时 **skip**（中性结果，不判红）：
+   CI 没有 10 万项夹具自动跳过，本地配置后运行。
+
+## invoke 录包器与红线扫描（票 #173）
+
+- 录包器设计为在全部用例开跑前包一层 `window.__TAURI_INTERNALS__.invoke`，记下
+  每个请求的命令名与 JSON 载荷，不改产品代码；每个用例结束冲刷一次（违规可
+  归因），fps 探针之后终扫一次。应用启动期流量发生在安装前，不在扫描范围。
+- **当前 tauri 注入下录包器不可用（2026-12-13 真机探针实锤）**：internals 上
+  `invoke` / `postMessage` / `transformCallback` / `callbacks` / `runCallback`
+  全部 non-writable + non-configurable，注入脚本在建档期把传输引用收进闭包，
+  普通赋值静默失败；`window.ipc`（冻结）、`window.__TAURI_INTERNALS__`（不可
+  重定义）、`JSON.stringify`（不在呼叫路径）、`chrome.webview.postMessage`
+  （不在呼叫路径）各层换防都拿不到传输口。因此安装带自检：装完立即调一次
+  `get_undo_state`，记录没进来即判不可用——红线扫描落 **skip**（中性）+ WARN
+  留痕，绝不假装全绿；未来 tauri 放开 internals 可写性时自动激活。
+- 红线 spec ②：录包器可用时落伪检查 `invoke-payload-no-path`——载荷出现盘符
+  （`X:\` / `X:/`）或 UNC（`\\`）即红。合法载荷只有逻辑标识（rootId / segments /
+  过滤词 / 条目名）。唯一豁免：`resolve_navigation_target` 的 `input`——地址栏是
+  用户键入原文，前端原样转发给 Rust 解析（红线约束前端**构造**路径，不是转发
+  用户输入）。录包器不可用时该检查 skip；「过滤在后端」由过滤 spec 的 >窗口
+  夹具独立证明（见第 6 条 smoke）。
+- result.json 的 `ipc` 节：`recorder`（active/unavailable）、
+  `recorderUnavailableReason`、`invokeRecords`（扫过的请求数）与 `pathViolations`
+  （违规样本，含用例名 / 载荷位置 / 80 字符样本）。
+
+## 隔离模型与乱序验收（票 #173）
+
+- worker 级启一次应用；需要隔离目录的用例在夹具同卷造独立兄弟目录
+  （`ui-e2e-case-*`），用例内经地址栏导航到位、finally 导航回夹具并删除目录
+  （恢复失败仅 WARN，不是后续用例的前提——#279 口径）。
+- `--shuffle` 打乱用例顺序，`--repeat <n>` 全套连跑 n 轮；repeat>1 时用例名带
+  `#r<轮>` 后缀（截图 / trace / result 归因互不覆盖）。隔离验收口径：
+  `--shuffle --repeat 2` 两轮乱序连跑全绿。
 
 等待一律 `locator` / `expect.poll`，harness 内没有 sleep 式等待；session.ps1 中的
 `Start-Sleep` 只出现在带上限注释的孤儿清理与 CDP 就绪轮询里（perf-check 同口径）。
