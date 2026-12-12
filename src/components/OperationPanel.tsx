@@ -38,9 +38,14 @@ export function OperationPanel({
 }) {
   const { t } = useTranslation();
   const reduce = useShouldReduceMotion();
+  // 票 #138：目录复制的子项级失败逐条计入 failed，completed + failed 可能
+  // 超过 total，百分比夹持在 100 以内。
   const percent =
     operation.total > 0
-      ? Math.round(((operation.completed + operation.failed) / operation.total) * 100)
+      ? Math.min(
+          100,
+          Math.round(((operation.completed + operation.failed) / operation.total) * 100),
+        )
       : 0;
   const finished = !operation.canCancel;
   const visibleFailures = operation.failures.slice(0, MAX_VISIBLE_FAILURES);

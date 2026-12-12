@@ -682,3 +682,138 @@ fn expired_entry_handles_expire_before_copy_or_move_start() {
         assert_eq!(error.code, IpcErrorCode::NotFound);
     }
 }
+
+/// 票 #138：目录内一个子文件被独占打开（分享模式 0）——其余子文件照常落地，
+/// 失败清单列出该子项（层级名），目录按完成计数、终态部分完成。
+#[cfg(windows)]
+#[test]
+fn locked_child_inside_a_directory_is_skipped_and_listed() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let nested = source.join("大目录");
+    std::fs::create_dir_all(&nested).expect("嵌套目录");
+    std::fs::write(nested.join("可复制.txt"), b"ok").expect("普通子文件");
+    std::fs::write(nested.join("被占用.txt"), b"locked").expect("锁定子文件");
+
+    // 独占句柄（share_mode 0）让子文件的属性读取与复制都撞共享冲突。
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(nested.join("被占用.txt"))
+        .expect("独占打开子文件");
+
+    let mut item = entry("大目录", EntryKind::Directory, &source, &destination);
+    item.id = "locked-child-dir".to_owned();
+    let progress = run(
+        &dir,
+        "op-locked-child",
+        OperationKind::Copy,
+        &[item],
+        &AtomicBool::new(false),
+    );
+    drop(lock);
+
+    assert_eq!(progress.state, TransactionState::PartiallyCompleted);
+    assert_eq!(progress.completed, 1, "部分成功的目录仍按完成计数");
+    assert_eq!(progress.failed, 1, "子项级失败逐条计入 failed");
+    assert_eq!(progress.failures.len(), 1);
+    assert_eq!(
+        progress.failures[0].name, "大目录\\被占用.txt",
+        "失败名带目录层级"
+    );
+    assert_eq!(progress.failures[0].kind, FailureKind::FileLocked);
+    assert_eq!(
+        std::fs::read(destination.join("大目录").join("可复制.txt")).expect("其余子文件落地"),
+        b"ok"
+    );
+    assert!(
+        !destination.join("大目录").join("被占用.txt").exists(),
+        "失败子项不落地"
+    );
+}
+
+/// 票 #138：嵌套子目录部分成功时失败带完整层级名；全部子项失败的子目录
+/// 升级为自身一条失败（清理守卫删掉已建目标）；顶层其余子项照常落地。
+#[cfg(windows)]
+#[test]
+fn nested_child_failures_keep_hierarchy_and_collapse_all_failed_dirs() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir();
+    let (source, destination) = paths(&dir);
+    let nested = source.join("大目录");
+    // 全败子目录：唯一子文件被锁 → 升级为一条失败，目标子目录被清理。
+    let all_failed = nested.join("全败子目录");
+    // 部分成功子目录：一个被锁、一个能复制 → 层级名明细，目录本体落地。
+    let partial = nested.join("部分子目录");
+    std::fs::create_dir_all(&all_failed).expect("全败子目录");
+    std::fs::create_dir_all(&partial).expect("部分子目录");
+    std::fs::write(nested.join("顶层.txt"), b"top").expect("顶层子文件");
+    std::fs::write(all_failed.join("内层.txt"), b"locked").expect("全败子文件");
+    std::fs::write(partial.join("内层.txt"), b"locked").expect("部分子目录的锁定文件");
+    std::fs::write(partial.join("好的.txt"), b"fine").expect("部分子目录的正常文件");
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(all_failed.join("内层.txt"))
+        .expect("独占打开全败子文件");
+    let lock2 = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(partial.join("内层.txt"))
+        .expect("独占打开部分子文件");
+
+    let mut item = entry("大目录", EntryKind::Directory, &source, &destination);
+    item.id = "nested-locked-dir".to_owned();
+    let progress = run(
+        &dir,
+        "op-nested-locked",
+        OperationKind::Copy,
+        &[item],
+        &AtomicBool::new(false),
+    );
+    drop(lock);
+    drop(lock2);
+
+    assert_eq!(progress.state, TransactionState::PartiallyCompleted);
+    assert_eq!(progress.completed, 1, "顶层目录部分成功，按完成计数");
+    assert_eq!(progress.failed, 2, "两个子项级失败");
+    assert_eq!(progress.failures.len(), 2);
+    let names: Vec<&str> = progress
+        .failures
+        .iter()
+        .map(|failure| failure.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"大目录\\全败子目录"),
+        "全败子目录折叠为自身一条失败：{names:?}"
+    );
+    assert!(
+        names.contains(&"大目录\\部分子目录\\内层.txt"),
+        "部分成功子目录的失败带完整层级名：{names:?}"
+    );
+    for failure in &progress.failures {
+        assert_eq!(failure.kind, FailureKind::FileLocked);
+    }
+    assert_eq!(
+        std::fs::read(destination.join("大目录").join("顶层.txt")).expect("顶层子文件落地"),
+        b"top"
+    );
+    assert_eq!(
+        std::fs::read(
+            destination
+                .join("大目录")
+                .join("部分子目录")
+                .join("好的.txt")
+        )
+        .expect("部分成功子目录的内容落地"),
+        b"fine"
+    );
+    assert!(
+        !destination.join("大目录").join("全败子目录").exists(),
+        "全部子项失败的子目录被清理守卫删除"
+    );
+}
