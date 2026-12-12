@@ -1,4 +1,4 @@
-# UI 真机验证 harness（票 #171；功能夹具 / 隔离 / 红线机器断言见票 #173）
+# UI 真机验证 harness（票 #171；功能夹具 / 隔离 / 红线机器断言见票 #173；CI 与 flake 闭环见票 #174）
 
 把 #93 / #103 时期 `.scratch/cdp.mjs`、`interact.mjs` 的一次性探针升格为常驻 harness：
 用 Playwright 官方 `chromium.connectOverCDP` 连真 WebView2，验证真渲染、真滚动、
@@ -36,6 +36,8 @@ pnpm test:ui -- --build            # 强制重建后再跑
 pnpm test:ui -- --build-port 9333  # 重建时偏好端口；被占则自动另挑
 pnpm test:ui -- --fixture D:\fixtures\typical-1000
 pnpm test:ui -- --shuffle --repeat 2   # 乱序两轮隔离验收（票 #173）
+pnpm test:ui -- --retry 1          # 失败用例原位重试一次；转绿记 flaky（票 #174）
+node tools/ui-e2e/ci-ticket.mjs --self-test   # flake 判定链路自检（不触网络）
 pnpm test:ui:verify                # 契约自检：不启应用，任意环境可跑
 ```
 
@@ -125,9 +127,26 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
 等待一律 `locator` / `expect.poll`，harness 内没有 sleep 式等待；session.ps1 中的
 `Start-Sleep` 只出现在带上限注释的孤儿清理与 CDP 就绪轮询里（perf-check 同口径）。
 
+## CI 与 flake 自动闭环（票 #174）
+
+- ci.yml `ui-e2e` job（先非 required，提 required 归票 #176 拍板）：windows-latest
+  真启应用，connectOverCDP 连自带 WebView2，**不下载任何浏览器**；workers=1 串行；
+  不含量化性能 / fps / 像素断言（ADR-0005/0006 口径不变）。完整口径见
+  `docs/ci-gates.md` §9。
+- `--retry <n>`：失败用例**原位重试**（同一应用、同一用例直接重跑）。转绿记
+  `status=flaky`——不判红（verdict 增 `flaky` 数组，与 smoke 失败集分离，均不进
+  退出码）；重试仍败才是 fail。失败证据：首败用规范名（`<case>.png` /
+  `<case>-trace.zip`，flaky 时它就是首败现场），重试后再败带 `#a<次>` 后缀保留；
+  trace 停后自动重启，重试与后续用例仍有自己的 trace。
+- `ci-ticket.mjs`：读 result.json 的 flaky 条目自动开 / 追 GitHub 跟踪票
+  （标题 `ui-e2e flake: <用例>`，同用例重复观测追加评论不开新票；一次 >3 条并成
+  汇总票），人只定优先级。CI 里每次跑先 `--self-test` 演练判定链路（不触网络、
+  不启应用）；本地检到 flaky 默认拒绝自动开票，`--dry-run` 只打印载荷。
+
 ## 退出码与产物
 
-`0` 通过 / `1` smoke 红 / `2` 测量失败（锁屏、启动失败、CDP 不可用；session 的
+`0` 通过（含 flaky：重试转绿按通过计，warnings 留痕）/ `1` smoke 红 / `2` 测量
+失败（锁屏、启动失败、CDP 不可用；session 的
 夹具不可用 exit 3 也映射为 2）。json reporter 落 `result.json`，含每条 smoke 的
 状态、耗时、错误信息与告警；失败同时留 `<case>.png` 截图和 `<case>-trace.zip`。
 成功时留全量 `trace.zip`。`session.json` 记 exe / 夹具 / pid / 端口，便于复现。
@@ -142,5 +161,8 @@ CDP 就绪后校验监听进程命令行带 `com.buddyx.app`。publish 二进制
 
 ## 人工项
 
-解锁前台会话连绿 3 轮、锁屏下 exit 2 不出数，需在有桌面会话的机器上手跑；
-CI / 无人值守环境不伪造这两项结果。
+- 功能全量套自票 #174 起在 CI `ui-e2e` job 真跑（真 WebView2，runner 实证 exit 0
+  全 pass），不再依赖「解锁本机守前台」；本地 `pnpm test:ui` 仍可用，但非合并前置。
+- 仍属人工（agent 不代跑）：`pnpm perf:check` / `pnpm perf:fps` 需解锁、窗口可见的
+  前台会话（ADR-0006：锁屏下 session 直接 exit 2 不出数，数字无效）；#171 时代的
+  「前台连绿 3 轮 / 锁屏 exit 2」验收结论以当期手工记录为准，CI 不伪造。

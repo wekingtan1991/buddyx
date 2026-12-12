@@ -146,6 +146,9 @@ const HELP = [
   "  --shuffle               用例顺序随机打乱（票 #173 隔离验收：乱序仍绿=互不污染）",
   "  --repeat <n>            全套用例连跑 n 轮（n≥1，配 --shuffle 做乱序多轮验收）；",
   "                          repeat>1 时用例名带 #r<轮> 后缀，便于按轮归因",
+  "  --retry <n>             失败用例原位重试 n 次（票 #174 CI 防 flake，0..=3，默认 0）；",
+  "                          重试转绿记 flaky（不判红，ci-ticket.mjs 自动开跟踪票）；",
+  "                          重试仍败判 fail（首败证据用规范名，重试后再败带 #a<次> 后缀）",
   "",
   "调试口端口在构建期由 build-cdp-bin.mjs 用 tauri --config 烘焙进测试二进制，",
   "运行时从 manifest 读取；端口被占会明确拒绝，绝不盲连他人实例（9222 永久跳过）。",
@@ -165,6 +168,7 @@ function parseArgs(argv) {
     fpsMode: "off",
     shuffle: false,
     repeat: 1,
+    retry: 0,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -196,6 +200,18 @@ function parseArgs(argv) {
       }
       index += 1;
       options.repeat = repeat;
+      continue;
+    }
+    if (flag === "--retry") {
+      if (!value || value.startsWith("--")) {
+        throw new Error(`${flag} 缺少取值`);
+      }
+      const retry = Number(value);
+      if (!Number.isInteger(retry) || retry < 0 || retry > 3) {
+        throw new Error(`--retry 需要整数 0..=3，收到：${value}`);
+      }
+      index += 1;
+      options.retry = retry;
       continue;
     }
     if (["--artifacts", "--result-json", "--fixture", "--build-port"].includes(flag)) {
@@ -1144,6 +1160,8 @@ const FPS_CHECK_NAME = "fps-scroll-1000";
  */
 function deriveVerdict(runs, fpsMode) {
   const smoke = runs.filter((run) => run.name !== FPS_CHECK_NAME && run.status === "fail");
+  // 票 #174：flaky（重试转绿）不进失败集、不影响任何模式的退出码，只汇总留痕。
+  const flaky = runs.filter((run) => run.name !== FPS_CHECK_NAME && run.status === "flaky");
   const fpsRun = runs.find((run) => run.name === FPS_CHECK_NAME) ?? null;
   const hasData = Boolean(fpsRun && fpsRun.fps && fpsRun.fps.frames >= MIN_CREDIBLE_FRAMES);
 
@@ -1152,6 +1170,7 @@ function deriveVerdict(runs, fpsMode) {
       mode: fpsMode,
       observation: fpsRun?.status ?? "not-run",
       smoke: smoke.map((run) => run.name),
+      flaky: flaky.map((run) => run.name),
       basis: "any-failure-red",
       exitCode: runs.some((run) => run.status === "fail") ? EXIT_RED : EXIT_OK,
     };
@@ -1161,6 +1180,7 @@ function deriveVerdict(runs, fpsMode) {
     mode: fpsMode,
     observation: hasData ? "data-produced" : "no-data",
     smoke: smoke.map((run) => run.name),
+    flaky: flaky.map((run) => run.name),
     basis: "observation-only",
     // 无数据 = 量尺没出数（测量失败），仍红；只有 smoke 红不再拖垮观测。
     exitCode: hasData ? EXIT_OK : EXIT_RED,
@@ -1232,54 +1252,97 @@ async function runChecks(options, sessionInfo, result) {
       }
     }
 
+    // 失败证据落盘（截图 + trace 若在录）。重试前的失败带 #a<次> 后缀保留为 flake
+    // 证据；final fail 沿用原无后缀名（既有归因文件名口径不变）。trace 停了就重启，
+    // 重试 / 后续用例仍有自己的 trace（重启失败降级仅截图，同初始口径）。
+    const captureFailureEvidence = async (evidenceName) => {
+      const screenshot = join(options.artifacts, `${evidenceName}.png`);
+      try {
+        await page.screenshot({ path: screenshot });
+        result.artifacts.screenshots.push(screenshot);
+      } catch (shotError) {
+        result.warnings.push(`失败截图落盘失败：${shotError.message}`);
+      }
+      if (tracingStarted) {
+        const trace = join(options.artifacts, `${evidenceName}-trace.zip`);
+        try {
+          await context.tracing.stop({ path: trace });
+          tracingStarted = false;
+          result.artifacts.trace = trace;
+        } catch (traceError) {
+          result.warnings.push(`失败 trace 落盘失败：${traceError.message}`);
+        }
+      }
+      if (!tracingStarted) {
+        try {
+          await context.tracing.start({
+            screenshots: true,
+            snapshots: true,
+            title: "buddyx-ui-e2e",
+          });
+          tracingStarted = true;
+        } catch (restartError) {
+          result.warnings.push(`trace 重启失败（降级为仅截图）：${restartError.message}`);
+        }
+      }
+    };
+
+    // 票 #174：失败用例原位重试（--retry）。重试转绿记 status=flaky——不判红，由
+    // ci-ticket.mjs 自动开 / 追跟踪票（flake 不挡合并，但每次留痕可追）；重试仍败
+    // 才是 fail。skip 是中性结果（票 #173 @local），不参与重试。durationMs 为含
+    // 重试的累计耗时。
     for (const smoke of plan) {
       const startedAt = Date.now();
-      try {
-        await smoke.run(page, sessionInfo);
-        result.checks.push({
-          name: smoke.name,
-          status: "pass",
-          durationMs: Date.now() - startedAt,
-        });
-      } catch (error) {
-        if (error instanceof SkipCheck) {
-          // 票 #173：skip 是中性结果（@local 用例缺环境），不判红，留痕 warnings。
-          const reason = error instanceof Error ? error.message : String(error);
-          result.checks.push({
+      let attempt = 0;
+      let entry = null;
+      let firstFailureError = null;
+      while (entry === null) {
+        attempt += 1;
+        try {
+          await smoke.run(page, sessionInfo);
+          entry = {
             name: smoke.name,
-            status: "skip",
+            status: attempt > 1 ? "flaky" : "pass",
             durationMs: Date.now() - startedAt,
-            skipReason: reason,
-          });
-          result.warnings.push(`${smoke.name} 跳过：${reason}`);
-        } else {
-          result.checks.push({
-            name: smoke.name,
-            status: "fail",
-            durationMs: Date.now() - startedAt,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          const screenshot = join(options.artifacts, `${smoke.name}.png`);
-          try {
-            await page.screenshot({ path: screenshot });
-            result.artifacts.screenshots.push(screenshot);
-          } catch (shotError) {
-            result.warnings.push(`失败截图落盘失败：${shotError.message}`);
+            attempts: attempt,
+          };
+          if (firstFailureError !== null) {
+            entry.error = firstFailureError;
           }
-          if (tracingStarted) {
-            const trace = join(options.artifacts, `${smoke.name}-trace.zip`);
-            try {
-              await context.tracing.stop({ path: trace });
-              tracingStarted = false;
-              result.artifacts.trace = trace;
-            } catch (traceError) {
-              result.warnings.push(`失败 trace 落盘失败：${traceError.message}`);
+        } catch (error) {
+          if (error instanceof SkipCheck) {
+            const reason = error instanceof Error ? error.message : String(error);
+            entry = {
+              name: smoke.name,
+              status: "skip",
+              durationMs: Date.now() - startedAt,
+              skipReason: reason,
+            };
+            result.warnings.push(`${smoke.name} 跳过：${reason}`);
+          } else {
+            const message = error instanceof Error ? error.message : String(error);
+            firstFailureError ??= message;
+            const evidenceName = attempt > 1 ? `${smoke.name}#a${attempt - 1}` : smoke.name;
+            await captureFailureEvidence(evidenceName);
+            if (attempt <= options.retry) {
+              result.warnings.push(
+                `${smoke.name} 第 ${attempt} 次失败，原位重试（--retry ${options.retry}）：${message.split("\n")[0]}`,
+              );
+              continue;
             }
+            entry = {
+              name: smoke.name,
+              status: "fail",
+              durationMs: Date.now() - startedAt,
+              attempts: attempt,
+              error: message,
+            };
           }
+        } finally {
+          await scanAndDrain(smoke.name);
         }
-      } finally {
-        await scanAndDrain(smoke.name);
       }
+      result.checks.push(entry);
     }
 
     // 票 #245：帧率探针独立于 smoke —— gate 模式超预算判红（pnpm perf:fps），
@@ -1392,14 +1455,17 @@ function finish(result, options, code) {
       mode: options.fpsMode,
       observation: "not-measured",
       smoke: [],
+      flaky: [],
       basis: "measurement-failed",
       exitCode: code,
     };
   }
   if (!result.reason) {
-    const { observation, smoke } = result.verdict;
+    const { observation, smoke, flaky } = result.verdict;
     if (code === EXIT_OK && smoke.length > 0) {
       result.reason = `观测数据已产出，smoke 失败 ${smoke.length} 项（观测模式不判红）`;
+    } else if (code === EXIT_OK && flaky.length > 0) {
+      result.reason = `全部 smoke 通过（${flaky.length} 项 flaky 重试转绿，ci-ticket 自动开跟踪票）`;
     } else if (code === EXIT_OK) {
       result.reason = "全部 smoke 通过";
     } else if (observation === "no-data") {
@@ -1410,8 +1476,8 @@ function finish(result, options, code) {
   }
   writeJson(options.resultJson, result);
   const summary = result.checks.map((check) => `${check.name}=${check.status}`).join(" ");
-  const { basis, observation, smoke } = result.verdict;
-  const verdictTag = `verdict=${basis}/obs=${observation}/smoke=[${smoke.join(",")}]`;
+  const { basis, observation, smoke, flaky } = result.verdict;
+  const verdictTag = `verdict=${basis}/obs=${observation}/smoke=[${smoke.join(",")}]/flaky=[${flaky.join(",")}]`;
   process.stdout.write(
     `[ui-e2e] exit=${code} ${summary} ${verdictTag} result=${options.resultJson}\n`,
   );

@@ -326,3 +326,31 @@ pnpm tauri build --ci   # 需 TAURI_SIGNING_PRIVATE_KEY
 ```
 
 发布链**不替代** PR 的四道 required checks；tag 只能打在四道全绿的 main 上。发布链也不降低 / 不绕过性能门禁。
+
+## 9. UI 真机验证（ci-e2e job，票 #174）
+
+`ui-e2e` job（ci.yml）：功能 UI E2E 全量套在 windows-latest 真跑——harness 经
+`chromium.connectOverCDP` 连应用自带 WebView2，**不下载任何浏览器**（job 里没有
+`playwright install`，也不需要）。与 fps-observe 同一构建链：先发布形态、再烘焙
+CDP 测试二进制（调试口构建期注入，发布二进制零改动）。
+
+- **先非 required**：跑稳后再议提 required（归票 #176 拍板），不阻塞合并。
+- **无量化性能 / fps / 像素断言**：ADR-0005 / ADR-0006 口径不变，帧率仍归
+  fps-observe（观测）与本地 `pnpm perf:fps`（硬门禁）。
+- **workers=1 串行**：harness 单实例逐用例执行。真回收站 IFileOperation 并发
+  S_OK 却不删除的先例见 §7，cargo 侧测试本就串行互斥，这里沿用同一纪律。
+- **机器可读判定**：result.json（checks[]，status = pass / fail / skip / flaky）
+  - 退出码 0 / 1 / 2。dispatcher 与实现 agent 按码分支，不读散文。
+- **flake 自动闭环**：harness `--retry 1` 对失败用例**原位重试一次**（同一应用、
+  同一用例、直接重跑）。转绿记 `status=flaky`——**不判红**，`ci-ticket.mjs`
+  自动开 / 追跟踪票（标题 `ui-e2e flake: <用例>`，重复观测追加评论不去重开票，
+  一次跑 flake 超过 3 条并一张汇总票）；人只定优先级。重试仍败才是 fail 判红，
+  trace + 截图随 artifact 上传。判定链路本身每跑先 `--self-test` 演练（不触
+  网络）；本地想看载荷用 `--dry-run`，本地检出 flaky 不加开关直接拒绝开票。
+- **耗时口径**：≤5min 指 **E2E suite 阶段**（PR #318 同构 run 实测 ~16s，7 用例
+  全 pass）；job 总时长由两道 tauri 构建主导，随 rust-cache 命中浮动（热缓存
+  实测 ~8min，冷缓存更久），超时兜底 45min。缓存差异如实记录，不拿构建时长
+  冒充 suite 时长。
+- **本地**：`pnpm test:ui` 仍可用（含 `--retry`），但 UI E2E 不再是合并前置的
+  人工项——「解锁本机守前台」从功能验证路径移除，本地只留 perf 敏感项
+  （perf:check / perf:fps，ADR-0006）。

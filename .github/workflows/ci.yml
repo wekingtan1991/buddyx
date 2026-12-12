@@ -229,3 +229,65 @@ jobs:
             fps-observe/result.json
           if-no-files-found: ignore
           retention-days: 14
+
+  # 票 #174：功能 UI E2E 全量套上 CI（connectOverCDP 连真 WebView2，不下载任何浏览器）。
+  # 先非 required 跑稳，提 required 归 #176 拍板；不含量化性能 / fps / 像素断言
+  # （ADR-0005/0006 口径不变）。失败用例原位重试一次：转绿记 flaky 不判红，由
+  # ci-ticket.mjs 自动开 / 追跟踪票（人只定优先级）；重试仍败判红并留 trace + 截图。
+  # workers=1：harness 单实例串行（真回收站 IFileOperation 并发不删的先例，ci-gates §7）。
+  ui-e2e:
+    name: ui-e2e
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # 同 fps-observe：先出发布形态作还原源，再烘焙 CDP 测试二进制（调试口构建期注入）
+      - run: pnpm tauri build --no-bundle
+      - run: node tools/ui-e2e/build-cdp-bin.mjs
+
+      # flake 判定链路自测（秒级，不启应用、不触网络）：链路坏了当场红，不等真 flake
+      - name: ci-ticket 判定链路自测（#174）
+        run: node tools/ui-e2e/ci-ticket.mjs --self-test
+
+      # 典型夹具缺省就地生成；large 用例无环境自动 skip（票 #173 口径）
+      - name: UI 功能 E2E（真 WebView2，失败原位重试一次）
+        run: node tools/ui-e2e/harness.mjs --retry 1 --artifacts ui-e2e
+
+      - name: flake 自动跟踪票（#174）
+        if: always() && hashFiles('ui-e2e/result.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node tools/ui-e2e/ci-ticket.mjs --result ui-e2e/result.json --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --sha "${{ github.sha }}"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-e2e-result
+          path: |
+            ui-e2e/result.json
+            ui-e2e/*.png
+            ui-e2e/*trace*.zip
+          if-no-files-found: ignore
+          retention-days: 14
