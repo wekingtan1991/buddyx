@@ -23,8 +23,11 @@ export default tseslint.config(
       "src-tauri/gen/**",
       "src-tauri/icons/**",
       ".scratch/**",
-      // Agent 会话的一次性脚本目录（与 .scratch 同义），不入库也不参与 lint
+      // Agent 会话的一次性脚本目录（与 .scratch 同义），不入库也不参与 lint；
+      // .box-agent/** 是平台 agent 的台账目录。三者口径见 AGENTS.md「临时文件纪律」，
+      // 本清单与 .gitignore、.prettierignore 三处必须同步（票 #218）。
       ".box-agent-scratch/**",
+      ".box-agent/**",
       // 独立的设计稿原型（不在应用构建图里），避免全仓 lint 被它拖红
       "design-lab/**",
     ],

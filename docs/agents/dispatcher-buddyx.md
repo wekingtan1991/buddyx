@@ -31,11 +31,23 @@
 - 用户中途要换配置：更新本场会话配置，之后新派的 worker 用新配置；已派出的在途会话不追溯。
 - 2026-12-04 定的「worker 统一 GLM-5.3-Flash」策略已废止（2026-12-07 用户改：不同 agent 用不同 model，会话开头从列表选一次、无默认值，上下文 / 推理顶格）。
 
+## 收口清理（每票必做，票 #218）
+
+机制层第 7 条「收口即清理」在本项目的口径。合并后、留 issue comment 前按序跑：
+
+1. `git status --porcelain` 应干净。出现未跟踪条目先判来源：本轮造的就删，不明来源先查，**别留着过夜**。
+2. 删本轮 `.scratch/<票号>-*` 与一次性 payload / 日志 / 截图。`.scratch/ui-e2e` 是常驻 CDP 构建缓存（harness 复用 + release exe 备份还原），**不是**一次性产物，别删。
+3. 跑 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/dev/clean-temp.ps1`（dry-run）核销仓库外残留：各盘 `BuddyX-update-smoke`、盘根 `perf-fixture-*` / `buddyx-perf-fixtures`、TEMP 下 `buddyx-*`。确认清单无误再加 `-Apply`。
+   可重建缓存（`.scratch/cargo-target*`、`%LOCALAPPDATA%\BuddyX\perf-fixtures\*`）默认不动，要清才给 `-OlderThanDays N`；跑着构建 / harness 时它们会被占用检测跳过，属正常。
+4. 手工造的临时物（冒烟夹具、评测目录）按报告里列的**全路径清单**逐条核销——凭记忆逐处删就是 2026-12-08 留下 6 GB 的原因。
+5. 工具报「删除失败」不许静默放过：人工复核后用文件资源管理器处理，结果写进该票的收口 comment。
+6. 口径唯一来源是 `AGENTS.md`「临时文件纪律」；本节只写本项目怎么做，不重复规则。
+
 ## 本机注意事项
 
 - gh 用完整路径 `"C:\Program Files\GitHub CLI\gh.exe"`。
 - shell 是 cmd：命令行里不放中文和含 `|` 的 jq；中文正文 / 标题走文件 + Node 生成 payload + `gh api --input`（详细做法见项目记忆）。
-- 根目录散落的 `buddyx-p*.png` / `design-lab-*.png` 是其他会话的私测截图，勿提交勿删。
+- 仓库根**不许散落文件**（票 #218 已清空历史截图）。再看到 `*.png` / payload / 日志落在根上，按 `AGENTS.md`「临时文件纪律」处理：先查明是哪次会话造的，再收进 `.scratch/` 或删掉，别留在根上。
 - 项目状态记忆按 ⑨⑩⑪ 递增小节由各会话追加自己的记录，不改他人小节；**队列行只有 PM 会话改写**，worker 收口只在自己小节留一行指针。
 
 ## ZCode 桌面会话工具机制（换环境替换本节）

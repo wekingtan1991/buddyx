@@ -14,11 +14,15 @@ src-tauri/icons/
 # 契约快照按字节比对，格式由 serde_json::to_string_pretty 决定，禁止 Prettier 改写
 src-tauri/tests/fixtures/
 
-# 一次性脚本与发布 payload
+# 一次性脚本与发布 payload（口径见 AGENTS.md「临时文件纪律」）
+# 本清单与 .gitignore、eslint.config.js 三处必须同步（票 #218）。
 .scratch/
 
-# Agent 会话的一次性脚本目录（与 .scratch 同义，eslint.config.js 已同等忽略）
+# Agent 会话的一次性脚本目录（与 .scratch 同义）
 .box-agent-scratch/
+
+# 平台 agent 产物（Artifact 台账 + 任务注册表），不入库也不格式化
+.box-agent/
 
 # 独立设计稿原型（不在应用构建图里）
 design-lab/
