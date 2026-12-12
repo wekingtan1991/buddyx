@@ -44,6 +44,46 @@ const labels = (key) => {
 };
 const nameOr = (values) => new RegExp(`^(${values.map(escapeRegex).join("|")})$`);
 
+// 地址栏草稿是否处于「整段被选中」——focus/select effect 落地的可观察判据。
+const addressFullySelected = (input) =>
+  input.selectionStart === 0 && input.selectionEnd === input.value.length && input.value.length > 0;
+
+/**
+ * 票 #279：地址栏导航的输入段——Ctrl+L → 等全选落地 → insertText → 校验草稿 → Enter。
+ *
+ * AddressBar 的 focus()+select() 由 React effect 异步落地（AddressBar.tsx:42-47）。
+ * 旧 smoke 在 textbox 可见后立即 insertText，与 select() 赛跑：select 晚到时路径被
+ * 插到原文本尾部，提交成错误目录，CI 因此出现「本地磁盘 (C:)」等面包屑不达 WARN。
+ * 这里把「全选已落地」变成输入前的确定性前提，并在 Enter 前校验草稿逐字等于目标——
+ * 消除竞态而非靠重试碰运气。到达断言由调用方做（面包屑 / 栏头，各自语义不同）。
+ */
+async function submitAddressBarPath(page, session, dir) {
+  const key = async (keyDef) => {
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...keyDef });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyDef });
+  };
+  await key({
+    key: "l",
+    code: "KeyL",
+    windowsVirtualKeyCode: 76,
+    nativeVirtualKeyCode: 76,
+    modifiers: 2,
+  });
+  const addressInput = page.getByRole("textbox", {
+    name: nameOr(labels("browser.address.edit")),
+  });
+  await expect(addressInput).toBeVisible({ timeout: 15000 });
+  await expect
+    .poll(() => addressInput.evaluate(addressFullySelected), {
+      timeout: 10000,
+      message: "地址栏未进入全选编辑态（focus/select effect 未落地）",
+    })
+    .toBe(true);
+  await session.send("Input.insertText", { text: dir });
+  await expect(addressInput).toHaveValue(dir, { timeout: 10000 });
+  await key({ key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+}
+
 const HELP = [
   "用法：node tools/ui-e2e/harness.mjs [选项]",
   "  --artifacts <dir>       trace / 截图 / session.json / result.json 输出目录",
@@ -58,6 +98,8 @@ const HELP = [
   "调试口端口在构建期由 build-cdp-bin.mjs 用 tauri --config 烘焙进测试二进制，",
   "运行时从 manifest 读取；端口被占会明确拒绝，绝不盲连他人实例（9222 永久跳过）。",
   "退出码：0 通过 / 1 smoke 失败 / 2 测量失败（锁屏、启动失败、CDP 不可用、端口被占）。",
+  "判读口径（票 #279）：observe 模式退出码只看观测本体是否产出可信数据，smoke 失败",
+  "  聚合进 result.verdict.smoke 并写 WARN、不判红；gate/off 模式维持任一失败判红。",
   "必须在解锁、窗口可见的前台会话运行；锁屏下 session.ps1 直接 exit 2，不出数。",
 ].join("\n");
 
@@ -298,6 +340,20 @@ async function smokePaneDrag(page, sessionInfo) {
   const ctrlKey = (keyDef) => key({ ...keyDef, modifiers: 2 });
 
   try {
+    // 票 #279 前置隔离：本 smoke 自己保证起点在夹具目录，不依赖前一个 row-enter
+    // smoke 的 finally 回导航（组合时序下它会超时，留下「停在 enter-target / C: 根」
+    // 的现场，令本 smoke 的「起点是夹具」前提崩塌）。显式聚焦第 1 栏后稳健导航。
+    const firstList = page.locator('[role="listbox"]').first();
+    await firstList.focus();
+    await submitAddressBarPath(page, session, fixtureDir);
+    const location = page.locator('[aria-current="location"]').first();
+    await expect
+      .poll(() => location.textContent(), {
+        timeout: 15000,
+        message: "pane-drag 前置导航未回到夹具目录",
+      })
+      .toContain(fixtureDir.split(/[\\/]/).pop());
+
     // 目录列表按 aria-label 定位，避免命中侧栏等其他 listbox。
     const fileLists = () =>
       page.getByRole("listbox", { name: nameOr(labels("browser.list.label")) });
@@ -343,14 +399,8 @@ async function smokePaneDrag(page, sessionInfo) {
       })
       .toMatch(new RegExp(labels("browser.panes.active").map(escapeRegex).join("|")));
 
-    // 第 2 栏经地址栏跳到空目标目录：Ctrl+L → 编辑态 → 全选被 insertText 覆盖 → Enter。
-    await ctrlKey({ key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 });
-    const addressInput = page.getByRole("textbox", {
-      name: nameOr(labels("browser.address.edit")),
-    });
-    await expect(addressInput).toBeVisible({ timeout: 15000 });
-    await session.send("Input.insertText", { text: targetDir });
-    await key({ key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    // 第 2 栏经地址栏跳到空目标目录（共享导航输入段，含全选落地校验）。
+    await submitAddressBarPath(page, session, targetDir);
     await expect
       .poll(() => pane2Header.textContent(), { timeout: 15000, message: "第 2 栏未跳到目标目录" })
       .toContain("ui-e2e-drag-target");
@@ -437,7 +487,8 @@ async function smokePaneDrag(page, sessionInfo) {
  * 2. 滚走再滚回，同一 `data-entry-index` 的行**不许**再带 `row-enter`
  *    —— 已见集合拦住重播（#243 语义原样保留）；
  *
- * finally 导航回夹具（保住后续 pane-drag smoke 的前提）并清掉临时目录。
+ * finally 尽力导航回夹具并清掉临时目录——票 #279 起这只是清理，pane-drag
+ * 已自建前置导航，不再依赖本步骤的成功。
  */
 const ROW_ENTER_TARGET_FILES = 300; // 足够滚出视口（滚 2000px ≈ 50+ 行），又不拖慢准备
 
@@ -455,21 +506,7 @@ async function smokeRowEnterNoReplay(page, sessionInfo) {
   }
 
   const session = await page.context().newCDPSession(page);
-  const key = async (keyDef) => {
-    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...keyDef });
-    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyDef });
-  };
-  const ctrlKey = (keyDef) => key({ ...keyDef, modifiers: 2 });
-  // Ctrl+L → 编辑态 → insertText 覆盖 → Enter（与 pane-drag smoke 同款地址栏链路）。
-  const navigateTo = async (dir) => {
-    await ctrlKey({ key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 });
-    const addressInput = page.getByRole("textbox", {
-      name: nameOr(labels("browser.address.edit")),
-    });
-    await expect(addressInput).toBeVisible({ timeout: 15000 });
-    await session.send("Input.insertText", { text: dir });
-    await key({ key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  };
+  const navigateTo = (dir) => submitAddressBarPath(page, session, dir);
 
   const listbox = page.locator('[role="listbox"]').first();
   const firstRow = () => listbox.locator('[role="option"][data-entry-index]').first();
@@ -512,9 +549,9 @@ async function smokeRowEnterNoReplay(page, sessionInfo) {
       })
       .not.toContain("row-enter");
   } finally {
-    // 回夹具（必须先于 detach：restore 仍走 CDP 键盘 / insertText 链路）。
-    // pane-drag smoke 假定起点是夹具目录，这里尽力恢复，失败只留痕
-    // （pane-drag 会因前提不成立而红，留痕能区分「恢复失败」和「拖拽回归」）。
+    // 回夹具（必须先于 detach：导航仍走 CDP 键盘 / insertText 链路）。
+    // 票 #279 起本步骤是尽力清理，不再是 pane-drag 的前提——那个 smoke 已自己
+    // 导航回夹具。失败只留 WARN，供排障区分「清理失败」与「拖拽回归」。
     try {
       await navigateTo(fixtureDir);
       const location = page.locator('[aria-current="location"]').first();
@@ -526,7 +563,7 @@ async function smokeRowEnterNoReplay(page, sessionInfo) {
         .toContain(fixtureDir.split(/[\\/]/).pop());
     } catch (error) {
       process.stdout.write(
-        `[ui-e2e] WARN row-enter 未能回到夹具目录（影响后续 smoke 前提）：${
+        `[ui-e2e] WARN row-enter 未能回到夹具目录（尽力清理失败，非后续 smoke 前提）：${
           error instanceof Error ? error.message : String(error)
         }\n`,
       );
@@ -553,6 +590,7 @@ const FPS_MAX_PERIOD_MS = 25; // >25ms（<40Hz）视为标定不可信
 const FPS_FALLBACK_PERIOD_MS = 1000 / 60; // 标定不可信时按 60Hz 兜底
 const FPS_SAMPLE_MS = 2500;
 const FPS_WHEEL_STEP = 400;
+const MIN_CREDIBLE_FRAMES = 50; // 采样下限：低于此数视同未产出（探针与判读共用）
 
 async function calibrateVsyncPeriod(page) {
   return page.evaluate(
@@ -649,7 +687,7 @@ async function fpsScrollProbe(page) {
   }
 
   const stats = await sampling;
-  if (!stats || stats.frames < 50) {
+  if (!stats || stats.frames < MIN_CREDIBLE_FRAMES) {
     throw new Error(`帧率采样不足（${stats ? stats.frames : 0} 帧），数据不可信`);
   }
   return { ...stats, refreshHz, budgetMs, vsyncCalibration: calibration };
@@ -662,6 +700,43 @@ const SMOKES = [
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
 ];
+
+const FPS_CHECK_NAME = "fps-scroll-1000";
+
+/**
+ * 票 #279：观测本体与 smoke 判读分离。
+ *
+ * 观测 job 的职责是产出帧率数据，不是给 smoke 当门禁。旧实现用 checks.some(fail)
+ * 一刀切——fps-scroll-1000 已 pass、只因 pane-drag 在组合时序下失败就 exit=1，
+ * 观测数据形同虚设。分离口径：
+ * - observe：退出码只看观测本体是否产出可信数据；smoke 失败聚合进 verdict.smoke，
+ *   写 WARN 留痕但不判红（#264/#265 已覆盖 smoke 单独运行形态，组合残留另案）。
+ * - gate / off：保持原语义，任何失败判红（本地硬门禁不放松）。
+ */
+function deriveVerdict(runs, fpsMode) {
+  const smoke = runs.filter((run) => run.name !== FPS_CHECK_NAME && run.status === "fail");
+  const fpsRun = runs.find((run) => run.name === FPS_CHECK_NAME) ?? null;
+  const hasData = Boolean(fpsRun && fpsRun.fps && fpsRun.fps.frames >= MIN_CREDIBLE_FRAMES);
+
+  if (fpsMode !== "observe") {
+    return {
+      mode: fpsMode,
+      observation: fpsRun?.status ?? "not-run",
+      smoke: smoke.map((run) => run.name),
+      basis: "any-failure-red",
+      exitCode: runs.some((run) => run.status === "fail") ? EXIT_RED : EXIT_OK,
+    };
+  }
+
+  return {
+    mode: fpsMode,
+    observation: hasData ? "data-produced" : "no-data",
+    smoke: smoke.map((run) => run.name),
+    basis: "observation-only",
+    // 无数据 = 量尺没出数（测量失败），仍红；只有 smoke 红不再拖垮观测。
+    exitCode: hasData ? EXIT_OK : EXIT_RED,
+  };
+}
 
 async function runChecks(options, sessionInfo, result) {
   let browser;
@@ -725,7 +800,7 @@ async function runChecks(options, sessionInfo, result) {
     // observe 模式只把数字与警告写进 result.json（CI 观测 job），不影响退出码。
     if (options.fpsMode !== "off") {
       const startedAt = Date.now();
-      const entry = { name: "fps-scroll-1000", status: "pass", durationMs: 0, fps: null };
+      const entry = { name: FPS_CHECK_NAME, status: "pass", durationMs: 0, fps: null };
       try {
         const stats = await fpsScrollProbe(page);
         const ok = stats.p95Ms <= stats.budgetMs;
@@ -776,19 +851,49 @@ async function runChecks(options, sessionInfo, result) {
     }
   }
 
-  const failed = result.checks.some((check) => check.status === "fail");
-  return failed ? EXIT_RED : EXIT_OK;
+  const verdict = deriveVerdict(result.checks, options.fpsMode);
+  result.verdict = verdict;
+  if (verdict.mode === "observe" && verdict.smoke.length > 0) {
+    result.warnings.push(
+      `观测模式下 smoke 失败不判红（判读口径 observation-only）：${verdict.smoke.join(", ")}`,
+    );
+  }
+  return verdict.exitCode;
 }
 
 function finish(result, options, code) {
   result.exitCode = code;
   result.finishedAt = new Date().toISOString();
+  // 测量失败（exit 2）走的是 runChecks 之前的早退路径，没有 verdict——补一个如实标注，
+  // 避免 result.json 在量尺失效时看起来像判读结论。
+  if (!result.verdict) {
+    result.verdict = {
+      mode: options.fpsMode,
+      observation: "not-measured",
+      smoke: [],
+      basis: "measurement-failed",
+      exitCode: code,
+    };
+  }
   if (!result.reason) {
-    result.reason = code === EXIT_OK ? "全部 smoke 通过" : "smoke 失败";
+    const { observation, smoke } = result.verdict;
+    if (code === EXIT_OK && smoke.length > 0) {
+      result.reason = `观测数据已产出，smoke 失败 ${smoke.length} 项（观测模式不判红）`;
+    } else if (code === EXIT_OK) {
+      result.reason = "全部 smoke 通过";
+    } else if (observation === "no-data") {
+      result.reason = "观测本体未产出可信数据（帧数不足或测量失败）";
+    } else {
+      result.reason = "smoke 失败";
+    }
   }
   writeJson(options.resultJson, result);
   const summary = result.checks.map((check) => `${check.name}=${check.status}`).join(" ");
-  process.stdout.write(`[ui-e2e] exit=${code} ${summary} result=${options.resultJson}\n`);
+  const { basis, observation, smoke } = result.verdict;
+  const verdictTag = `verdict=${basis}/obs=${observation}/smoke=[${smoke.join(",")}]`;
+  process.stdout.write(
+    `[ui-e2e] exit=${code} ${summary} ${verdictTag} result=${options.resultJson}\n`,
+  );
   process.exitCode = code;
 }
 
@@ -805,6 +910,7 @@ async function main() {
     reason: null,
     session: null,
     checks: [],
+    verdict: null,
     artifacts: { trace: null, screenshots: [] },
     warnings: [],
   };

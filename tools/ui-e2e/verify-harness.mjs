@@ -22,7 +22,17 @@ const playwrightVersion = pkg.devDependencies["@playwright/test"] ?? "";
 check("Playwright 官方 connectOverCDP", harness.includes("chromium.connectOverCDP"));
 check("真键事件走 Input.dispatchKeyEvent", harness.includes('"Input.dispatchKeyEvent"'));
 check("三条 smoke 均用 expect.poll", (harness.match(/\.poll\s*\(/g) ?? []).length >= 3);
-check("harness 无 sleep 式等待", !/\b(setTimeout|sleep|setInterval)\s*\(/.test(harness));
+// 票 #279：#245 的 fps 探针用 setTimeout(resolve, 250) 做有界滚轮步进（不是等待条件），
+// 旧检查把所有 setTimeout 一律判为 sleep 式等待，自 #245 起恒红。精确化：允许且只允
+// 许这一处有界步进；smoke 里新增任何 sleep / setInterval / 其它 setTimeout 仍判红。
+const timeouts = harness.match(/\bsetTimeout\s*\([^)]*\)/g) ?? [];
+const boundedStep = "setTimeout(resolve, 250)";
+check(
+  "harness 无 sleep 式等待（fps 有界步进除外）",
+  timeouts.length > 0 &&
+    timeouts.every((call) => call === boundedStep) &&
+    !/\b(sleep|setInterval)\s*\(/.test(harness),
+);
 check(
   "退出码语义 0/1/2",
   harness.includes("EXIT_OK = 0") &&
@@ -84,6 +94,37 @@ check(
 check(
   "harness 从 manifest 读取烘焙端口",
   harness.includes("manifest.port") && harness.includes("MANIFEST_PATH"),
+);
+
+// 票 #279：观测与 smoke 判读分离——observe 模式的退出码只看观测本体是否出数。
+check("判读分离有 deriveVerdict 单一口径", harness.includes("function deriveVerdict"));
+check(
+  "observe 模式判读口径 observation-only",
+  harness.includes('basis: "observation-only"') &&
+    harness.includes("exitCode: hasData ? EXIT_OK : EXIT_RED"),
+);
+check(
+  "observe 模式 smoke 失败不进退出码，只落 verdict/warn",
+  harness.includes("verdict.smoke") &&
+    harness.includes("observation-only）：") &&
+    !harness.includes("return failed ? EXIT_RED : EXIT_OK"),
+);
+check(
+  "result.json 落 verdict 字段",
+  harness.includes("result.verdict = verdict") && harness.includes("verdict: null"),
+);
+
+// 票 #279：pane-drag 前置隔离 + 地址栏导航竞态修复。
+check(
+  "pane-drag 自建夹具前置导航",
+  harness.includes("pane-drag 前置导航未回到夹具目录") &&
+    harness.includes("submitAddressBarPath(page, session, fixtureDir)"),
+);
+check(
+  "地址栏导航校验全选落地后输入（消除 select 竞态）",
+  harness.includes("input.selectionStart === 0") &&
+    harness.includes("input.selectionEnd === input.value.length") &&
+    harness.includes("toHaveValue(dir"),
 );
 
 const failures = checks.filter((entry) => !entry.pass);
