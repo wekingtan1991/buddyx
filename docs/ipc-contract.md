@@ -18,7 +18,7 @@
 | `src-tauri/tests/contract_snapshot.rs`       | Rust 侧：序列化结果 == 快照；命令/事件/枚举全变体断言                                              |
 | `src/ipc/contract.test.ts`                   | TS 侧：镜像样例 == 同一份快照；传输表面 == 同一份夹具                                              |
 
-**两侧锁的边界**（票 #71）：DTO 形状靠现有快照；**命令名、参数键、事件名和每个枚举的全部变体**靠 `ipc_commands.json` / `enum_tags.json`。新增命令或枚举变体时，Rust 的穷举 match 与 TS 的 `Record<Union, true>` 会先编译红，提示补两份夹具；只改一侧的 tag / 名字则对应测试的断言红。改契约仍是主动决策：两处代码 + 夹具同步改，不能为了让测试变绿而单方面改夹具。
+**两侧锁的边界**（票 #71；穷举护栏修于票 #145）：DTO 形状靠现有快照；**命令名、参数键、事件名和每个枚举的全部变体**靠 `ipc_commands.json` / `enum_tags.json`。新增命令或枚举变体时，Rust 的 `enum_tags!` 穷举守卫（宏内对枚举的真穷举 match）与 TS 的 `Record<Union, true>` 会先编译红，提示补两份夹具；只改一侧的 tag / 名字则对应测试的断言红。改契约仍是主动决策：两处代码 + 夹具同步改，不能为了让测试变绿而单方面改夹具。
 
 ## 命令
 
