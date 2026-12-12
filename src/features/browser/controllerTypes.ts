@@ -89,6 +89,8 @@ export interface PaneController {
   selectIndex: (index: number, extend: boolean) => void;
   /** 离散多选逐项增删（票 #229）：Ctrl+点击 / Ctrl+Space 共用入口。 */
   toggleIndex: (index: number) => void;
+  /** 框选落笔（票 #237）：矩形命中行号写入离散集合；`additive` = Ctrl 追加。 */
+  pickIndices: (indices: readonly number[], additive: boolean) => void;
   openIndex: (index: number) => void;
   sortBy: (key: SortKey) => void;
   commitRename: (name: string) => Promise<void>;
