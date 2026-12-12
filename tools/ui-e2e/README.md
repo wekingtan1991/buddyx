@@ -65,7 +65,7 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
 拒读子目录（denied-拒绝）用 `icacls /deny` 实现，`-Force` 重建前会先摘 junction、
 重置 ACL 再递归删除。
 
-## 七条 smoke（票 #173 起含红线机器断言）
+## 十三条 smoke（#173 红线机器断言；#175 P0 场景扩面）
 
 1. `typical-1000-rows`：面包屑指向 `typical-1000`，虚拟列表渲染出 `[role="option"]`。
 2. `wheel-scroll-viewport`：真实滚轮滚动后，视口首行的 `data-entry-index` 更新。
@@ -91,6 +91,27 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
    指向 large-100000 时导航进去断言 `role=option` 总数 ≤ `MAX_PAGE_SIZE`(500)
    ——「前端只持可见窗口」的可观察判据。环境未配置时 **skip**（中性结果，不判红）：
    CI 没有 10 万项夹具自动跳过，本地配置后运行。
+
+票 #175 P0 扩面（守点登记见 #175 票评论）：
+
+8. `rename-and-undo`：F2 行内改名（Node 侧以文件系统为真相核对新旧名落盘）→
+   Ctrl+Z 反向改名还原（ADR-0003 rename 撤销语义）。
+9. `delete-recycle-undo`：Delete 送真回收站（IFileOperation，固定盘无确认框）→
+   fs 核对原目录已无 → Ctrl+Z 从回收站还原（永久删除不入撤销栈，「可撤销」即
+   回收站语义的 UI 层可观察证明）。harness 单实例串行，满足真回收站纪律。
+10. `watch-realtime-appears-disappears`：Node fs 建文件 → 行自动出现、删文件 →
+    行自动消失；全程不发 Ctrl+R——出现/消失只能来自后端监听
+    （红线「监听只声明 DirTarget」），watch 断了本用例必红。
+11. `error-state-denied-and-missing`：不存在目录 → 地址栏行内 `role=alert`
+    （不发生导航、面包屑不动）；拒读目录（用例内 `icacls /deny` RD，finally
+    `/reset` 复位）→ 整页 `[data-status="loadFailed"]` + 顶部 ErrorBanner。
+12. `i18n-switch-live-render`：顶栏原生 select 切语言 → 列表 `aria-label` 与
+    `<html lang>` 即时翻转，跑完恢复原语言（偏好写 settings.json，不恢复会污染
+    后续用例与真实用户设置）。
+13. `layout-columns-contrast`：前 5 行 boundingBox 行高一致（`--row-height` 令牌
+    36-40 档，容差 1px）；表头与首行同列 x 对齐（±1px，#93 gridTracks 基线）；
+    行名文本对比度 ≥ 4.5:1（WCAG AA，有效背景沿祖先取第一个非透明值）。只用
+    computed style / boundingBox，不做像素 diff（软渲染稳定，验收第 3 项口径）。
 
 ## invoke 录包器与红线扫描（票 #173）
 

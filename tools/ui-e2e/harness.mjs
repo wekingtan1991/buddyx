@@ -1,4 +1,4 @@
-/* global process, performance, requestAnimationFrame, setTimeout, window */
+/* global process, performance, requestAnimationFrame, setTimeout, window, document, getComputedStyle */
 // 票 #171：把一次性 CDP 探针升格为常驻 harness —— 真 WebView2 + 真 Rust 后端 + 真输入。
 // 会话前置（锁屏守卫、孤儿清理、调试口激活）在 session.ps1；本文件只做连接与断言。
 import { spawnSync } from "node:child_process";
@@ -1136,6 +1136,358 @@ async function smokeLargeDirOptionsBounded(page, sessionInfo) {
   }
 }
 
+// ---- 票 #175：P0 场景扩面共用助手 ----
+// CDP 合成键独立版（submitAddressBarPath 内的 key 是闭包私有）；修饰键 2 = Ctrl。
+const KEY_ENTER = {
+  key: "Enter",
+  code: "Enter",
+  windowsVirtualKeyCode: 13,
+  nativeVirtualKeyCode: 13,
+};
+const KEY_ESC = {
+  key: "Escape",
+  code: "Escape",
+  windowsVirtualKeyCode: 27,
+  nativeVirtualKeyCode: 27,
+};
+const KEY_F2 = { key: "F2", code: "F2", windowsVirtualKeyCode: 113, nativeVirtualKeyCode: 113 };
+const KEY_DELETE = {
+  key: "Delete",
+  code: "Delete",
+  windowsVirtualKeyCode: 46,
+  nativeVirtualKeyCode: 46,
+};
+const KEY_HOME = { key: "Home", code: "Home", windowsVirtualKeyCode: 36, nativeVirtualKeyCode: 36 };
+const KEY_SPACE = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 };
+const KEY_CTRL_L = { key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 };
+const KEY_CTRL_Z = { key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 };
+
+async function dispatchKey(session, keyDef, modifiers = 0) {
+  await session.send("Input.dispatchKeyEvent", { type: "keyDown", modifiers, ...keyDef });
+  await session.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...keyDef });
+}
+
+// 单选首行：Home 把键盘光标收到 0（幂等），行未被选中时 Ctrl+Space 补选（切换语义，
+// 先读 aria-selected 防止把已选中行切掉）。F2 / Delete 都要求恰好单选。
+async function selectSingleRowZero(page, session) {
+  const listbox = page.locator('[role="listbox"]').first();
+  await listbox.focus();
+  await dispatchKey(session, KEY_HOME);
+  const row = listbox.locator('[data-entry-index="0"]');
+  await expect(row).toHaveCount(1, { timeout: 15000, message: "列表没有可操作的首行" });
+  if ((await row.getAttribute("aria-selected")) !== "true") {
+    await dispatchKey(session, KEY_SPACE, 2);
+  }
+  await expect(row).toHaveAttribute("aria-selected", "true", { timeout: 5000 });
+}
+
+// 地址栏原生提交（不经 submitAddressBarPath 的面包屑成功轮询）：错误态用例要走
+// 「提交失败」路径，导航不发生时面包屑不会动，只能断言 alert 本身。
+async function submitAddressRaw(page, session, dir) {
+  const listbox = page.locator('[role="listbox"]').first();
+  await listbox.focus();
+  await dispatchKey(session, KEY_CTRL_L, 2);
+  const addressInput = page.getByRole("textbox", {
+    name: nameOr(labels("browser.address.edit")),
+  });
+  await expect(addressInput).toBeVisible({ timeout: 15000 });
+  await session.send("Input.insertText", { text: dir });
+  await dispatchKey(session, KEY_ENTER);
+}
+
+// icacls 包装：拒读设置失败立刻红（夹具不完整比静默漏测更诚实）。
+function icacls(target, args) {
+  const run = spawnSync("icacls.exe", [target, ...args], { encoding: "utf8" });
+  if (run.error || run.status !== 0) {
+    throw new Error(
+      `icacls ${args.join(" ")} 失败：${run.stderr || run.error || "exit " + run.status}`,
+    );
+  }
+}
+
+// WCAG 相对亮度对比度（软渲染稳定：只用 computed style，不碰 GPU 像素）。
+function contrastRatio(fg, bg) {
+  const parse = (value) => {
+    const match = value.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const linear = (channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = (rgb) =>
+    rgb ? 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]) : null;
+  const fgLum = luminance(parse(fg));
+  const bgLum = luminance(parse(bg));
+  if (fgLum === null || bgLum === null) return null;
+  return (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+}
+
+// 票 #175 spec：重命名 + 撤销（ADR-0003：rename undo = 反向改名）。
+// UI 操作（F2 行内改名）→ Node 侧以文件系统为真相核对；撤销后原名字回来。
+async function smokeRenameUndo(page, sessionInfo) {
+  const caseDir = resolve(sessionInfo.fixture, "..", "ui-e2e-case-rename");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  const original = join(caseDir, "rename-原名.txt");
+  const renamed = join(caseDir, "rename-改名后.txt");
+  writeFileSync(original, "rename\n", "utf8");
+  let session = null;
+  try {
+    session = await page.context().newCDPSession(page);
+    await page.locator('[role="listbox"]').first().focus();
+    await submitAddressBarPath(page, session, caseDir);
+    await selectSingleRowZero(page, session);
+
+    // F2 → 行内改名输入框（autofocus + 全选），输入新名回车提交
+    await dispatchKey(session, KEY_F2);
+    const renameInput = page.locator('[data-entry-index] [data-column="name"] input');
+    await expect(renameInput).toBeVisible({ timeout: 10000 });
+    await session.send("Input.insertText", { text: "rename-改名后.txt" });
+    await dispatchKey(session, KEY_ENTER);
+
+    // Node 侧核 fs：改名落盘（列表刷新另有换代机制，这里以文件系统为真相）
+    await expect
+      .poll(() => existsSync(original), { timeout: 15000, message: "改名后旧名仍在磁盘上" })
+      .toBe(false);
+    await expect
+      .poll(() => existsSync(renamed), { timeout: 15000, message: "新名未落到磁盘" })
+      .toBe(true);
+
+    // Ctrl+Z（焦点夺回列表，防输入框残留吞键）：ADR-0003 反向改名
+    await page.locator('[role="listbox"]').first().focus();
+    await dispatchKey(session, KEY_CTRL_Z, 2);
+    await expect
+      .poll(() => existsSync(renamed), { timeout: 15000, message: "撤销后新名仍在磁盘上" })
+      .toBe(false);
+    await expect
+      .poll(() => existsSync(original), { timeout: 15000, message: "撤销后原名未还原" })
+      .toBe(true);
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：真回收站删除 + 撤销（ADR-0003：固定盘删除走回收站、登记撤销步；
+// 永久删除不入栈——「撤销能还原」即回收站语义在 UI 层的可观察证明）。
+// harness 单实例串行执行，满足真回收站用例的串行纪律（ci-gates §7 同源）。
+async function smokeDeleteRecycleUndo(page, sessionInfo) {
+  const caseDir = resolve(sessionInfo.fixture, "..", "ui-e2e-case-delete");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  const target = join(caseDir, "recycle-样本.txt");
+  writeFileSync(target, "recycle\n", "utf8");
+  let session = null;
+  try {
+    session = await page.context().newCDPSession(page);
+    await page.locator('[role="listbox"]').first().focus();
+    await submitAddressBarPath(page, session, caseDir);
+    await selectSingleRowZero(page, session);
+
+    // Delete：固定盘无确认对话框直接送回收站（IFileOperation + FOF_ALLOWUNDO）
+    await dispatchKey(session, KEY_DELETE);
+    await expect
+      .poll(() => existsSync(target), { timeout: 15000, message: "Delete 后文件仍在原目录" })
+      .toBe(false);
+
+    // Ctrl+Z：从回收站还原到原路径（走 IFileOperation，轮询放宽到 30s）
+    await page.locator('[role="listbox"]').first().focus();
+    await dispatchKey(session, KEY_CTRL_Z, 2);
+    await expect
+      .poll(() => existsSync(target), {
+        timeout: 30000,
+        message: "撤销后文件未从回收站还原回原路径",
+      })
+      .toBe(true);
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：真实 watch——Node fs 建/删文件，行自动出现/消失。
+// 全程不发 Ctrl+R：出现与消失只能来自后端监听（红线「监听只声明 DirTarget」，
+// 前端不自扫；若 watch 断了本用例必红）。
+async function smokeWatchRealtime(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  const listbox = page.locator('[role="listbox"]').first();
+  const nonce = process.hrtime.bigint().toString(36);
+  const watchName = `watch-出现-${nonce}.txt`;
+  const watchPath = join(resolve(sessionInfo.fixture), watchName);
+  const watchRow = listbox.locator('[role="option"]', { hasText: watchName });
+  try {
+    writeFileSync(watchPath, "watch\n", "utf8");
+    await expect
+      .poll(() => watchRow.count(), { timeout: 15000, message: "fs 建文件后 watch 行未自动出现" })
+      .toBeGreaterThan(0);
+    rmSync(watchPath, { force: true });
+    await expect
+      .poll(() => watchRow.count(), { timeout: 15000, message: "fs 删文件后 watch 行未自动消失" })
+      .toBe(0);
+  } finally {
+    rmSync(watchPath, { force: true });
+  }
+}
+
+// 票 #175 spec：错误态——不存在的目录（地址栏行内 alert、不发生导航）与
+// 权限拒绝目录（icacls RD deny → 整页 loadFailed + 顶部 ErrorBanner）。
+async function smokeErrorStates(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const deniedDir = resolve(fixtureDir, "..", "ui-e2e-case-denied");
+  rmSync(deniedDir, { recursive: true, force: true });
+  mkdirSync(deniedDir, { recursive: true });
+  writeFileSync(join(deniedDir, "机密.txt"), "denied\n", "utf8");
+  let aclSet = false;
+  let session = null;
+  const location = page.locator('[aria-current="location"]').first();
+  try {
+    session = await page.context().newCDPSession(page);
+
+    // (a) 不存在目录：地址错误以行内 alert 呈现，停留在编辑态、不发生导航
+    await page.locator('[role="listbox"]').first().focus();
+    await submitAddressRaw(
+      page,
+      session,
+      join(fixtureDir, "..", `buddyx-ui-e2e-不存在-${process.hrtime.bigint().toString(36)}`),
+    );
+    const addressError = page.locator('[role="alert"]', {
+      hasText: escapeRegex(labels("ipc.error.addressNotDirectory")[0]),
+    });
+    await expect(addressError).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(() => location.textContent(), { timeout: 5000, message: "错误提交后面包屑不应变化" })
+      .toContain("typical-1000");
+    await dispatchKey(session, KEY_ESC);
+
+    // (b) 权限拒绝目录：导航可进（路径是真实目录），枚举失败 → loadFailed + ErrorBanner
+    icacls(deniedDir, ["/deny", "*S-1-1-0:(OI)(CI)(RD)"]);
+    aclSet = true;
+    await page.locator('[role="listbox"]').first().focus();
+    await submitAddressRaw(page, session, deniedDir);
+    await expect(page.locator('[data-status="loadFailed"]')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: 10000 });
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    if (aclSet) {
+      // best-effort 恢复：复位失败不影响判读，但目录可能删不掉——下轮 rmSync force 兜底
+      spawnSync("icacls.exe", [deniedDir, "/reset", "/t", "/c"], { encoding: "utf8" });
+    }
+    rmSync(deniedDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：i18n 切换即时渲染——顶栏原生 select 切语言，t() 文本与 aria-label
+// 立即翻转、<html lang> 同步；跑完恢复原语言（偏好会持久化，不恢复会污染后续用例）。
+async function smokeI18nSwitch(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  const listbox = page.locator('[role="listbox"]').first();
+  const langBefore = await page.evaluate(() => document.documentElement.lang || "zh-CN");
+  const other = langBefore.includes("en") ? "zh-CN" : "en-US";
+  // I18N_BUNDLES 固定序 [zh-CN, en-US]
+  const expectedLabel = (locale) => {
+    const bundle = I18N_BUNDLES[locale === "zh-CN" ? 0 : 1];
+    return bundle.browser.list.label;
+  };
+  const switcher = page.getByRole("combobox", { name: nameOr(labels("language.label")) });
+  await expect(switcher).toBeVisible({ timeout: 15000 });
+  try {
+    await switcher.selectOption(other);
+    await expect
+      .poll(() => listbox.getAttribute("aria-label"), {
+        timeout: 10000,
+        message: "切语言后列表 aria-label 未即时翻转",
+      })
+      .toBe(expectedLabel(other));
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.lang), {
+        timeout: 10000,
+        message: "切语言后 <html lang> 未同步",
+      })
+      .toBe(other);
+  } finally {
+    // 恢复原语言：切换写 settings.json，不恢复会把整个套件推向另一语言
+    await switcher.selectOption(langBefore);
+    await expect
+      .poll(() => listbox.getAttribute("aria-label"), { timeout: 10000 })
+      .toBe(expectedLabel(langBefore));
+  }
+}
+
+// 票 #175 spec：布局与对比度（软渲染稳定：只用 boundingBox + computed style，
+// 不做像素 diff）。守 #93 表头-行同 gridTracks 对齐基线与 ADR-0009 行高/文本令牌。
+async function smokeLayoutMetrics(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  await page.mouse.move(0, 0); // 防 hover 背景污染对比度读数
+  const metrics = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('[role="option"][data-entry-index]')].slice(0, 5);
+    const heights = rows.map((row) => row.getBoundingClientRect().height);
+    const header = document.querySelector('[data-list-header="true"]');
+    const firstRow = document.querySelector('[role="option"][data-entry-index="0"]');
+    const columnX = (container, column) => {
+      const cell = container && container.querySelector(`[data-column="${column}"]`);
+      return cell ? cell.getBoundingClientRect().x : null;
+    };
+    const columns = {};
+    for (const column of ["name", "modified", "size"]) {
+      columns[column] = { header: columnX(header, column), row: columnX(firstRow, column) };
+    }
+    // 有效背景：沿祖先找第一个非透明背景（行与面板常为透明）
+    let node = firstRow;
+    let background = "rgba(0, 0, 0, 0)";
+    while (node && node !== document.documentElement) {
+      const computed = getComputedStyle(node).backgroundColor;
+      if (computed && !computed.startsWith("rgba(0, 0, 0, 0)")) {
+        background = computed;
+        break;
+      }
+      node = node.parentElement;
+    }
+    const nameCell = firstRow && firstRow.querySelector('[data-column="name"]');
+    return {
+      heights,
+      columns,
+      foreground: nameCell ? getComputedStyle(nameCell).color : null,
+      background,
+    };
+  });
+
+  // 行高一致（--row-height 令牌：comfortable 38 / compact 36 / spacious 40，容差 1px；
+  // 区间取 [30, 50] 防未来密度档微调误红）
+  if (metrics.heights.length === 0) {
+    throw new Error("列表没有可测量的行");
+  }
+  const minHeight = Math.min(...metrics.heights);
+  const maxHeight = Math.max(...metrics.heights);
+  if (maxHeight - minHeight > 1 || minHeight < 30 || maxHeight > 50) {
+    throw new Error(`行高不一致或越界：[${metrics.heights.join(", ")}]（令牌区间 36-40）`);
+  }
+  // 列 x 对齐（表头与行共用 gridTracks，#93 基线）
+  for (const [column, pair] of Object.entries(metrics.columns)) {
+    if (pair.header === null || pair.row === null) {
+      throw new Error(`列 ${column} 缺表头或行单元格，无法对齐测量`);
+    }
+    if (Math.abs(pair.header - pair.row) > 1) {
+      throw new Error(`列 ${column} 表头与行 x 错位：header=${pair.header} row=${pair.row}`);
+    }
+  }
+  // 文本对比度 ≥ 4.5:1（WCAG AA 正文）；背景全透明说明读数链路坏了，也判红
+  const ratio = contrastRatio(metrics.foreground, metrics.background);
+  if (ratio === null) {
+    throw new Error(
+      `对比度读数失败：foreground=${metrics.foreground} background=${metrics.background}`,
+    );
+  }
+  if (ratio < 4.5) {
+    throw new Error(
+      `行名文本对比度不足：${ratio.toFixed(2)}:1（fg=${metrics.foreground} bg=${metrics.background}）`,
+    );
+  }
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
@@ -1143,6 +1495,12 @@ const SMOKES = [
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
   { name: "filter-request-backend-paginated", run: smokeFilterBackend },
+  { name: "rename-and-undo", run: smokeRenameUndo },
+  { name: "delete-recycle-undo", run: smokeDeleteRecycleUndo },
+  { name: "watch-realtime-appears-disappears", run: smokeWatchRealtime },
+  { name: "error-state-denied-and-missing", run: smokeErrorStates },
+  { name: "i18n-switch-live-render", run: smokeI18nSwitch },
+  { name: "layout-columns-contrast", run: smokeLayoutMetrics },
   { name: "large-dir-options-bounded", run: smokeLargeDirOptionsBounded },
 ];
 

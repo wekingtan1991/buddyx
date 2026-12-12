@@ -154,6 +154,28 @@ check(
   ciTicket.includes("GITHUB_ACTIONS") && ciTicket.includes("--dry-run"),
 );
 
+// 票 #175：P0 场景扩面——六条新用例在册 + 拒读夹具 ACL 恢复 + 软渲染断言口径。
+check(
+  "P0 扩面用例在册（票 #175）",
+  [
+    "rename-and-undo",
+    "delete-recycle-undo",
+    "watch-realtime-appears-disappears",
+    "error-state-denied-and-missing",
+    "i18n-switch-live-render",
+    "layout-columns-contrast",
+  ].every((name) => harness.includes(`name: "${name}"`)),
+);
+check(
+  "拒读夹具 ACL 用后复位（icacls /deny + /reset）",
+  harness.includes('"/deny"') && harness.includes('"/reset"'),
+);
+check("watch 用例不发手动刷新（红线自证注释）", harness.includes("全程不发 Ctrl+R"));
+check(
+  "布局对比度走 computed style（软渲染稳定，无像素 diff）",
+  harness.includes("contrastRatio") && harness.includes("getComputedStyle"),
+);
+
 const failures = checks.filter((entry) => !entry.pass);
 process.stdout.write(`${JSON.stringify({ checks, failures: failures.length }, null, 2)}\n`);
 process.exitCode = failures.length === 0 ? 0 : 1;
