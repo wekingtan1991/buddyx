@@ -92,6 +92,7 @@ function paneWith(state: BrowserState, retryPages: () => void): PaneController {
     retryPages,
     selectIndex: () => undefined,
     toggleIndex: () => undefined,
+    pickIndices: () => undefined,
     openIndex: () => undefined,
     sortBy: () => undefined,
     commitRename: () => Promise.resolve(),

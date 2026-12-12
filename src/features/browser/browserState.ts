@@ -169,6 +169,13 @@ export type BrowserAction =
    * 条目生效（占位行没有身份）；同时清 anchor——离散与区段从不同时活跃。
    */
   | { type: "togglePicked"; index: number }
+  /**
+   * 框选落笔（票 #237）：矩形命中的行号写入离散集合。`additive`（Ctrl 按住）
+   * = 冻结现选区后纯并集追加（票面「追加离散选区」的字面语义，不做翻转）；
+   * 普通框选 = 替换（空白小框清空选区，与 Explorer 口径一致）。anchor 退场
+   * ——离散与区段互斥不变式（票 #229）。
+   */
+  | { type: "setPicked"; indices: readonly number[]; additive: boolean }
   /** 「打开文件所在位置」进入父目录后按名定位（票 #200）；换代即清。 */
   | { type: "beginReveal"; name: string }
   | { type: "selectAll" }
@@ -180,7 +187,7 @@ export type BrowserAction =
 export const DEFAULT_SORT: SortSpec = { key: "name", direction: "asc" };
 
 /** 共享空集合：清离散选区时不新建对象，reducer 引用比较能吃住幂等路径。 */
-const EMPTY_PICKED: ReadonlySet<number> = new Set();
+const EMPTY_PICKED = new Set<number>();
 
 export const initialBrowserState: BrowserState = {
   boot: "loading",
@@ -470,6 +477,45 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         picked,
         scrollToCursorNonce:
           index !== state.cursor ? state.scrollToCursorNonce + 1 : state.scrollToCursorNonce,
+      };
+    }
+
+    case "setPicked": {
+      if (state.total === 0) {
+        return state;
+      }
+      // 占位行没有身份（票 #33 口径）：矩形可能盖到骨架行，先过滤再写入。
+      const hit: number[] = [];
+      for (const index of action.indices) {
+        if (index >= 0 && index < state.total && entryAt(state.pages, index)) {
+          hit.push(index);
+        }
+      }
+      // Ctrl 框选 = 追加：基线与 togglePicked 同一套冻结规则（区段收进离散集
+      // 合再并上命中）；普通框选 = 替换。命中都在视口内，不滚光标进视口。
+      // EMPTY_PICKED 是模块级共享只读空集合，命中非空必须新建（往里 add 会
+      // 污染所有后续清空路径）。
+      let picked: ReadonlySet<number>;
+      if (action.additive) {
+        const base = new Set<number>(
+          state.anchor === null ? state.picked : selectionIndices(state),
+        );
+        for (const index of hit) {
+          base.add(index);
+        }
+        picked = base;
+      } else if (hit.length > 0) {
+        picked = new Set<number>(hit);
+      } else {
+        picked = EMPTY_PICKED;
+      }
+      // 光标落在最后命中的行（Explorer 口径）；普通框选无命中即清空光标。
+      const cursor = hit.reduce((max, index) => (index > max ? index : max), -1);
+      return {
+        ...state,
+        cursor: cursor >= 0 ? cursor : action.additive ? state.cursor : null,
+        anchor: null,
+        picked,
       };
     }
 

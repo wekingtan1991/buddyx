@@ -253,6 +253,9 @@ export function usePanes({
         toggleIndex: (index: number) => {
           dispatchAt(tabId, { type: "togglePicked", index });
         },
+        pickIndices: (indices: readonly number[], additive: boolean) => {
+          dispatchAt(tabId, { type: "setPicked", indices, additive });
+        },
         openIndex: (index: number) => openIndexAt(tabId, index),
         sortBy: (key: SortKey) => {
           dispatchAt(tabId, { type: "setSort", key });

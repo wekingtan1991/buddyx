@@ -31,6 +31,7 @@ import {
 import { useContainerWidth } from "./fileView/useContainerWidth";
 import { useFocusOnReady, useScrollRestore } from "./fileView/useScrollRestore";
 import { makePaneContextMenu, makePressStart } from "./fileView/paneInteractions";
+import { useMarquee } from "./fileView/useMarquee";
 import { useVisibleMedia } from "./fileView/useVisibleMedia";
 
 /**
@@ -356,6 +357,9 @@ export function FileList({
     tabId,
   });
 
+  // 空白框选（票 #237）：与拖拽共用阈值，条目/空白落点分支互斥。
+  const { seedPointerDown, overlayRef } = useMarquee({ pane, scrollRef });
+
   /** 右键只挂在列表容器上：未渲染的行没有监听，也不触发分页加载。 */
   const handleContextMenu = makePaneContextMenu({
     onContextMenuRequest,
@@ -440,6 +444,7 @@ export function FileList({
           ) : null}
           <div
             ref={scrollRef}
+            onPointerDown={seedPointerDown}
             onScroll={(event) => trackScroll(event.currentTarget.scrollTop / rowHeight)}
             className={`list-scroll min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-strong ${
               pane.dragOver ? "ring-2 ring-inset ring-accent-strong bg-accent-soft/40" : ""
@@ -533,6 +538,13 @@ export function FileList({
               })}
             </div>
           </div>
+          {/* 框选矩形（票 #237）：坐标由 useMarquee 直写，React 不参与逐帧更新。 */}
+          <div
+            ref={overlayRef}
+            aria-hidden="true"
+            data-marquee="true"
+            className="pointer-events-none fixed z-40 hidden rounded-sm border border-accent-strong bg-accent-soft/40"
+          />
         </>
       )}
     </section>
@@ -620,7 +632,7 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${grid.className} row-height-token cursor-default px-3 text-body transition-[background-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong motion-reduce:transition-none ${
+      className={`${grid.className} row-height-token cursor-default px-3 text-body transition-[background-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong [&[data-marquee-hit]]:bg-selection [&[data-marquee-hit]]:text-accent-strong motion-reduce:transition-none ${
         entering ? "row-enter" : undefined
       }`}
       style={grid.style}
