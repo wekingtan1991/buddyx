@@ -161,3 +161,19 @@ describe("取消跳过条目的差额展示（票 #290）", () => {
     expect(screen.queryByText(/^已取消 \d+ 项$/)).toBeNull();
   });
 });
+
+describe("目录子项失败的进度展示（票 #138）", () => {
+  it("completed + failed 超过 total 时百分比夹持在 100 以内", () => {
+    const partialDir = {
+      ...view([failure(0), failure(1), failure(2)], 3),
+      completed: 1,
+      total: 1,
+    };
+    renderPanel(partialDir);
+
+    const bar = screen.getByRole("progressbar");
+    const now = Number(bar.getAttribute("aria-valuenow"));
+    expect(now).toBeLessThanOrEqual(100);
+    expect(now).toBeGreaterThan(0);
+  });
+});

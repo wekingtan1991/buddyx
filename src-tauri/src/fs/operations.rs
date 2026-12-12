@@ -176,13 +176,18 @@ fn parallel_copy_eligible(source: &Path) -> bool {
     }
 }
 
+/// 攒批复制条目的结果槽：`None` 表示被取消跳过，`Ok` 携带目录子项级失败
+/// 明细（文件条目恒为空，票 #138）。
+type CopySlot = Option<Result<Vec<ChildCopyFailure>, EntryFailure>>;
+
 /// 执行并聚合一批无冲突复制条目；chunk 边界上报一次进度。
 ///
 /// `workers > 1` 且攒到多条时按 worker 数均分连续段，每段一个作用域线程
 /// 顺序调 [`copy_entry`]（每条目前查取消），段间无共享可变状态、结果槽归
 /// 各线程独有，join 后按原条目顺序聚合——失败记录与成功登记的顺序与串行
-/// 完全一致。返回 `true` 表示取消已生效：chunk 内已完成的条目全部登记，
-/// 调用方应立即以 `Cancelled` 终态收尾（与串行的条目边界语义一致）。
+/// 完全一致（目录子项级失败同样按序汇总，票 #138）。返回 `true` 表示取消
+/// 已生效：chunk 内已完成的条目全部登记，调用方应立即以 `Cancelled` 终态
+/// 收尾（与串行的条目边界语义一致）。
 fn flush_copy_buffer(
     buffer: &mut Vec<BufferedCopy<'_>>,
     progress: &mut OperationProgress,
@@ -197,18 +202,16 @@ fn flush_copy_buffer(
     progress.current_name = buffer[0].entry.name.clone();
     on_progress(Arc::new(progress.clone()));
 
-    let mut slots: Vec<Option<Result<(), EntryFailure>>> =
-        (0..buffer.len()).map(|_| None).collect();
+    let mut slots: Vec<CopySlot> = (0..buffer.len()).map(|_| None).collect();
     if workers > 1 && buffer.len() > 1 {
         // 均分连续段；join 收集顺序 = 段顺序 = 原条目顺序。
         let per_worker = buffer.len().div_ceil(workers);
-        let collected: Vec<Vec<Option<Result<(), EntryFailure>>>> = thread::scope(|scope| {
+        let collected: Vec<Vec<CopySlot>> = thread::scope(|scope| {
             let handles: Vec<_> = buffer
                 .chunks(per_worker)
                 .map(|chunk| {
                     scope.spawn(move || {
-                        let mut owned: Vec<Option<Result<(), EntryFailure>>> =
-                            (0..chunk.len()).map(|_| None).collect();
+                        let mut owned: Vec<CopySlot> = (0..chunk.len()).map(|_| None).collect();
                         for (slot, buffered) in owned.iter_mut().zip(chunk) {
                             if cancel.load(Ordering::Relaxed) {
                                 break;
@@ -250,7 +253,9 @@ fn flush_copy_buffer(
     // 才响应取消——并行段里已完成的条目不能丢登记。
     for (slot, buffered) in slots.into_iter().zip(buffer.iter()) {
         match slot {
-            Some(Ok(())) => {
+            Some(Ok(child_failures)) => {
+                // 票 #138：攒批条目虽只有文件，路径仍按目录子项语义统一处理。
+                record_child_failures(progress, buffered.entry, child_failures);
                 progress.completed += 1;
                 completed_entries.push(CompletedEntry {
                     entry_id: buffered.entry.id.clone(),
@@ -482,10 +487,13 @@ where
                     }
                 }
                 OperationKind::Move => {
+                    // 移动没有子项级语义（见 move_entry：跳过子项会在源删除里
+                    // 丢数据），仍按条目级返回，这里只是对齐复制分支的类型。
                     if overwriting {
                         move_entry_overwriting(&entry.source, &destination, cancel)
+                            .map(|_| Vec::new())
                     } else {
-                        move_entry(&entry.source, &destination, cancel)
+                        move_entry(&entry.source, &destination, cancel).map(|_| Vec::new())
                     }
                 }
                 // 删除走 execute_delete，不进复制/移动执行器；到这里是调用方错误。
@@ -497,7 +505,11 @@ where
         };
 
         match attempted {
-            Ok(()) => {
+            Ok(child_failures) => {
+                // 票 #138：目录部分成功时子项失败逐条计入明细与 failed 计数，
+                // 目录本身仍按完成计数（全部子项失败才升级为条目失败）；终态
+                // PartiallyCompleted 由收尾处的 failed/completed 推导。
+                record_child_failures(&mut progress, entry, child_failures);
                 progress.completed += 1;
                 if resolution == ConflictResolution::Overwrite && staged.is_none() {
                     overwrite_undo_degraded = true;
@@ -778,6 +790,37 @@ fn record_failure(progress: &mut OperationProgress, entry: &ResolvedEntry, failu
     progress.failed += 1;
 }
 
+/// 票 #138：目录内子项级失败——其余子项照常复制，失败逐条汇总进进度明细。
+#[derive(Clone)]
+struct ChildCopyFailure {
+    /// 相对父目录的子路径（嵌套失败已带上祖先目录名），展示时拼成 `目录\子文件`。
+    relative: String,
+    failure: EntryFailure,
+}
+
+/// 票 #138：子项级失败计入进度。明细有界（MAX_PROGRESS_FAILURES），计数无界；
+/// 名称是父目录名 + 子路径的层级形态，`entry_id` 沿用父目录的 id。`failed`
+/// 按子项数累加——`completed`（父目录条目）+ `failed` 因此可能超过 `total`，
+/// 前端百分比与差额展示都已夹持非负（票 #290 的 `Math.max(0, …)`）。
+fn record_child_failures(
+    progress: &mut OperationProgress,
+    entry: &ResolvedEntry,
+    failures: Vec<ChildCopyFailure>,
+) {
+    for failure in failures {
+        if progress.failures.len() < MAX_PROGRESS_FAILURES {
+            progress.failures.push(OperationFailure {
+                entry_id: entry.id.clone(),
+                name: format!("{}\\{}", entry.name, failure.relative),
+                kind: failure.failure.kind,
+                message_key: failure.failure.message_key.to_owned(),
+                holder: failure.failure.holder,
+            });
+        }
+        progress.failed += 1;
+    }
+}
+
 /// 整步降级时丢弃本步已暂存的备份（票 #69）。
 ///
 /// 一个 Operation 一步撤销，必须完整；既然后续不再暂存，前面这些备份也
@@ -967,14 +1010,18 @@ pub(crate) fn path_starts_with(path: &Path, prefix: &Path) -> bool {
 
 /// 复制一个条目；目录递归复制。`on_child` 在每个子条目边界上报活动名，
 /// 让单个巨大目录复制时 UI 仍能显示进展（分母仍是顶层条目数）。
+///
+/// 票 #138：目录内部的子项失败不拖垮整条目录——失败子项收集进返回的
+/// `Vec<ChildCopyFailure>`，其余子项照常落地；致命错误（取消、建目录失败等）
+/// 仍走 `Err` 让整条条目失败。
 fn copy_entry(
     source: &Path,
     destination: &Path,
     cancel: &AtomicBool,
     on_child: &mut dyn FnMut(&str),
-) -> Result<(), EntryFailure> {
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
-        return cancelled();
+        return Err(cancelled());
     }
     if verbose_exists(destination) {
         return Err(EntryFailure::new(
@@ -987,7 +1034,7 @@ fn copy_entry(
     if meta.is_dir() {
         copy_directory(source, destination, cancel, on_child, &mut HashSet::new())
     } else {
-        copy_file(source, destination, cancel)
+        copy_file(source, destination, cancel).map(|_| Vec::new())
     }
 }
 
@@ -1008,22 +1055,23 @@ fn followed_metadata(source: &Path) -> Result<std::fs::Metadata, EntryFailure> {
 ///
 /// 用户已在冲突对话框确认覆盖，终态会明示不可撤销。文件交给
 /// `std::fs::copy` 原地截断重写；目录无法原地合并，先整体删除再复制
-/// （删除失败则条目失败，旧目录保持不动）。
+/// （删除失败则条目失败，旧目录保持不动）。子项级语义与 [`copy_entry`]
+/// 一致（票 #138）：目录内部的子项失败收集返回，不拖垮整条目录。
 fn copy_entry_overwriting(
     source: &Path,
     destination: &Path,
     cancel: &AtomicBool,
     on_child: &mut dyn FnMut(&str),
-) -> Result<(), EntryFailure> {
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
-        return cancelled();
+        return Err(cancelled());
     }
     let meta = followed_metadata(source)?;
     if meta.is_dir() {
         remove_existing_destination(destination)?;
         copy_directory(source, destination, cancel, on_child, &mut HashSet::new())
     } else {
-        copy_file(source, destination, cancel)
+        copy_file(source, destination, cancel).map(|_| Vec::new())
     }
 }
 
@@ -1034,7 +1082,7 @@ fn move_entry_overwriting(
     cancel: &AtomicBool,
 ) -> Result<(), EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
-        return cancelled();
+        return Err(cancelled());
     }
     remove_existing_destination(destination)?;
     move_entry(source, destination, cancel)
@@ -1050,9 +1098,10 @@ fn remove_existing_destination(destination: &Path) -> Result<(), EntryFailure> {
 
 /// 目录复制的半成品清理守卫（票 #39 P2-2）。
 ///
-/// `copy_directory` 只在目标不存在时被调用，目标由本次调用新建。任何中途失败
-/// 或取消都会让外层把整条目录条目当作失败跳过；若不删掉已建目标，重试会永远
-/// 撞 NameConflict。仅当全部子项复制成功后才提交，撤销守卫的清理。
+/// `copy_directory` 只在目标不存在时被调用，目标由本次调用新建。任何中途致命
+/// 失败或取消都会让外层把整条目录条目当作失败跳过；若不删掉已建目标，重试会
+/// 永远撞 NameConflict。仅当本次调用正常收尾后才提交（票 #138：有子项级跳过
+/// 也算正常收尾——部分落地的内容保留，撤销时随条目登记一并清理）。
 struct DirectoryCopyCleanup<'a> {
     destination: &'a Path,
     committed: bool,
@@ -1075,17 +1124,21 @@ impl Drop for DirectoryCopyCleanup<'_> {
 /// 自引用 junction 会让「跟随目标复制」无限递归直到 `spawn_blocking` 线程栈溢出
 /// （进程 abort，不是可汇总的失败）。canonicalize 只在这里与嵌套防线出现：物理
 /// 路径已在祖先栈中就直接跳过该子目录，既不建空目录也不复制副本。
+///
+/// 票 #138：子项失败按子项级跳过并收集返回（嵌套失败已带上本层目录名前缀），
+/// 其余子项照常落地；只有取消或本层根本无法进行（建目录 / 枚举失败）才走
+/// `Err` 让整条目录条目失败。
 fn copy_directory(
     source: &Path,
     destination: &Path,
     cancel: &AtomicBool,
     on_child: &mut dyn FnMut(&str),
     ancestors: &mut HashSet<PathBuf>,
-) -> Result<(), EntryFailure> {
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     let physical =
         std::fs::canonicalize(verbose_path(source)).unwrap_or_else(|_| verbose_path(source));
     if !ancestors.insert(physical.clone()) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let result = copy_directory_children(source, destination, cancel, on_child, ancestors);
     ancestors.remove(&physical);
@@ -1098,7 +1151,7 @@ fn copy_directory_children(
     cancel: &AtomicBool,
     on_child: &mut dyn FnMut(&str),
     ancestors: &mut HashSet<PathBuf>,
-) -> Result<(), EntryFailure> {
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     verbose_create_dir(destination).map_err(|error| classify(&error, destination))?;
     let mut cleanup = DirectoryCopyCleanup {
         destination,
@@ -1107,22 +1160,50 @@ fn copy_directory_children(
 
     let reader =
         std::fs::read_dir(verbose_path(source)).map_err(|error| classify(&error, source))?;
+    // 本层尝试过的子项数与其中直接失败的子项数（嵌套目录的部分失败不算直接
+    // 失败——它自身已落地，明细照样上报但“全部失败”判定只看本层）。
+    let mut child_total = 0usize;
+    let mut child_failures = 0usize;
+    let mut details: Vec<ChildCopyFailure> = Vec::new();
     for item in reader {
         // 目录枚举与属性读取之间条目可能被外部改删：跳过这一项而不是让整批失败。
         let Ok(item) = item else {
             continue;
         };
         if cancel.load(Ordering::Relaxed) {
-            return cancelled();
+            return Err(cancelled());
         }
         let name = item.file_name();
         let child_source = item.path();
         let child_destination = destination.join(&name);
-        // 跟随链接决定子项是目录还是文件；悬空链接跳过（不整单失败、不 abort）。
-        let Ok(meta) = std::fs::metadata(verbose_path(&child_source)) else {
-            continue;
+        // 跟随链接决定子项是目录还是文件。目标读不出但条目本身还在（悬空链接、
+        // 被占用）按子项级失败汇总（票 #138）；条目已被外部删掉才维持静默跳过。
+        let meta = match std::fs::metadata(verbose_path(&child_source)) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(_) if verbose_metadata(&child_source).is_ok() => {
+                child_total += 1;
+                child_failures += 1;
+                details.push(ChildCopyFailure {
+                    relative: name.to_string_lossy().into_owned(),
+                    failure: EntryFailure::source_missing(),
+                });
+                continue;
+            }
+            Err(error) => {
+                child_total += 1;
+                child_failures += 1;
+                details.push(ChildCopyFailure {
+                    relative: name.to_string_lossy().into_owned(),
+                    failure: classify(&error, &child_source),
+                });
+                continue;
+            }
         };
         on_child(&name.to_string_lossy());
+        child_total += 1;
         let result = if meta.is_dir() {
             copy_directory(
                 &child_source,
@@ -1132,14 +1213,37 @@ fn copy_directory_children(
                 ancestors,
             )
         } else {
-            copy_file(&child_source, &child_destination, cancel)
+            copy_file(&child_source, &child_destination, cancel).map(|_| Vec::new())
         };
-        // 目录内部失败也按条目级跳过处理：汇总一条即可，不中断整批。
-        // 守卫会在本次调用返回时清理已建目标，不留重试必撞名的半成品。
-        result?;
+        // 票 #138：子项失败按子项级跳过，其余子项照常复制；取消导致的失败
+        // 例外——它必须停下整单，先于入清单判定，守卫会清掉已建目标。
+        let nested = match result {
+            Err(failure) if cancel.load(Ordering::Relaxed) => return Err(failure),
+            Err(failure) => {
+                child_failures += 1;
+                details.push(ChildCopyFailure {
+                    relative: name.to_string_lossy().into_owned(),
+                    failure,
+                });
+                continue;
+            }
+            Ok(mut nested) => {
+                // 嵌套子目录返回的失败还要补上本层目录名作前缀。
+                for failure in &mut nested {
+                    failure.relative = format!("{}\\{}", name.to_string_lossy(), failure.relative);
+                }
+                nested
+            }
+        };
+        details.extend(nested);
+    }
+    // 票 #138：全部子项失败才算条目失败——此时守卫尚未提交，返回 Err 会
+    // 删掉已建目标，与旧「一败全弃」在无落地场景的行为一致。
+    if child_total > 0 && child_failures == child_total {
+        return Err(details.swap_remove(0).failure);
     }
     cleanup.committed = true;
-    Ok(())
+    Ok(details)
 }
 
 fn copy_file(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), EntryFailure> {
@@ -1150,17 +1254,14 @@ fn copy_file(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(
 }
 
 /// 取消在递归内部的表现：记一条失败并让外层循环停下。
-fn cancelled() -> Result<(), EntryFailure> {
-    Err(EntryFailure::new(
-        FailureKind::IoError,
-        "ipc.error.operation.ioError",
-    ))
+fn cancelled() -> EntryFailure {
+    EntryFailure::new(FailureKind::IoError, "ipc.error.operation.ioError")
 }
 
 /// 移动条目：同盘用 `rename`（原子），跨盘回退为复制 + 删除。
 fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
-        return cancelled();
+        return Err(cancelled());
     }
     if verbose_exists(destination) {
         return Err(EntryFailure::new(
@@ -1175,7 +1276,13 @@ fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<
     match result {
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => {
-            copy_entry(source, destination, cancel, &mut |_| {})?;
+            let child_failures = copy_entry(source, destination, cancel, &mut |_| {})?;
+            // 移动必须全有全无（票 #138 的子项级语义只属于纯复制）：跳过的
+            // 子项会在随后的源删除里丢数据，任一子项失败就按条目级失败收场，
+            // 源目录原样保留。
+            if let Some(first) = child_failures.into_iter().next() {
+                return Err(first.failure);
+            }
             remove_entry(source).map_err(|error| classify(&error, source))
         }
         Err(error) => Err(classify(&error, source)),
