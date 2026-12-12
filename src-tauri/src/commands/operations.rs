@@ -17,7 +17,7 @@ use crate::contract::{
 use crate::fs::listing::ListingService;
 use crate::fs::operations::{self, OverwriteBackup, ResolvedEntry};
 use crate::fs::staging::StagingArea;
-use crate::undo::{MoveBackItem, OverwrittenItem, UndoService, UndoStep};
+use crate::undo::{UndoService, compose_operation_undo_step};
 
 use super::run_blocking;
 
@@ -335,44 +335,10 @@ fn run_execute_pipeline(
     }
 
     // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
-    let overwritten: Vec<OverwrittenItem> = outcome
-        .completed_entries
-        .iter()
-        .filter_map(|completed| {
-            completed.staged.as_ref().map(|backup| OverwrittenItem {
-                staging_key: backup.key.clone(),
-                path: backup.original_path.clone(),
-                name: backup.name.clone(),
-                kind: backup.kind,
-            })
-        })
-        .collect();
-    let moved: Vec<MoveBackItem> = if kind == OperationKind::Move {
-        outcome
-            .completed_entries
-            .iter()
-            .map(|completed| MoveBackItem {
-                from: completed.destination.clone(),
-                to: match entries.iter().find(|entry| entry.id == completed.entry_id) {
-                    Some(entry) => entry.source.clone(),
-                    None => completed.destination.clone(),
-                },
-                name: completed.name.clone(),
-                kind: completed.kind,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let rejected = match (overwritten.is_empty(), moved.is_empty()) {
-        (true, true) => None,
-        (false, true) => undo.push(&window_label, UndoStep::restore_overwritten(overwritten)),
-        (true, false) => undo.push(&window_label, UndoStep::move_back(moved)),
-        (false, false) => undo.push(
-            &window_label,
-            UndoStep::overwrite_and_move_back(overwritten, moved),
-        ),
+    // 合成规则抽进 undo 模块纯函数（票 #146），命令层只负责推栈与降级判定。
+    let rejected = match compose_operation_undo_step(kind, &outcome.completed_entries, &entries) {
+        Some(step) => undo.push(&window_label, step),
+        None => None,
     };
     if let Some(step) = rejected {
         buddyx_diag!(

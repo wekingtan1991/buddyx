@@ -66,22 +66,20 @@ pub async fn delete_entries(
     let listings = Arc::clone(&state.listings);
     // 票 #33：区间物化 + id 验伪都是同步 IO（10 万条 = 10 万次 stat），
     // 必须在登记进度分母之前完成，且不占异步调度线程。
-    let (request, entries, permanent) = run_blocking(move || {
+    let (request, entries, root) = run_blocking(move || {
         let request = materialize_delete(&listings, request)?;
         request.validate()?;
         let root = roots::resolve_target(&request.target)?;
-        let permanent = !media::medium_of(&root).is_recyclable();
         let entries = mutations::resolve_entries(&request.target, &request.entries)?;
-        Ok((request, entries, permanent))
+        Ok((request, entries, root))
     })
     .await?;
 
-    if permanent && !request.allow_permanent {
-        // 没确认就什么都不做：结构化拒绝，前端的 probe 流程会弹强确认对话框。
-        return Err(IpcError::contract_violation(
-            "ipc.error.operation.needsPermanentConfirmation",
-        ));
-    }
+    // 票 #12 / #146：闸门抽纯函数（`fs::media`），四种介质 × 是否已确认有单测锁定。
+    // 没确认就什么都不做：结构化拒绝，前端的 probe 流程会弹强确认对话框。
+    let medium = media::medium_of(&root);
+    media::ensure_permanent_confirmed(medium, request.allow_permanent)?;
+    let permanent = !medium.is_recyclable();
 
     let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     let cancel = state
