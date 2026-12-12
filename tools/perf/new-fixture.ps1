@@ -6,8 +6,10 @@
 .DESCRIPTION
     两档夹具，夹具不入库，路径由参数给：
 
-      typical —— 1000 项，模拟「典型目录」，供 idle 场景的 ≤130MB 判定（预警 120MB）
-      large   —— 10 万项，供「10 万项 ≤150MB」硬上限判定
+    typical —— 1000 项，模拟「典型目录」，供 idle 场景的 ≤130MB 判定（预警 120MB）
+    large   —— 10 万项，供「10 万项 ≤150MB」硬上限判定
+    functional —— 结构形状夹具（票 #173）：嵌套 / unicode / 只读 / 隐藏 / junction /
+                  权限拒绝子目录，固定 8 个顶层条目，不接受 -Count/-Images/-Executables
 
     -Images / -Executables 从总条目数里划出一部分，换成真实 PNG（System.Drawing
     生成）与真实可执行文件（从 System32 复制）：缩略图与图标不能拿空目录测
@@ -30,8 +32,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Path,
 
-    # typical / large 自动给条目数；custom 必须显式给 -Count
-    [ValidateSet("typical", "large", "custom")]
+    # typical / large 自动给条目数；custom 必须显式给 -Count；functional 固定结构
+    [ValidateSet("typical", "large", "custom", "functional")]
     [string]$Profile = "custom",
 
     [int]$Count = 0,
@@ -61,6 +63,7 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $script:FixtureNamePatterns = @(
     '^typical-\d+$',              # 典型夹具：typical-1000
     '^large-\d+$',                # 10 万项夹具：large-100000
+    '^functional-\d+$',           # 结构形状夹具（票 #173）：functional-1
     '^buddyx-perf-\d+-\d+$',      # 撤销性能夹具（与 clean-test-trash 同源）
     '^buddyx-perf-staging-\d+$',
     '^buddyx-chunk-cal-\d+$',
@@ -98,7 +101,82 @@ function Test-FixtureForcePath {
     return $false
 }
 
-if ($Count -le 0) {
+# functional 档会生成 junction（重解析点）与 icacls 拒读子目录，普通 Remove-Item -Recurse
+# 对这两类都会翻车：PS5.1 的 -Recurse 可能穿透 junction 删到目标内容，拒读目录让枚举失败。
+# 删除前先摘重解析点、重置 ACL（best-effort，/c 遇错继续），再走递归删除。
+function Remove-FixtureTree {
+    param([string]$TargetPath)
+
+    $reparse = @(Get-ChildItem -LiteralPath $TargetPath -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue)
+    foreach ($item in $reparse) {
+        if ($item.PSIsContainer) {
+            [void][System.IO.Directory]::Delete($item.FullName)
+        }
+        else {
+            [void][System.IO.File]::Delete($item.FullName)
+        }
+    }
+    & icacls.exe $TargetPath /reset /t /c 2>$null | Out-Null
+    Remove-Item -LiteralPath $TargetPath -Recurse -Force
+}
+
+# ---- functional 结构形状夹具（票 #173）：固定 8 个顶层条目 ----
+# 每类形状各造一个代表，供 UI 真机验证与 #175 场景扩面复用：
+#   1 nested         嵌套三层（level1/level2/叶子.txt）
+#   2 中文目录        unicode 目录 + 中文文件名
+#   3 日语ファイル    unicode 文件名
+#   4 📁emoji条目     emoji / 代理对文件名
+#   5 readonly       只读属性文件
+#   6 hidden         隐藏属性文件
+#   7 junction-链接   指向 nested 的 junction（重解析点）
+#   8 denied-拒绝     icacls 拒读子目录（RD 拒绝，枚举应得访问拒绝）
+function New-FunctionalStructure {
+    param([string]$Root)
+
+    # 嵌套三层
+    $nested = Join-Path $Root "nested"
+    New-Item -ItemType Directory -Path (Join-Path $nested "level1\level2") -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $nested "level1\level2\叶子.txt") -Value "leaf"
+    Set-Content -LiteralPath (Join-Path $nested "普通文件.txt") -Value "plain"
+
+    # unicode 名称：目录、中文、日文、emoji
+    $unicode = Join-Path $Root "中文目录"
+    New-Item -ItemType Directory -Path $unicode | Out-Null
+    Set-Content -LiteralPath (Join-Path $unicode "量子报告.txt") -Value "unicode"
+    Set-Content -LiteralPath (Join-Path $Root "日语ファイル.txt") -Value "unicode"
+    Set-Content -LiteralPath (Join-Path $Root "📁emoji条目.txt") -Value "unicode"
+
+    # 只读 / 隐藏属性
+    $readonly = Join-Path $Root "readonly-只读.txt"
+    Set-Content -LiteralPath $readonly -Value "readonly"
+    Set-ItemProperty -LiteralPath $readonly -Name IsReadOnly -Value $true
+    $hidden = Join-Path $Root "hidden-隐藏.txt"
+    Set-Content -LiteralPath $hidden -Value "hidden"
+    Set-ItemProperty -LiteralPath $hidden -Name Attributes -Value ([System.IO.FileAttributes]::Hidden)
+
+    # junction：指向嵌套子目录的重解析点（目录里出现「两个入口指向同一内容」）
+    New-Item -ItemType Junction -Path (Join-Path $Root "junction-链接") -Target $nested | Out-Null
+
+    # 权限拒绝子目录：先放文件再拒读（RD = 读数据 / 列目录），枚举它应得到访问拒绝
+    $denied = Join-Path $Root "denied-拒绝"
+    New-Item -ItemType Directory -Path $denied | Out-Null
+    Set-Content -LiteralPath (Join-Path $denied "机密.txt") -Value "denied"
+    & icacls.exe $denied /deny "*S-1-1-0:(OI)(CI)(RD)" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "ERROR: icacls 拒读设置失败（exit $LASTEXITCODE），denied-拒绝 子目录不完整"
+        exit 1
+    }
+}
+
+if ($Profile -eq "functional") {
+    # 固定结构档：数量由结构决定（8 个顶层条目），不接受数量参数，防止误当 typical/large 用。
+    if ($Count -gt 0 -or $Images -gt 0 -or $Executables -gt 0) {
+        Write-Output "ERROR: -Profile functional 是固定结构夹具（8 个顶层条目），不接受 -Count / -Images / -Executables"
+        exit 1
+    }
+    $Count = 8
+}
+elseif ($Count -le 0) {
     $Count = switch ($Profile) {
         "typical" { 1000 }
         "large" { 100000 }
@@ -132,13 +210,27 @@ if ($Force -and (Test-Path $Path)) {
         Write-Output "      允许的夹具末段名：typical-<N> / large-<N> / buddyx-perf-* 等（见脚本顶部 FixtureNamePatterns）。"
         exit 2
     }
-    Remove-Item -LiteralPath $Path -Recurse -Force
+    Remove-FixtureTree -TargetPath $Path
 }
 
 [void][System.IO.Directory]::CreateDirectory($Path)
 
-$plain = $Count - $Images - $Executables
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+# ---- functional：结构形状档，生成完直接走自己的核对与 DONE ----
+if ($Profile -eq "functional") {
+    New-FunctionalStructure -Root $Path
+    $actual = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue).Count
+    if ($actual -ne $Count) {
+        Write-Output "ERROR: functional 夹具条目数不符：预期 $Count，实际 $actual（junction / 拒读子目录可能创建失败）"
+        exit 1
+    }
+    Write-Output ("DONE: functional 结构夹具 8 个顶层条目，实际 {0}，用时 {1:N1}s，目录 {2}" -f `
+            $actual, $sw.Elapsed.TotalSeconds, $Path)
+    exit 0
+}
+
+$plain = $Count - $Images - $Executables
 
 # ---- 普通空文件：0 字节，枚举与排序的成本，不含读内容的成本 ----
 for ($i = 0; $i -lt $plain; $i++) {
