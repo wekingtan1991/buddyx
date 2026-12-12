@@ -189,7 +189,7 @@ fn probe_storage_info(path: &Path) -> Option<(i32, Option<bool>)> {
     } != 0)
         .then(|| unsafe {
             // SAFETY: 查询成功时缓冲头是一个完整的 seek-penalty 描述符。
-            (*out.as_ptr().cast::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).IncursSeekPenalty
+            (*out.as_ptr().cast::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).IncursSeekPenalty != 0
         });
 
     // SAFETY: handle 由上面的 CreateFileW 打开，本函数独占。
