@@ -99,7 +99,7 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
           }
         }}
       />
-      {applied !== "" ? (
+      {draft !== "" || applied !== "" ? (
         <IconButton
           className="absolute top-1/2 right-0.5 -mt-3.5"
           label={t("browser.filter.clear")}

@@ -707,26 +707,32 @@ function NoticeToast({ notice, onDismiss }: { notice: BrowserNotice; onDismiss: 
     >
       {renames.length > 0 ? (
         <ul>
-          {renames.map((rename) => (
-            <li key={rename.to} className="truncate">
-              {t("browser.notice.renamedItem", { from: rename.from, to: rename.to })}
-            </li>
-          ))}
+          {renames.map((rename) => {
+            const text = t("browser.notice.renamedItem", { from: rename.from, to: rename.to });
+            return (
+              <li key={rename.to} className="truncate" title={text}>
+                {text}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {failures.length > 0 ? (
         <ul>
-          {failures.map((failure) => (
-            <li key={`${failure.entryId}-${failure.name}`} className="truncate">
-              {t("browser.notice.failedItem", {
-                name: failure.name,
-                reason: t(failure.messageKey, {
-                  defaultValue: t("browser.notice.failedFallback"),
-                  holder: failure.holder ?? "",
-                }),
-              })}
-            </li>
-          ))}
+          {failures.map((failure) => {
+            const text = t("browser.notice.failedItem", {
+              name: failure.name,
+              reason: t(failure.messageKey, {
+                defaultValue: t("browser.notice.failedFallback"),
+                holder: failure.holder ?? "",
+              }),
+            });
+            return (
+              <li key={`${failure.entryId}-${failure.name}`} className="truncate" title={text}>
+                {text}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {hidden > 0 ? <div>{t("browser.notice.more", { count: hidden })}</div> : null}

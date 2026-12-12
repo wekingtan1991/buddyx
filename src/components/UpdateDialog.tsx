@@ -30,6 +30,8 @@ export function UpdateDialog({
   const { t } = useTranslation();
   const version = state.info?.version ?? "";
   const notes = state.info?.notes?.trim();
+  // info 缺失时版本为空，不能用带 {{version}} 的模板渲染出「新版本 ，是否更新？」（票 #235 第 16 条）。
+  const hasVersion = version !== "";
 
   const footer = (() => {
     switch (state.phase) {
@@ -62,9 +64,10 @@ export function UpdateDialog({
           </>
         );
       case "installing":
+        // 正文已说明「不可取消」，footer 的禁用按钮换中性文案，不再暗示可取消。
         return (
           <Button variant="secondary" disabled>
-            {t("update.dialog.cancel")}
+            {t("update.dialog.installingFooter")}
           </Button>
         );
       case "failed":
@@ -96,7 +99,11 @@ export function UpdateDialog({
 
         {state.phase === "available" ? (
           <>
-            <p>{t("update.dialog.available", { version })}</p>
+            <p>
+              {t(hasVersion ? "update.dialog.available" : "update.dialog.availableNoVersion", {
+                version,
+              })}
+            </p>
             {notes ? (
               <div className="grid gap-1">
                 <span className="text-meta font-medium text-text-muted">
@@ -113,7 +120,11 @@ export function UpdateDialog({
 
         {state.phase === "downloading" ? (
           <div className="grid gap-2">
-            <p>{t("update.dialog.downloading", { version })}</p>
+            <p>
+              {t(hasVersion ? "update.dialog.downloading" : "update.dialog.downloadingNoVersion", {
+                version,
+              })}
+            </p>
             <Progress
               value={downloadProgressPercent(state)}
               label={t("update.dialog.downloadProgress")}
@@ -123,7 +134,11 @@ export function UpdateDialog({
 
         {state.phase === "downloaded" ? (
           <>
-            <p>{t("update.dialog.downloaded", { version })}</p>
+            <p>
+              {t(hasVersion ? "update.dialog.downloaded" : "update.dialog.downloadedNoVersion", {
+                version,
+              })}
+            </p>
             {installBlocked ? (
               <p className="text-danger" role="alert">
                 {t("update.dialog.blockedByOperation")}

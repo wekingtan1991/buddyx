@@ -214,6 +214,10 @@ function PaneHeader({
       </Badge>
       <IconButton
         label={t("browser.panes.close")}
+        onMouseDown={(event) => {
+          // mousedown 冒泡会先激活本栏再关闭（票 #235 第 9 条）；拦掉即可。
+          event.stopPropagation();
+        }}
         onClick={(event) => {
           event.stopPropagation();
           controller.closeTab(pane.tabId);

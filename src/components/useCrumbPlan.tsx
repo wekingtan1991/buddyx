@@ -69,13 +69,15 @@ export function useCrumbPlan(labels: string[], options: UseCrumbPlanOptions): Cr
     setPlan(planBreadcrumb(crumbWidths, container.clientWidth, menuWidth));
   }, []);
 
-  const labelsKey = labels.join("\n");
+  // 带长度前缀编码：join("\n") 会让 ["a\nb"] 与 ["a", "b"] 撞成同一个键，
+  // 跳过本该发生的重测（票 #235 第 13 条）。
+  const labelsKey = labels.map((label) => `${label.length}:${label}`).join("|");
   useLayoutEffect(() => {
     labelsRef.current = labels;
     optionsRef.current = options;
     measure();
     // 结算只随内容变化触发；语言切换会改变标签，同样落到这里。
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels 用拼接 key 判定，数组引用每帧都在变
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels 用结构 key 判定，数组引用每帧都在变
   }, [labelsKey, measure]);
 
   useEffect(() => {
@@ -86,6 +88,24 @@ export function useCrumbPlan(labels: string[], options: UseCrumbPlanOptions): Cr
     const observer = new ResizeObserver(() => measure());
     observer.observe(container);
     return () => observer.disconnect();
+  }, [measure]);
+
+  // 本地字体异步加载完成后字宽会变（票 #251）；首帧量到的是回退字体，
+  // 必须等 fonts.ready 再结算一次，否则按回退宽度折叠出错误计划。
+  useEffect(() => {
+    const fonts = document.fonts;
+    if (!fonts) {
+      return;
+    }
+    let active = true;
+    void fonts.ready.then(() => {
+      if (active) {
+        measure();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [measure]);
 
   // 回调 ref 必须稳定：每次渲染换新函数会让 React 反复 detach/attach，

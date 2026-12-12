@@ -79,6 +79,7 @@ function SidebarItem({
     <button
       type="button"
       aria-current={active ? "location" : undefined}
+      title={label}
       onClick={onClick}
       className={`block min-h-7 w-full truncate rounded-md py-1.5 text-left text-body transition-colors duration-[var(--motion-fast)] hover:bg-surface-hover motion-reduce:transition-none ${
         indented ? "pl-6 pr-2" : "px-2.5"
