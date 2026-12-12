@@ -28,7 +28,8 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 # 票 #163：单实例机制——第二次启动把 --open 转发给已运行实例并聚焦，不产生新进程。
 tauri-plugin-single-instance = "2.5.5"
-serde = { version = "1", features = ["derive"] }
+# `rc`：进度轮询直读登记表里的 Arc 快照（票 #141），Arc<T> 序列化形状与裸值一致。
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 notify = "9"
 tokio = { version = "1", features = ["macros", "sync", "time"] }

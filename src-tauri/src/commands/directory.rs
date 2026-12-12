@@ -14,9 +14,15 @@ use crate::state::AppState;
 ///
 /// 启动参数 `--open` 提供了可信目标时优先用它（票 #72）：目标已经过
 /// `roots::resolve_input` 校验，前端拿到的仍是 `DirTarget`，不掺路径。
+/// 快速访问要对 USERPROFILE / Desktop / Downloads 各做一次磁盘探测（票 #141）：
+/// 这些位置落在漫游 / 重定向 / 断连网络卷上时单次 metadata 可阻塞数秒，而这是
+/// 启动首屏路径——探测放阻塞线程池，主线程只回执。
 #[tauri::command]
-pub fn get_browser_home(state: State<'_, AppState>) -> BrowserHome {
-    roots::browser_home_with(state.startup_target.clone())
+pub async fn get_browser_home(state: State<'_, AppState>) -> Result<BrowserHome, IpcError> {
+    let startup = state.startup_target.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(roots::browser_home_with(startup)))
+        .await
+        .unwrap_or_else(|_| Err(IpcError::io_error("ipc.error.ioError")))
 }
 
 /// 解析地址栏里用户原样输入的文本为逻辑目标。

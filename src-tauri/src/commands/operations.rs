@@ -138,6 +138,14 @@ impl OperationRegistry {
         entries.get(id).map(|record| (*record.latest).clone())
     }
 
+    /// 最近一次进度快照的共享引用（票 #141）：轮询只抬引用计数，锁内不做
+    /// 整份克隆——失败清单再长也不阻塞执行线程的 `update`。
+    pub fn snapshot_arc(&self, id: &str) -> Option<Arc<OperationProgress>> {
+        let mut entries = self.lock_entries();
+        Self::prune_expired_terminals(&mut entries, Instant::now());
+        entries.get(id).map(|record| Arc::clone(&record.latest))
+    }
+
     /// 更新进度快照；事务已终态时仍允许写入（前端可能刚查询）。
     ///
     /// 接收 Arc 而非引用：登记只做引用计数赋值，不复制持续增长的 failures。
@@ -414,12 +422,15 @@ pub fn cancel_file_operation(
 }
 
 /// 查询最近一次进度快照；终态保留 30s 供事件丢失时对账，超期返回 `None`。
+///
+/// 票 #141：主线程轮询只抬引用计数（`snapshot_arc`），不再整份克隆含失败清单
+/// 的快照与执行线程抢锁。`Arc` 的序列化形状与裸值一致，线上契约不变。
 #[tauri::command]
 pub fn get_operation_progress(
     state: State<'_, crate::state::AppState>,
     operation_id: String,
-) -> Option<OperationProgress> {
-    state.operations.snapshot(&operation_id)
+) -> Option<Arc<OperationProgress>> {
+    state.operations.snapshot_arc(&operation_id)
 }
 
 #[cfg(test)]

@@ -44,12 +44,20 @@ fn materialize_delete(
 }
 
 /// 删除前探测目标介质：前端据此弹强确认并明示「不可恢复」（票 #12）。
+///
+/// `GetDriveTypeW` 对断连映射盘可阻塞数秒（票 #141）：探测放阻塞线程池，
+/// 用户在断连网络盘上按 Delete 时窗口不再冻结。
 #[tauri::command]
-pub fn probe_delete_target(target: DirTarget) -> Result<DeleteProbe, IpcError> {
-    let path = roots::resolve_target(&target)?;
-    let medium = media::medium_of(&path);
-    let permanent = !medium.is_recyclable();
-    Ok(DeleteProbe { medium, permanent })
+pub async fn probe_delete_target(target: DirTarget) -> Result<DeleteProbe, IpcError> {
+    run_blocking(move || {
+        let path = roots::resolve_target(&target)?;
+        let medium = media::medium_of(&path);
+        Ok(DeleteProbe {
+            medium,
+            permanent: !medium.is_recyclable(),
+        })
+    })
+    .await
 }
 
 /// 删除选中条目；立即回执，后台执行，进度与取消复用复制/移动的队列（票 #44）。
