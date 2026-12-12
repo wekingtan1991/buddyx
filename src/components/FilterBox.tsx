@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { BrowserController } from "../features/browser/useDirectoryBrowser";
 import { IconButton } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { preventWebViewReloadKeys } from "./ui/webViewKeys";
 
 /**
  * 输入停顿多久才真正筛选。
@@ -74,6 +75,11 @@ export function FilterBox({ controller }: { controller: BrowserController }) {
         onKeyDown={(event) => {
           // 过滤框里的按键不再冒泡给全局列表快捷键（F5/F6、Alt+方向键等）。
           event.stopPropagation();
+          // 冒泡断了之后 WebView2 保留键必须在这里拦（票 #144）：
+          // 否则 F5 / Ctrl+R 触发整页重载，Alt+←/→ 触发历史后退。
+          if (preventWebViewReloadKeys(event)) {
+            return;
+          }
           if (event.ctrlKey && event.key.toLowerCase() === "f") {
             // 焦点已经在这里：Ctrl+F 的语义退化为「选中当前词」。
             event.preventDefault();

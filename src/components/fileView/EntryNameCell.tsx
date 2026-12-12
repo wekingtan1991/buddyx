@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import type { EntryKind, EntrySummary } from "../../ipc/contract";
 import { Input } from "../ui/Input";
+import { preventWebViewReloadKeys } from "../ui/webViewKeys";
 
 /**
  * 图标 + 名称（含内联改名）——列表行与网格格共用（票 128 / #273）。
@@ -99,6 +100,11 @@ export function RenameInput({
       onKeyDown={(event) => {
         // 输入框里的按键不再冒泡给列表的全局快捷键。
         event.stopPropagation();
+        // 冒泡断了之后 WebView2 保留键必须在这里拦（票 #144）：
+        // 否则 F5 / Ctrl+R 触发整页重载，Alt+←/→ 触发历史后退。
+        if (preventWebViewReloadKeys(event)) {
+          return;
+        }
         if (event.key === "Enter") {
           event.preventDefault();
           commit(value);
