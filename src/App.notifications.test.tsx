@@ -61,20 +61,28 @@ function notificationStack(): HTMLElement {
 describe("右下角进度卡片（票 #178）", () => {
   it("卡片挂在固定定位的通知栈里，不占文档流", async () => {
     await mountWithDelete("running");
-    await screen.findByRole("progressbar");
+    // progressbar 在 queued 快照就已渲染，findByRole 会抢在 running 提交前命中；
+    // 标题必须等 running 文案落地，否则硬读 textContent 会拿到「操作排队中」（#296）。
+    // findByText 自身即断言：标题带操作类型，单操作也能看出「删除 · 正在处理」。
+    await screen.findByText("删除 · 正在处理");
 
     const stack = notificationStack();
     expect(stack.className).toContain("fixed");
     expect(stack.className).toContain("pointer-events-none");
     expect(stack.querySelector('[role="progressbar"]')).not.toBeNull();
-    // 卡片标题带操作类型：单操作时也能看出「删除 · 正在处理」。
-    expect(stack.textContent).toContain("删除 · 正在处理");
   });
 
   it("终态按 Esc 关闭卡片，焦点回到列表", async () => {
     await mountWithDelete("completed");
     const close = await screen.findByRole("button", { name: "关闭" });
+    // 关闭按钮在 DOM commit 时即可见，但 window 的 keydown 监听是在 passive effect
+    // 里重挂的：此刻监听器可能仍是「非终态」闭包，Esc 会走 cancel no-op 关不掉卡片。
+    // 等终态标题落地 + 焦点稳定点，各过一次 act 边界让 effect flush（#296）。
+    await screen.findByText("删除 · 已完成");
     close.focus();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(close);
+    });
 
     fireEvent.keyDown(window, { key: "Escape" });
 
