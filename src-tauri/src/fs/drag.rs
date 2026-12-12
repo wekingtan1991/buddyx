@@ -103,14 +103,14 @@ impl DragPathRegistry {
                     continue;
                 }
                 let Some(kind) = mutations::entry_kind_on_disk(&path) else {
-                    eprintln!(
+                    buddyx_diag!(
                         "[buddyx][drag] 拖入条目注册时已消失，跳过：{}",
                         path.display()
                     );
                     continue;
                 };
                 let Some(fingerprint) = DragFingerprint::capture(&path, kind) else {
-                    eprintln!(
+                    buddyx_diag!(
                         "[buddyx][drag] 拖入条目元数据不可读，跳过：{}",
                         path.display()
                     );

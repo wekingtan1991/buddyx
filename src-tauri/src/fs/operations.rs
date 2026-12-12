@@ -532,7 +532,7 @@ where
                     }
                     if let Err(error) = overwrite.area.restore(&backup.key, &entry.destination) {
                         // 还原失败不能静默：旧文件仍在暂存区，账本有记录。
-                        eprintln!(
+                        buddyx_diag!(
                             "[buddyx][operation] restore overwritten failed: \
                              key={} error={error:?} original={}",
                             backup.key,
@@ -730,7 +730,7 @@ fn execute_permanent_delete<F>(
             }
             Err(error) => {
                 let failure = classify(&error, &entry.path);
-                eprintln!("[buddyx][delete] permanent delete failed: {failure:?}");
+                buddyx_diag!("[buddyx][delete] permanent delete failed: {failure:?}");
                 record_mutation_failure(progress, entry, failure);
             }
         }
@@ -805,7 +805,7 @@ fn remove_partial_destination(destination: &Path) {
         return;
     }
     if let Err(error) = remove_entry(destination) {
-        eprintln!("[buddyx][operation] cleanup partial destination failed: {error}");
+        buddyx_diag!("[buddyx][operation] cleanup partial destination failed: {error}");
     }
 }
 
@@ -1065,7 +1065,7 @@ impl Drop for DirectoryCopyCleanup<'_> {
         }
         // 清理失败无法向上冒泡（Drop 上下文）；写入诊断供本地排查（§3.3）。
         if let Err(error) = remove_entry(self.destination) {
-            eprintln!("[buddyx][copy] cleanup partial directory failed: {error}");
+            buddyx_diag!("[buddyx][copy] cleanup partial directory failed: {error}");
         }
     }
 }

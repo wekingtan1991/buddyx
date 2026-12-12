@@ -36,14 +36,14 @@ fn updater_error<E: std::fmt::Display>(
     message_key: &str,
     error: E,
 ) -> IpcError {
-    eprintln!("[buddyx][updater] {stage:?} 失败：{error}");
+    buddyx_diag!("[buddyx][updater] {stage:?} 失败：{error}");
     IpcError::io_error(message_key)
 }
 
 /// 失败留痕失败不能反过来挡住用户看到错误；只记本地诊断。
 fn record_failure(settings: &SettingsService, stage: UpdateFailureStage) {
     if let Err(error) = settings.record_update_failure(stage) {
-        eprintln!("[buddyx][updater] 失败留痕写盘失败（{stage:?}）：{error}");
+        buddyx_diag!("[buddyx][updater] 失败留痕写盘失败（{stage:?}）：{error}");
     }
 }
 

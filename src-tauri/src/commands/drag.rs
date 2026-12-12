@@ -34,7 +34,7 @@ pub const DRAG_OVER_EVENT: &str = "buddyx://drag-over";
 pub fn emit_drag_over(app: &AppHandle, position: Option<DragDropPosition>) {
     let notice = DragOverNotice { position };
     if let Err(error) = app.emit(DRAG_OVER_EVENT, &notice) {
-        eprintln!("[buddyx][drag] 悬停事件发送失败：{error}");
+        buddyx_diag!("[buddyx][drag] 悬停事件发送失败：{error}");
     }
 }
 
@@ -58,7 +58,7 @@ pub fn emit_drag_in_summary(
     }
     let summary = drag::drag_in_summary(&batch, position);
     if let Err(error) = app.emit(DRAG_IN_SUMMARY_EVENT, &summary) {
-        eprintln!("[buddyx][drag] 拖入摘要事件发送失败：{error}");
+        buddyx_diag!("[buddyx][drag] 拖入摘要事件发送失败：{error}");
     }
 }
 

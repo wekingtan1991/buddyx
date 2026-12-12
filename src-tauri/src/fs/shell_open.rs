@@ -29,7 +29,7 @@ pub fn open_file(path: &Path, allow_external: bool) -> Result<OpenOutcome, IpcEr
 
     if is_url_shortcut(path) {
         let text = std::fs::read_to_string(path).map_err(|error| {
-            eprintln!("[buddyx][open] 读取 .url 失败：{error}");
+            buddyx_diag!("[buddyx][open] 读取 .url 失败：{error}");
             IpcError::io_error("ipc.error.openFailed")
         })?;
         return open_url_shortcut(&text, allow_external);
@@ -108,7 +108,7 @@ fn shell_execute(target: &OsStr) -> Result<OpenOutcome, IpcError> {
     let initialized =
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     if initialized.is_err() {
-        eprintln!(
+        buddyx_diag!(
             "[buddyx][open] OLE 初始化失败（HRESULT 0x{:08x}）",
             initialized.0 as u32
         );
@@ -143,7 +143,7 @@ fn shell_execute(target: &OsStr) -> Result<OpenOutcome, IpcError> {
             url: None,
         })
     } else {
-        eprintln!("[buddyx][open] ShellExecute 失败（SE_ERR {code}）");
+        buddyx_diag!("[buddyx][open] ShellExecute 失败（SE_ERR {code}）");
         Err(IpcError::io_error("ipc.error.openFailed").with_param("code", code.to_string()))
     }
 }

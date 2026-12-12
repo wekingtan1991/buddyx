@@ -134,7 +134,7 @@ where
         let batch: Vec<PathBuf> = regular.iter().map(|(_, path)| path.to_path_buf()).collect();
         match delete_with_watchdog(&batch, delete_batch, start_limit, poll_interval) {
             BatchOutcome::EngineNotStarted => {
-                eprintln!(
+                buddyx_diag!(
                     "[buddyx][trash] engine never started within {start_limit:?}; abandoning {} paths",
                     regular.len()
                 );
@@ -145,13 +145,13 @@ where
             BatchOutcome::Completed(error) => {
                 if let Some(error) = &error {
                     // Shell 的 description 可能带绝对路径，只记本地诊断，不回传前端。
-                    eprintln!("[buddyx][trash] delete failed: {error:?}");
+                    buddyx_diag!("[buddyx][trash] delete failed: {error:?}");
                 }
                 for (index, path) in regular {
                     outcomes[index] = Some(if verbose_metadata(path).is_ok() {
                         // 仍在原位：Shell 跳过了它（或整批都没执行成功）。
                         if error.is_none() {
-                            eprintln!(
+                            buddyx_diag!(
                                 "[buddyx][trash] shell reported success but the path is still present: {}",
                                 path.to_string_lossy()
                             );
@@ -212,7 +212,7 @@ where
     let handle = match spawn {
         Ok(handle) => handle,
         Err(error) => {
-            eprintln!("[buddyx][trash] spawn delete thread failed: {error:?}");
+            buddyx_diag!("[buddyx][trash] spawn delete thread failed: {error:?}");
             return BatchOutcome::EngineNotStarted;
         }
     };
@@ -269,7 +269,7 @@ fn delete_link_to_trash(path: &Path) -> Result<(), EntryFailure> {
     if code == 0 && verbose_metadata(path).is_err() {
         Ok(())
     } else {
-        eprintln!(
+        buddyx_diag!(
             "[buddyx][trash] link delete failed: code={code} link={}",
             path.to_string_lossy()
         );
@@ -317,7 +317,7 @@ fn classify_trash_error(error: Option<&trash::Error>, path: &Path) -> EntryFailu
             _ => EntryFailure::new(FailureKind::IoError, "ipc.error.operation.ioError"),
         },
         _ => {
-            eprintln!(
+            buddyx_diag!(
                 "[buddyx][trash] unclassified failure for path={}",
                 path.to_string_lossy()
             );
@@ -538,7 +538,7 @@ pub fn restore(location: &TrashedLocation, desired: &Path) -> std::io::Result<()
         clear_recycle_bin_attributes(desired);
     }
     if let Err(error) = std::fs::remove_file(verbose_path(&location.info_path)) {
-        eprintln!("[buddyx][trash] remove metadata failed: {error:?}");
+        buddyx_diag!("[buddyx][trash] remove metadata failed: {error:?}");
     }
     Ok(())
 }

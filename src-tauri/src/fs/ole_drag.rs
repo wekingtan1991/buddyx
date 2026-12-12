@@ -81,7 +81,7 @@ pub fn launch_external_drag(paths: Vec<PathBuf>) -> Result<(), IpcError> {
             let initialized =
                 unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
             if initialized.is_err() {
-                eprintln!(
+                buddyx_diag!(
                     "[buddyx][drag] OLE 初始化失败（HRESULT 0x{:08x}），对外拖出未启动",
                     initialized.0 as u32
                 );
@@ -98,7 +98,7 @@ pub fn launch_external_drag(paths: Vec<PathBuf>) -> Result<(), IpcError> {
         })
         .map(|_handle| ())
         .map_err(|error| {
-            eprintln!("[buddyx][drag] 拖出线程启动失败：{error}");
+            buddyx_diag!("[buddyx][drag] 拖出线程启动失败：{error}");
             IpcError::io_error("ipc.error.dragStartFailed")
         })
 }
@@ -113,7 +113,7 @@ unsafe fn run_drag_loop(paths: &[PathBuf]) {
     };
 
     let Ok(payload) = encode_dropfiles(paths) else {
-        eprintln!("[buddyx][drag] 拖出载荷编码失败，对外拖出未启动");
+        buddyx_diag!("[buddyx][drag] 拖出载荷编码失败，对外拖出未启动");
         return;
     };
     let format = FORMATETC {
@@ -132,7 +132,7 @@ unsafe fn run_drag_loop(paths: &[PathBuf]) {
     // DRAGDROP_S_CANCEL 是成功码，Err 只代表真实的拖拽异常。
     let result = unsafe { DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect) };
     if result.is_err() {
-        eprintln!(
+        buddyx_diag!(
             "[buddyx][drag] 对外拖出异常结束（HRESULT 0x{:08x}）",
             result.0 as u32
         );
@@ -155,7 +155,7 @@ pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
     // 成败都关剪贴板，绝不把全系统的剪贴板锁死。
     unsafe {
         OpenClipboard(Some(HWND::default())).map_err(|error| {
-            eprintln!("[buddyx][clipboard] 打开剪贴板失败：{error}");
+            buddyx_diag!("[buddyx][clipboard] 打开剪贴板失败：{error}");
             IpcError::io_error("ipc.error.clipboardCopyFailed")
         })?;
         let outcome = write_after_open(&payload, CF_HDROP.0 as u32);
@@ -182,7 +182,7 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), IpcError> {
     wide.extend_from_slice(&[0, 0]);
     unsafe {
         OpenClipboard(Some(HWND::default())).map_err(|error| {
-            eprintln!("[buddyx][clipboard] 打开剪贴板失败：{error}");
+            buddyx_diag!("[buddyx][clipboard] 打开剪贴板失败：{error}");
             IpcError::io_error("ipc.error.clipboardCopyFailed")
         })?;
         let outcome = write_after_open(&wide, CF_UNICODETEXT.0 as u32);
@@ -205,17 +205,17 @@ fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
     // 失败时立即 LocalFree，绝不悬挂。
     unsafe {
         if EmptyClipboard().is_err() {
-            eprintln!("[buddyx][clipboard] 清空剪贴板失败");
+            buddyx_diag!("[buddyx][clipboard] 清空剪贴板失败");
             return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
         }
         let handle: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, payload.len()).map_err(|error| {
-            eprintln!("[buddyx][clipboard] 分配剪贴板内存失败：{error}");
+            buddyx_diag!("[buddyx][clipboard] 分配剪贴板内存失败：{error}");
             IpcError::io_error("ipc.error.clipboardCopyFailed")
         })?;
         let locked = GlobalLock(handle);
         if locked.is_null() {
             let _ = LocalFree(Some(HLOCAL(handle.0)));
-            eprintln!("[buddyx][clipboard] 锁定剪贴板内存失败");
+            buddyx_diag!("[buddyx][clipboard] 锁定剪贴板内存失败");
             return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
         }
         std::ptr::copy_nonoverlapping(payload.as_ptr(), locked.cast(), payload.len());
@@ -224,7 +224,7 @@ fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
         // 剪贴板接管句柄所有权；写入失败时句柄仍归我们，必须释放。
         if SetClipboardData(format, Some(HANDLE(handle.0))).is_err() {
             let _ = LocalFree(Some(HLOCAL(handle.0)));
-            eprintln!("[buddyx][clipboard] 写入剪贴板数据失败（format {format}）");
+            buddyx_diag!("[buddyx][clipboard] 写入剪贴板数据失败（format {format}）");
             return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
         }
         Ok(())

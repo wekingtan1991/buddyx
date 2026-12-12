@@ -28,7 +28,7 @@ where
     tauri::async_runtime::spawn_blocking(task)
         .await
         .map_err(|error| {
-            eprintln!("[buddyx][command] blocking task failed: {error}");
+            buddyx_diag!("[buddyx][command] blocking task failed: {error}");
             IpcError::io_error("ipc.error.ioError")
         })?
 }

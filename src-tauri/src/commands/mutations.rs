@@ -103,7 +103,7 @@ pub async fn delete_entries(
                     && throttle.allow(snapshot.state)
                     && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
                 {
-                    eprintln!("[buddyx][operation-progress] emit failed: {error}");
+                    buddyx_diag!("[buddyx][operation-progress] emit failed: {error}");
                 }
             });
         let mut final_progress = outcome.progress;
@@ -114,7 +114,7 @@ pub async fn delete_entries(
             let step = UndoStep::restore_deleted(outcome.deleted_at, outcome.deleted);
             let outcome_kind = step.kind;
             if let Some(rejected) = undo.push(&window_label, step) {
-                eprintln!(
+                buddyx_diag!(
                     "[buddyx][delete] undo step degraded: kind={outcome_kind:?} bytes={}",
                     rejected.estimated_bytes()
                 );
@@ -126,7 +126,7 @@ pub async fn delete_entries(
         registry.update(&operation_id, Arc::clone(&final_snapshot));
         if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
             // 终态快照留在登记表供前端低频对账，30s 后自动清理（票 #140）。
-            eprintln!("[buddyx][operation-progress] emit failed: {error}");
+            buddyx_diag!("[buddyx][operation-progress] emit failed: {error}");
         }
     });
 

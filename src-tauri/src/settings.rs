@@ -41,12 +41,12 @@ impl SettingsService {
     /// 写入全部六项偏好并立即落盘；写失败返回结构化错误（不含路径）。
     pub fn update(&self, preferences: AppPreferences) -> Result<(), IpcError> {
         let value = serde_json::to_value(preferences).map_err(|error| {
-            eprintln!("[buddyx][settings] 偏好序列化失败：{error}");
+            buddyx_diag!("[buddyx][settings] 偏好序列化失败：{error}");
             IpcError::io_error("ipc.error.settingsSaveFailed")
         })?;
         self.store.set(PREFERENCES_KEY, value);
         self.store.save().map_err(|error| {
-            eprintln!("[buddyx][settings] 偏好写盘失败：{error}");
+            buddyx_diag!("[buddyx][settings] 偏好写盘失败：{error}");
             IpcError::io_error("ipc.error.settingsSaveFailed")
         })
     }
@@ -54,12 +54,12 @@ impl SettingsService {
     /// 记录一次更新失败：只有阶段分类，原始错误与路径只进本地日志。
     pub fn record_update_failure(&self, stage: UpdateFailureStage) -> Result<(), IpcError> {
         let value = serde_json::to_value(UpdateFailure { stage }).map_err(|error| {
-            eprintln!("[buddyx][updater] 失败留痕序列化失败：{error}");
+            buddyx_diag!("[buddyx][updater] 失败留痕序列化失败：{error}");
             IpcError::io_error("ipc.error.updateFailureSaveFailed")
         })?;
         self.store.set(UPDATE_FAILURE_KEY, value);
         self.store.save().map_err(|error| {
-            eprintln!("[buddyx][updater] 失败留痕写盘失败：{error}");
+            buddyx_diag!("[buddyx][updater] 失败留痕写盘失败：{error}");
             IpcError::io_error("ipc.error.updateFailureSaveFailed")
         })
     }
@@ -70,7 +70,7 @@ impl SettingsService {
         let failure = UpdateFailure::from_store_value(Some(&raw));
         self.store.delete(UPDATE_FAILURE_KEY);
         if let Err(error) = self.store.save() {
-            eprintln!("[buddyx][updater] 失败留痕清除失败：{error}");
+            buddyx_diag!("[buddyx][updater] 失败留痕清除失败：{error}");
         }
         failure
     }
@@ -114,7 +114,7 @@ pub fn deserialize_store(
     match serde_json::from_slice::<HashMap<String, JsonValue>>(bytes) {
         Ok(cache) => Ok(cache),
         Err(error) => {
-            eprintln!("[buddyx][settings] 存储文件不可解析，改用默认偏好：{error}");
+            buddyx_diag!("[buddyx][settings] 存储文件不可解析，改用默认偏好：{error}");
             Ok(HashMap::new())
         }
     }
