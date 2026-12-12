@@ -10,6 +10,7 @@ const REPO_ROOT = resolve(HERE, "..", "..");
 const harness = readFileSync(join(HERE, "harness.mjs"), "utf8");
 const session = readFileSync(join(HERE, "session.ps1"), "utf8");
 const build = readFileSync(join(HERE, "build-cdp-bin.mjs"), "utf8");
+const ciTicket = readFileSync(join(HERE, "ci-ticket.mjs"), "utf8");
 const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 
 const checks = [];
@@ -125,6 +126,32 @@ check(
   harness.includes("input.selectionStart === 0") &&
     harness.includes("input.selectionEnd === input.value.length") &&
     harness.includes("toHaveValue(dir"),
+);
+
+// 票 #174：flake 自动闭环——harness 重试 + flaky 状态 + ci-ticket 跟踪票链路。
+check(
+  "--retry 有界校验（0..=3）",
+  harness.includes('"--retry"') && harness.includes("--retry 需要整数 0..=3"),
+);
+check(
+  "重试转绿记 flaky、不影响退出码",
+  harness.includes('"flaky"') &&
+    harness.includes("flaky: flaky.map") &&
+    harness.includes('run.status === "flaky"') &&
+    !harness.includes('status === "flaky" ? EXIT_RED'),
+);
+check("失败尝试证据带 #a 后缀保留", harness.includes("#a${attempt - 1}"));
+check(
+  "ci-ticket 判定输入是 result.json 的机器字段",
+  ciTicket.includes('status !== "flaky"') && ciTicket.includes("collectFlaky"),
+);
+check(
+  "ci-ticket 自测路径存在（CI 每跑演练判定链路）",
+  ciTicket.includes('"--self-test"') && ciTicket.includes("runSelfTest"),
+);
+check(
+  "ci-ticket 本地不自动开票（CI 守卫）",
+  ciTicket.includes("GITHUB_ACTIONS") && ciTicket.includes("--dry-run"),
 );
 
 const failures = checks.filter((entry) => !entry.pass);

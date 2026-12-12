@@ -23,6 +23,10 @@
 | `{人工项}`     | perf:check（解锁前台会话，ADR-0006）；60fps WPA/ETW 跟踪                                   |
 | `{scope}`      | ipc / ui / fs / undo / ci / docs                                                           |
 
+UI scope 票（`scope=ui`，动 `src/components` / `src/features` 界面行为）派单时在
+「本票特殊注意事项」补一条 DoD：**补 UI E2E 用例**（`tools/ui-e2e/harness.mjs`，
+票 #174 起 CI `ui-e2e` job 可跑；纯视觉 / 无法合成输入的交互例外，票面注明原因）。
+
 ## 会话级子会话配置（PM 会话开头问一次）
 
 - PM 会话启动、派第一张票之前，按机制层第 0 步**先查当前 agent 的模型列表**（OpenCode 用 `tools.opencode.models`，type=chat；其他环境用其等价 ListModels），把可用 model 的 `providerID/modelID` 列成清单让用户选一个。**不给默认值、不沿用历史固定模型、不替用户挑**；拿到答复前不派票。
