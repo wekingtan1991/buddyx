@@ -17,7 +17,9 @@ perf-smoke.json
 perf-nightly.json
 perf-local.json
 
-# 技能流水线的临时区（按票号 / _batch-ops 分类，不当事实来源）
+# 临时区（按票号 / 日期分类，不当事实来源）——口径见 AGENTS.md「临时文件纪律」。
+# 本清单与 .prettierignore、eslint.config.js 三处必须同步：新增任何临时目录，
+# 三处同时改；缺一处就会长出「git 忽略但 lint 还在扫」这种不一致（票 #218）。
 .scratch/
 
 # 平台 agent 产物（Artifact 台账 + 任务注册表），本机专属

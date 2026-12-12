@@ -16,6 +16,7 @@
 - 源码文件统一 UTF-8 无 BOM、LF 换行（提交内容为 LF；Windows 下 checkout 行尾由 Git 配置决定，代码内不做行尾假设），文件末尾保留一个换行。
 - 禁止行尾空白、禁止无意义的空提交、禁止提交调试打印（`println!` / `console.log`）进主路径。
 - 每个提交是单一逻辑变更；提交信息遵循 Conventional Commits（见 §9）。
+- **临时产物不进仓库**：`.scratch/` 一次性产物、TEMP 残留、仓库根散落文件的判定与清理口径见 `AGENTS.md`「临时文件纪律」（唯一真相源，本文不重复规则）；收口时跑 `tools/dev/clean-temp.ps1` 核销。
 - 禁碰 alpha：Tauri 3、Vite 预览版一律不引入（ADR-0001）。
 
 ## 3. Rust 规范
