@@ -277,6 +277,7 @@
       "operation.engineNotStarted": "删除迟迟没有响应，已中止本次删除，请重试。",
       "operation.directoryNotEmpty": "文件夹里还有内容，未删除。",
       "operation.ioError": "磁盘操作失败，跳过该项。",
+      "operation.sourceLeftBehind": "目标已更新，但源条目删除失败，原位置留有副本。",
       "operation.stagingUnavailable": "暂存区不可用，本次覆盖无法撤销。",
       "settingsSaveFailed": "设置保存失败，请稍后重试。",
       "updateCheckFailed": "检查更新失败，请检查网络后重试。",
