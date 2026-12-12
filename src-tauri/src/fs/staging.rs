@@ -259,13 +259,13 @@ impl StagingArea {
             }
             if let Err(error) = std::fs::remove_dir_all(verbose_path(&path)) {
                 // 清理失败只留诊断：暂存区是增益设施，不能让应用启动失败。
-                eprintln!("[buddyx][staging] clear session dir failed: {error:?}");
+                buddyx_diag!("[buddyx][staging] clear session dir failed: {error:?}");
             } else {
                 removed += 1;
             }
         }
         if removed > 0 {
-            eprintln!("[buddyx][staging] discarded {removed} stale staging session(s)");
+            buddyx_diag!("[buddyx][staging] discarded {removed} stale staging session(s)");
         }
         // 当前会话的账本不动；这里只跑本会话内的 30 天超期与容量检查。
         self.enforce_limits();
@@ -365,7 +365,7 @@ impl StagingArea {
                 let _ = std::fs::remove_dir_all(verbose_path(data_dir));
             }
             Err(error) => {
-                eprintln!(
+                buddyx_diag!(
                     "[buddyx][staging] meta write failed and rollback failed: \
                      key={key} error={error:?} original={}",
                     original.display()
@@ -410,7 +410,7 @@ impl StagingArea {
         if let Some(position) = state.backups.iter().position(|backup| backup.key == key) {
             let record = state.backups.remove(position);
             if let Err(error) = std::fs::remove_dir_all(verbose_path(&record.data_dir)) {
-                eprintln!("[buddyx][staging] discard failed: {error:?}");
+                buddyx_diag!("[buddyx][staging] discard failed: {error:?}");
             }
             self.save_ledger(&state);
         }
@@ -490,14 +490,14 @@ impl StagingArea {
         }
         for backup in removed {
             if let Err(error) = std::fs::remove_dir_all(verbose_path(&backup.data_dir)) {
-                eprintln!("[buddyx][staging] evict failed: {error:?}");
+                buddyx_diag!("[buddyx][staging] evict failed: {error:?}");
             }
         }
     }
 
     fn write_meta(&self, data_dir: &Path, meta: &BackupMeta) -> Result<(), EntryFailure> {
         let text = serde_json::to_string(meta).map_err(|error| {
-            eprintln!("[buddyx][staging] serialize meta failed: {error:?}");
+            buddyx_diag!("[buddyx][staging] serialize meta failed: {error:?}");
             EntryFailure::new(
                 crate::contract::FailureKind::IoError,
                 "ipc.error.operation.ioError",
@@ -518,7 +518,7 @@ impl StagingArea {
             return;
         };
         let Ok(records) = serde_json::from_str::<Vec<BackupRecord>>(&text) else {
-            eprintln!("[buddyx][staging] ledger unreadable, starting empty");
+            buddyx_diag!("[buddyx][staging] ledger unreadable, starting empty");
             return;
         };
         *self.lock_state() = StagingState { backups: records };
@@ -526,12 +526,12 @@ impl StagingArea {
 
     fn save_ledger(&self, state: &StagingState) {
         let text = serde_json::to_string(&state.backups).unwrap_or_else(|error| {
-            eprintln!("[buddyx][staging] serialize ledger failed: {error:?}");
+            buddyx_diag!("[buddyx][staging] serialize ledger failed: {error:?}");
             "[]".to_owned()
         });
         let ledger = self.root.join("ledger.json");
         if let Err(error) = std::fs::write(verbose_path(&ledger), text) {
-            eprintln!("[buddyx][staging] write ledger failed: {error:?}");
+            buddyx_diag!("[buddyx][staging] write ledger failed: {error:?}");
         }
     }
 

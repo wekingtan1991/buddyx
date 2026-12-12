@@ -85,7 +85,7 @@ pub fn classify(error: &std::io::Error, path: &Path) -> EntryFailure {
 
     // §3.3：后端内部保留路径 + 操作名 + 错误源供本地诊断；只写 stderr，
     // 不回传前端、不进遥测。返回给前端的仍然只有分类与 i18n key。
-    eprintln!(
+    buddyx_diag!(
         "[buddyx][file-operation] path={} error={error:?}",
         path.to_string_lossy()
     );

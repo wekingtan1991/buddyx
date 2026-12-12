@@ -47,14 +47,14 @@ impl AppState {
         let staging = match StagingArea::with_root(StagingArea::default_root()) {
             Ok(area) => area,
             Err(error) => {
-                eprintln!("[buddyx][staging] unavailable, overwrite undo disabled: {error:?}");
+                buddyx_diag!("[buddyx][staging] unavailable, overwrite undo disabled: {error:?}");
                 StagingArea::disabled()
             }
         };
         // 会话内语义：启动时只丢弃其它进程已退出的旧会话残留，不动本会话备份
         //（票 #133；撤销栈同样不跨重启）。
         if let Err(error) = staging.clear_session() {
-            eprintln!("[buddyx][staging] session clear failed: {error:?}");
+            buddyx_diag!("[buddyx][staging] session clear failed: {error:?}");
         }
         let staging = Arc::new(staging);
         // 撤销步被挤出 20 步栈时，同步丢弃它引用的覆盖备份，避免磁盘泄漏。

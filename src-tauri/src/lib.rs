@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
+// 票 #149：诊断日志宏对全 crate 可见，必须在其它模块之前声明。
+#[macro_use]
+pub mod logging;
+
 pub mod cli;
 pub mod commands;
 pub mod contract;
@@ -204,13 +208,15 @@ fn startup_target(options: &cli::StartupOptions) -> Option<contract::DirTarget> 
 
     let extra = open.count();
     if extra > 0 {
-        eprintln!("[buddyx][cli] --open 只支持一个目录，已忽略其余 {extra} 个（多栏启动随票 #61）");
+        buddyx_diag!(
+            "[buddyx][cli] --open 只支持一个目录，已忽略其余 {extra} 个（多栏启动随票 #61）"
+        );
     }
 
     match fs::roots::resolve_input(first) {
         Ok(view) => Some(view.target),
         Err(error) => {
-            eprintln!(
+            buddyx_diag!(
                 "[buddyx][cli] --open 目标不可用（{}），改用默认首页",
                 error.message_key
             );
@@ -256,7 +262,7 @@ pub fn run() {
                 if let Some(target) = startup_target(&options)
                     && let Err(error) = app_handle.emit(SINGLE_INSTANCE_NAVIGATE_EVENT, target)
                 {
-                    eprintln!("[buddyx][single-instance] 导航事件发送失败：{error}");
+                    buddyx_diag!("[buddyx][single-instance] 导航事件发送失败：{error}");
                 }
             },
         ))
@@ -286,7 +292,7 @@ pub fn run() {
                 // 事件发不出去只影响「自动刷新」这一层，不能让浏览报错；
                 // 但要留诊断痕迹，不静默吞错（coding-standards §3.3）。
                 if let Err(error) = sink_handle.emit(DIRECTORY_CHANGED_EVENT, change) {
-                    eprintln!("[buddyx][watch] 变化事件发送失败：{error}");
+                    buddyx_diag!("[buddyx][watch] 变化事件发送失败：{error}");
                 }
             });
             app.manage(Arc::new(fs::watch::WatchService::spawn_with_listings(
@@ -380,6 +386,6 @@ pub fn run() {
 /// 推送缩略图缓存失效通知；发不出去只影响「回前台立即重取」的及时性，不报错。
 fn emit_thumbnails_invalidated(handle: &tauri::AppHandle, reason: &'static str) {
     if let Err(error) = handle.emit(THUMBNAILS_INVALIDATED_EVENT, reason) {
-        eprintln!("[buddyx][thumbnails] 缓存失效事件发送失败：{error}");
+        buddyx_diag!("[buddyx][thumbnails] 缓存失效事件发送失败：{error}");
     }
 }

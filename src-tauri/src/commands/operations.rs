@@ -323,7 +323,7 @@ fn run_execute_pipeline(
                 && throttle.allow(snapshot.state)
                 && let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*snapshot)
             {
-                eprintln!("[buddyx][operation-progress] emit failed: {error}");
+                buddyx_diag!("[buddyx][operation-progress] emit failed: {error}");
             }
         },
     );
@@ -375,7 +375,7 @@ fn run_execute_pipeline(
         ),
     };
     if let Some(step) = rejected {
-        eprintln!(
+        buddyx_diag!(
             "[buddyx][operation] undo step degraded: operation={operation_id} bytes={}",
             step.estimated_bytes()
         );
@@ -388,7 +388,7 @@ fn run_execute_pipeline(
     // 终态无条件发送，不受节流影响（票 #39 第 12 项）。
     if let Err(error) = app.emit(OPERATION_PROGRESS_EVENT, &*final_snapshot) {
         // 不在这里重试：前端有低频对账，终态快照会在登记表里保留 30s（票 #140）。
-        eprintln!("[buddyx][operation-progress] emit failed: {error}");
+        buddyx_diag!("[buddyx][operation-progress] emit failed: {error}");
     }
 }
 

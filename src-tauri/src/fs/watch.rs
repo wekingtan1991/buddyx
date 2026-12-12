@@ -134,7 +134,7 @@ impl WatchService {
                 )
             });
         if let Err(error) = spawned {
-            eprintln!("[buddyx][watch] 监听线程启动失败：{error}");
+            buddyx_diag!("[buddyx][watch] 监听线程启动失败：{error}");
         }
         Self { commands }
     }
@@ -223,7 +223,7 @@ fn run_worker(
         let _ = events.send(WorkerMessage::Fs(result));
     });
     if let Err(error) = &watcher {
-        eprintln!("[buddyx][watch] 初始化文件监听失败：{error}");
+        buddyx_diag!("[buddyx][watch] 初始化文件监听失败：{error}");
     }
 
     let mut worker = Worker {
@@ -495,7 +495,7 @@ impl Worker {
             let subscribed = match entry.path.as_deref() {
                 Some(path) => self.subscribe(path),
                 None => {
-                    eprintln!("[buddyx][watch] 目标当前不可解析，降级为手动刷新");
+                    buddyx_diag!("[buddyx][watch] 目标当前不可解析，降级为手动刷新");
                     false
                 }
             };
@@ -532,7 +532,7 @@ impl Worker {
             Err(error) => {
                 // 路径打不开（网络盘断连最常见）就降级，不在这里重试：
                 // 重试风暴比「暂时没有自动刷新」更糟。
-                eprintln!("[buddyx][watch] 订阅失败：{error}");
+                buddyx_diag!("[buddyx][watch] 订阅失败：{error}");
                 false
             }
         }
@@ -600,7 +600,7 @@ impl Worker {
     /// Windows 上 notify 8.2.2 的运行期错误不会进事件回调，这里除了处理真正
     /// 投递过来的 `Err`，还被 `check_watched_paths` 的定期巡检显式调用（票 #134）。
     fn mark_error(&mut self, error: &notify::Error) {
-        eprintln!("[buddyx][watch] 监听错误，降级为手动刷新：{error}");
+        buddyx_diag!("[buddyx][watch] 监听错误，降级为手动刷新：{error}");
 
         let affected: Vec<String> = if error.paths.is_empty() {
             self.watched.keys().cloned().collect()

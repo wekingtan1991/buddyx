@@ -29,7 +29,7 @@ pub async fn show_entry_properties(
     let owner_hwnd = match window.hwnd() {
         Ok(hwnd) => hwnd.0 as isize,
         Err(error) => {
-            eprintln!("[buddyx][properties] 获取宿主窗口句柄失败：{error}");
+            buddyx_diag!("[buddyx][properties] 获取宿主窗口句柄失败：{error}");
             return Err(IpcError::io_error("ipc.error.propertiesFailed"));
         }
     };

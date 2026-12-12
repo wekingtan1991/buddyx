@@ -38,7 +38,7 @@ pub fn open_properties(path: &Path, owner_hwnd: isize) -> Result<(), IpcError> {
             let initialized =
                 unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
             if initialized.is_err() {
-                eprintln!(
+                buddyx_diag!(
                     "[buddyx][properties] 属性线程 OLE 初始化失败（HRESULT 0x{:08x}）",
                     initialized.0 as u32
                 );
@@ -58,7 +58,7 @@ pub fn open_properties(path: &Path, owner_hwnd: isize) -> Result<(), IpcError> {
             if !shown.as_bool() {
                 // 解析已通过、弹窗失败的窗口极小（句柄失效等），留诊断痕迹。
                 // 对话框是外部 UI，此刻回执早已返回，错误无法再送回前端。
-                eprintln!("[buddyx][properties] SHObjectProperties 返回 FALSE");
+                buddyx_diag!("[buddyx][properties] SHObjectProperties 返回 FALSE");
             }
             // S_OK（0）才需要配对的 CoUninitialize；S_FALSE 表示线程上已有套件。
             if initialized.0 == 0 {
@@ -68,7 +68,7 @@ pub fn open_properties(path: &Path, owner_hwnd: isize) -> Result<(), IpcError> {
         })
         .map(|_handle| ())
         .map_err(|error| {
-            eprintln!("[buddyx][properties] 属性线程启动失败：{error}");
+            buddyx_diag!("[buddyx][properties] 属性线程启动失败：{error}");
             IpcError::io_error("ipc.error.propertiesFailed")
         })
 }
