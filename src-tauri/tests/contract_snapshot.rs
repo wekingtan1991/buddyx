@@ -1524,9 +1524,16 @@ fn ipc_event_names_match_snapshot() {
 }
 
 /// 对每个变体做穷举 match 并序列化，得到「变体名 → serde tag」。
-/// 新增变体而漏改此处 → 编译失败；改 tag 属性 → 与 fixture 不一致。
+/// 改 tag 属性 → 与 fixture 不一致（断言红）。
+///
+/// 穷举守卫（票 #145）：宏内先做一次对枚举的**真穷举 match**——手工罗列的
+/// 变体清单少列一个时，这个 match 非穷举，直接编译红、错误指向调用点。
+/// 此前只逐个构造声明过的变体，新增变体漏改这里三处全绿，编译护栏并不存在。
 macro_rules! enum_tags {
     ($enum:ty: $($variant:ident),+ $(,)?) => {{
+        const _: fn($enum) -> &'static str = |value| match value {
+            $(<$enum>::$variant => stringify!($variant),)+
+        };
         let mut map = BTreeMap::new();
         $({
             let value = <$enum>::$variant;
