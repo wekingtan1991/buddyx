@@ -2,13 +2,14 @@
 
 > **owner**：本文件由 **dispatcher（总调度）会话**在关票 / 收口时维护；功能票会话只读，要改先交给 dispatcher。
 > **TTL**：`last-verified` 距今 > 30 天即视为可能过时，任何会话开工前先核对「ADR 是否新增 / 红线是否仍成立 / 命令是否可跑」。
-> **last-verified**：2026-12-10
+> **last-verified**：2026-12-12
 
 Windows 文件管理器（BuddyX）——类 Explorer。Tauri 2 + React 19 + Rust。卖点：大目录即时渲染（分页架构，内存品类第一梯队）、滚动流畅。
 
 ## 现在做什么
 
-- 里程碑母票与执行序：GitHub Issues（`wekingtan1991/buddyx`）里带「规格母票」的最新 issue，按其正文「建议执行序」（以最新修订为准）定位本轮票，别按 issue 更新时间猜。
+- 执行序唯一真相源：**Projects 表 `BuddyX Roadmap` 的 Queue 视图**（`Status=Todo` 按 `Rank` 升序）。定位本轮票读 Queue，不是读 issue 正文「建议执行序」——母票 #54 已于 v1.0 收口关闭，不再承载执行序（纪律见 `docs/project-management.md`）。
+- 阶段范围：Milestone（`M3` 为当前冻结轮，14 张）；新票进下一个 Milestone/Backlog，不插当前范围。
 - 离线快照：`docs/specs/`（活规格在 GitHub，冲突以 issue 为准）。
 
 ## 硬红线（违约 = 架构事故，动手前先读）
@@ -19,10 +20,12 @@ Windows 文件管理器（BuddyX）——类 Explorer。Tauri 2 + React 19 + Rus
 4. **main 禁直推**——全走 PR，`lint / test / build / perf-smoke` 四道全绿才合（ci-gates §6）。
 5. **禁代拍闸门**——「进里程碑 / 改 wedge / 止损」只有用户能拍。
 6. **三盏红灯，撞灯即停**——留存反面证据（改 wedge 不堆功能）/ alpha 依赖 / 需改 ADR 或预算。留痕 `docs/reports/闸门B-留存判定.md`。
+7. **顺序是状态，不是文档**——执行序只存在于 Projects 表 `Rank` 字段（靠拖拽），禁写散文式「执行序 / 修订 N」。写进 issue 正文或评论即违规（`docs/project-management.md` 原则 1）。
+8. **范围冻结**——Milestone 开工时锁定票集，新票默认进下一个 Milestone/Backlog，不插当前范围（`docs/project-management.md` 原则 2）。
 
 ## 冷启动 60 秒
 
-定位本轮票 → 读对应 ADR / 规格 / 规范 → 核对 git 与开放 PR（确认没人正在做）→ 动手。
+读 Projects 表 Queue 视图（`Rank` 升序）定位本轮票 → 读对应 ADR / 规格 / 规范 → 核对 git 与开放 PR（确认没人正在做）→ 动手。
 
 ## 常用命令
 
@@ -52,6 +55,7 @@ pnpm perf:check     # 观测：空闲内存 / 冷启动（对外参考区间，�
 | IPC 契约与快照测试                                      | `docs/ipc-contract.md`                                                                |
 | 门禁与 CI / 四道 checks / 发布链                        | `docs/ci-gates.md`                                                                    |
 | 产品决策 / 非目标 / 规格                                | `docs/specs/0001` `0002` `0003`                                                       |
+| 项目管理方式（三原则 / 三层分离 / 节奏）                | `docs/project-management.md`                                                          |
 | 调度（一票一会话 / 自动收口 / 评审闭环）                | `docs/agents/dispatcher.md` + `dispatcher-buddyx.md`                                  |
 | Issue 操作 / P0–P3 定级                                 | `docs/agents/issue-tracker.md`                                                        |
 | 视觉基准 / 设计 tokens                                  | `docs/design/` + ADR-0009                                                             |
