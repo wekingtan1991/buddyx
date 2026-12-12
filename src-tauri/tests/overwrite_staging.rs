@@ -620,3 +620,255 @@ fn a_second_process_starting_does_not_destroy_the_first_process_backup() {
         b"old content"
     );
 }
+
+/// 票 #139 断言助手：目标目录里不得残留任何 `.buddyx-tmp` 覆盖临时文件。
+fn assert_no_tmp_residue(destination: &Path) {
+    for item in std::fs::read_dir(destination).expect("列出目标目录") {
+        let name = item.expect("目录项").file_name();
+        assert!(
+            !name.to_string_lossy().ends_with(".buddyx-tmp"),
+            "覆盖临时文件必须被清理，发现残留：{name:?}"
+        );
+    }
+}
+
+/// 票 #139：降级覆盖在写入临时文件阶段失败（源被独占锁定），旧文件必须完好、
+/// 无 tmp 残留——「先写 tmp 再原子替换」的前半段失败不碰目标。
+#[cfg(windows)]
+#[test]
+fn degraded_overwrite_failure_at_tmp_write_keeps_the_old_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+    // 独占句柄：读源文件失败，tmp 都写不出来。
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(source.join("报告.txt"))
+        .expect("独占打开源文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-tmp-fail",
+        OperationKind::Copy,
+        &[entry("报告.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+    drop(lock);
+
+    assert_eq!(outcome.progress.completed, 0);
+    assert_eq!(outcome.progress.failed, 1);
+    assert_eq!(outcome.progress.failures[0].kind, FailureKind::FileLocked);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).expect("旧文件必须完好"),
+        b"old"
+    );
+    assert_no_tmp_residue(&destination);
+}
+
+/// 票 #139：降级覆盖在原子替换阶段失败（目标被独占锁定），tmp 被清掉、
+/// 旧文件完好——新代码路径专属的清理责任。
+#[cfg(windows)]
+#[test]
+fn degraded_overwrite_failure_at_replace_keeps_the_old_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+    // 目标被锁：tmp 能写出来，rename 替换必失败。
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(destination.join("报告.txt"))
+        .expect("独占打开目标文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-replace-fail",
+        OperationKind::Copy,
+        &[entry("报告.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+    drop(lock);
+
+    assert_eq!(outcome.progress.completed, 0);
+    assert_eq!(outcome.progress.failed, 1);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).expect("旧文件必须完好"),
+        b"old"
+    );
+    assert_no_tmp_residue(&destination);
+}
+
+/// 票 #139：降级覆盖成功路径——新内容落地、无 tmp 残留、撤销照旧降级。
+#[test]
+fn degraded_overwrite_replaces_content_and_leaves_no_tmp() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-degraded-ok",
+        OperationKind::Copy,
+        &[entry("报告.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.completed, 1);
+    assert_eq!(outcome.progress.failed, 0);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).expect("新内容落地"),
+        b"new"
+    );
+    assert_no_tmp_residue(&destination);
+    assert!(outcome.undo_degraded, "降级覆盖仍然不可撤销");
+}
+
+/// 票 #139：移动覆盖文件 → 文件改走单步 rename 原子替换。源被独占锁定时
+/// rename 失败，旧目标必须完好（旧实现先删目标，会把它毁掉）。
+#[cfg(windows)]
+#[test]
+fn degraded_move_overwrite_failure_keeps_the_old_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(source.join("报告.txt"))
+        .expect("独占打开源文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-move-overwrite-fail",
+        OperationKind::Move,
+        &[entry("报告.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+    drop(lock);
+
+    assert_eq!(outcome.progress.completed, 0);
+    assert_eq!(outcome.progress.failed, 1);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).expect("旧文件必须完好"),
+        b"old"
+    );
+    assert!(source.join("报告.txt").exists(), "失败的移动不碰源");
+}
+
+/// 票 #139：移动覆盖文件 → 文件的成功路径——单步替换，源消失、新内容落地。
+#[test]
+fn degraded_move_overwrite_replaces_the_file_in_one_step() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    std::fs::create_dir_all(&source).expect("源目录");
+    std::fs::create_dir_all(&destination).expect("目标目录");
+    std::fs::write(source.join("报告.txt"), b"new").expect("源文件");
+    std::fs::write(destination.join("报告.txt"), b"old").expect("旧文件");
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-move-overwrite-ok",
+        OperationKind::Move,
+        &[entry("报告.txt", &source, &destination)],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.completed, 1);
+    assert_eq!(
+        std::fs::read(destination.join("报告.txt")).expect("新内容落地"),
+        b"new"
+    );
+    assert!(!source.join("报告.txt").exists(), "源已移走");
+    assert_no_tmp_residue(&destination);
+}
+
+/// 票 #139：目录覆盖无法原地替换，保持先删后复制（删之前无备份本就是
+/// 「强确认不可恢复」语义）；删除失败则条目失败，旧目录保持不动。
+#[test]
+fn degraded_overwrite_of_a_directory_still_replaces_it() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    let source_nested = source.join("大目录");
+    let destination_nested = destination.join("大目录");
+    std::fs::create_dir_all(&source_nested).expect("源目录");
+    std::fs::create_dir_all(&destination_nested).expect("目标目录");
+    std::fs::write(source_nested.join("新.txt"), b"new").expect("新子文件");
+    std::fs::write(destination_nested.join("旧.txt"), b"old").expect("旧子文件");
+
+    let dir_entry = ResolvedEntry {
+        id: "id-大目录".to_owned(),
+        name: "大目录".to_owned(),
+        kind: EntryKind::Directory,
+        source: source_nested.clone(),
+        destination: destination_nested.clone(),
+    };
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = operations::execute(
+        "op-dir-overwrite",
+        OperationKind::Copy,
+        &[dir_entry],
+        &AtomicBool::new(false),
+        OverwriteBackup::direct(&staging),
+        &overwrite_policy(),
+        false,
+        |_| {},
+    );
+
+    assert_eq!(outcome.progress.completed, 1);
+    assert_eq!(
+        std::fs::read(destination_nested.join("新.txt")).expect("新内容落地"),
+        b"new"
+    );
+    assert!(
+        !destination_nested.join("旧.txt").exists(),
+        "旧目录按先删后复制被整体替换"
+    );
+}

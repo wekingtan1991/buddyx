@@ -277,6 +277,7 @@
       "operation.engineNotStarted": "The delete did not respond. It was aborted, please retry.",
       "operation.directoryNotEmpty": "The folder still has contents, so it was not removed.",
       "operation.ioError": "Disk operation failed. Skipped.",
+      "operation.sourceLeftBehind": "The destination was updated, but the source could not be deleted and remains in place.",
       "operation.stagingUnavailable": "The staging area is unavailable, so this overwrite cannot be undone.",
       "settingsSaveFailed": "Could not save settings. Try again later.",
       "updateCheckFailed": "Could not check for updates. Check your connection and try again.",

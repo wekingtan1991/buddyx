@@ -487,13 +487,12 @@ where
                     }
                 }
                 OperationKind::Move => {
-                    // 移动没有子项级语义（见 move_entry：跳过子项会在源删除里
-                    // 丢数据），仍按条目级返回，这里只是对齐复制分支的类型。
+                    // 移动没有子项级跳过（跳过子项会在源删除里丢数据）；但跨盘
+                    // 回退的「源删除失败」以残留明细随 Ok 返回（票 #139）。
                     if overwriting {
                         move_entry_overwriting(&entry.source, &destination, cancel)
-                            .map(|_| Vec::new())
                     } else {
-                        move_entry(&entry.source, &destination, cancel).map(|_| Vec::new())
+                        move_entry(&entry.source, &destination, cancel)
                     }
                 }
                 // 删除走 execute_delete，不进复制/移动执行器；到这里是调用方错误。
@@ -809,9 +808,16 @@ fn record_child_failures(
 ) {
     for failure in failures {
         if progress.failures.len() < MAX_PROGRESS_FAILURES {
+            // relative 为空表示残留的就是源条目自身（跨盘移动源删除失败，
+            // 票 #139），名称不带目录前缀。
+            let name = if failure.relative.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{}\\{}", entry.name, failure.relative)
+            };
             progress.failures.push(OperationFailure {
                 entry_id: entry.id.clone(),
-                name: format!("{}\\{}", entry.name, failure.relative),
+                name,
                 kind: failure.failure.kind,
                 message_key: failure.failure.message_key.to_owned(),
                 holder: failure.failure.holder,
@@ -1053,10 +1059,11 @@ fn followed_metadata(source: &Path) -> Result<std::fs::Metadata, EntryFailure> {
 
 /// 无备份覆盖（暂存降级专用）：目标旧文件可能仍在原位，直接接管。
 ///
-/// 用户已在冲突对话框确认覆盖，终态会明示不可撤销。文件交给
-/// `std::fs::copy` 原地截断重写；目录无法原地合并，先整体删除再复制
-/// （删除失败则条目失败，旧目录保持不动）。子项级语义与 [`copy_entry`]
-/// 一致（票 #138）：目录内部的子项失败收集返回，不拖垮整条目录。
+/// 用户已在冲突对话框确认覆盖，终态会明示不可撤销。文件改走
+/// [`copy_file_overwriting`] 的「临时名写入 + 原子替换」（票 #139）；目录无法
+/// 原地合并，保持先整体删除再复制（删之前无备份本就是「强确认不可恢复」
+/// 语义，票 #55；删除失败则条目失败，旧目录保持不动）。子项级语义与
+/// [`copy_entry`] 一致（票 #138）：目录内部的子项失败收集返回，不拖垮整条目录。
 fn copy_entry_overwriting(
     source: &Path,
     destination: &Path,
@@ -1071,18 +1078,75 @@ fn copy_entry_overwriting(
         remove_existing_destination(destination)?;
         copy_directory(source, destination, cancel, on_child, &mut HashSet::new())
     } else {
-        copy_file(source, destination, cancel).map(|_| Vec::new())
+        copy_file_overwriting(source, destination, cancel).map(|_| Vec::new())
     }
 }
 
-/// 无备份覆盖的移动变体：rename 要求目标不存在，先删掉旧条目。
-fn move_entry_overwriting(
+/// 覆盖写入用的临时名：与目标同目录（同卷才能原子 rename 替换）。
+fn overwriting_tmp_path(destination: &Path) -> PathBuf {
+    let mut name = destination
+        .file_name()
+        .map(|name| name.to_owned())
+        .unwrap_or_default();
+    name.push(".buddyx-tmp");
+    destination.with_file_name(name)
+}
+
+/// 无备份覆盖的文件变体（票 #139）：先写 `<name>.buddyx-tmp`，成功后
+/// `rename` 原子替换目标（Windows `MoveFileEx(REPLACE_EXISTING)`）。
+///
+/// 中途失败（盘满 / 断网 / 源被锁）只留下 tmp——清掉即可，旧目标自始至终
+/// 未被触碰；消除「先删后写 / 原地截断」把旧文件毁在半路的窗口。
+fn copy_file_overwriting(
     source: &Path,
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), EntryFailure> {
+    let tmp = overwriting_tmp_path(destination);
+    if let Err(error) = copy_file(source, &tmp, cancel) {
+        // 写 tmp 失败：清掉残留，目标原样。
+        if let Err(cleanup) = std::fs::remove_file(verbose_path(&tmp)) {
+            buddyx_diag!("[buddyx][operation] cleanup overwrite tmp failed: {cleanup}");
+        }
+        return Err(error);
+    }
+    let result = with_lock_retries(cancel, || {
+        std::fs::rename(verbose_path(&tmp), verbose_path(destination))
+    });
+    if let Err(error) = result {
+        if let Err(cleanup) = std::fs::remove_file(verbose_path(&tmp)) {
+            buddyx_diag!("[buddyx][operation] cleanup overwrite tmp failed: {cleanup}");
+        }
+        return Err(classify(&error, destination));
+    }
+    Ok(())
+}
+
+/// 无备份覆盖的移动变体（票 #139）。
+///
+/// 文件 → 非目录目的地：`rename` 自带 `MOVEFILE_REPLACE_EXISTING`，一步原子
+/// 替换，不再先删目标；涉及目录仍先删后移（目录无法原地替换，删之前无备份
+/// 本就是「强确认不可恢复」语义，票 #55）。
+fn move_entry_overwriting(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled());
+    }
+    let source_is_file = verbose_metadata(source)
+        .map(|meta| !meta.is_dir())
+        .unwrap_or(false);
+    let destination_is_dir = verbose_metadata(destination)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false);
+    if source_is_file && !destination_is_dir {
+        return with_lock_retries(cancel, || {
+            std::fs::rename(verbose_path(source), verbose_path(destination))
+        })
+        .map(|_| Vec::new())
+        .map_err(|error| classify(&error, source));
     }
     remove_existing_destination(destination)?;
     move_entry(source, destination, cancel)
@@ -1259,7 +1323,15 @@ fn cancelled() -> EntryFailure {
 }
 
 /// 移动条目：同盘用 `rename`（原子），跨盘回退为复制 + 删除。
-fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), EntryFailure> {
+///
+/// 票 #139：跨盘回退里「复制成功、源删除失败」不再整条报失败——目标已完整
+/// 落地，改报「成功 + 失败清单记源残留」（`Ok` 携带残留明细），避免重试时
+/// 复制出第二份副本。
+fn move_entry(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled());
     }
@@ -1274,26 +1346,59 @@ fn move_entry(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<
         std::fs::rename(verbose_path(source), verbose_path(destination))
     });
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Vec::new()),
         Err(error) if is_cross_device(&error) => {
-            let child_failures = copy_entry(source, destination, cancel, &mut |_| {})?;
-            // 移动必须全有全无（票 #138 的子项级语义只属于纯复制）：跳过的
-            // 子项会在随后的源删除里丢数据，任一子项失败就按条目级失败收场，
-            // 源目录原样保留。
-            if let Some(first) = child_failures.into_iter().next() {
-                return Err(first.failure);
-            }
-            remove_entry(source).map_err(|error| classify(&error, source))
+            copy_then_remove_source(source, destination, cancel)
         }
         Err(error) => Err(classify(&error, source)),
+    }
+}
+
+/// 跨盘移动的回退：复制到目的地后删除源。
+///
+/// 移动必须全有全无（票 #138 的子项级语义只属于纯复制）：跳过的子项会在
+/// 随后的源删除里丢数据，任一子项失败就按条目级失败收场，源目录原样保留。
+/// 复制成功而源删除失败时按「源残留」上报（票 #139）：目标是完整的，残留
+/// 明细的 `relative` 为空，表示残留的就是源条目自身。
+fn copy_then_remove_source(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<ChildCopyFailure>, EntryFailure> {
+    let child_failures = copy_entry(source, destination, cancel, &mut |_| {})?;
+    if let Some(first) = child_failures.into_iter().next() {
+        return Err(first.failure);
+    }
+    match remove_entry(source) {
+        Ok(()) => Ok(Vec::new()),
+        Err(error) => {
+            buddyx_diag!(
+                "[buddyx][move] source leftover after copy: {error} source={}",
+                source.display()
+            );
+            Ok(vec![ChildCopyFailure {
+                relative: String::new(),
+                failure: EntryFailure::new(
+                    FailureKind::IoError,
+                    "ipc.error.operation.sourceLeftBehind",
+                ),
+            }])
+        }
     }
 }
 
 /// 无取消通道的条目移动，供撤销路径（`undo::apply`）复用：同盘 rename（原子），
 /// 跨盘回退为复制 + 删除，与正向移动语义一致——否则跨盘移动的撤销一步就会
 /// 整条失败且不可重试（v1 无 redo）。
+///
+/// 撤销路径不吞差异（票 #139）：正向移动把「源删除失败」降级为成功 + 残留
+/// 明细，撤销这里仍按整步失败上报（可重试），不静默成功。
 pub fn move_entry_unattended(source: &Path, destination: &Path) -> Result<(), EntryFailure> {
-    move_entry(source, destination, &AtomicBool::new(false))
+    let leftovers = move_entry(source, destination, &AtomicBool::new(false))?;
+    if let Some(first) = leftovers.into_iter().next() {
+        return Err(first.failure);
+    }
+    Ok(())
 }
 
 /// 对可重试的「文件被锁」错误做指数退避；其他错误立即返回。
@@ -2006,5 +2111,56 @@ mod tests {
 
         // 源不可见的保守口径不变：不可见即串行。
         assert!(!parallel_copy_eligible(&dir.path().join("missing.txt")));
+    }
+
+    /// 票 #139：跨盘回退里复制成功而源删除失败时，改报「成功 + 源残留」明细，
+    /// 不再把整条移动报成失败。用只允许读、不允许删的共享模式制造删除失败。
+    #[cfg(windows)]
+    #[test]
+    fn cross_device_move_leftover_reports_success_with_source_row() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("from");
+        let destination = dir.path().join("to");
+        std::fs::create_dir_all(&source).expect("源目录");
+        std::fs::create_dir_all(&destination).expect("目标目录");
+        std::fs::write(source.join("a.txt"), b"hello").expect("源文件");
+
+        // FILE_SHARE_READ：复制（读）能成，删除（需要 DELETE 共享位）必撞共享冲突。
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(source.join("a.txt"))
+            .expect("以只读共享打开源文件");
+
+        let outcome = copy_then_remove_source(
+            &source.join("a.txt"),
+            &destination.join("a.txt"),
+            &AtomicBool::new(false),
+        );
+        drop(lock);
+
+        let leftovers = outcome.expect("复制成功后源删除失败必须按成功 + 残留上报");
+        assert_eq!(leftovers.len(), 1);
+        assert_eq!(leftovers[0].relative, String::new(), "残留的就是源条目自身");
+        assert_eq!(
+            leftovers[0].failure.message_key,
+            "ipc.error.operation.sourceLeftBehind"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("a.txt")).expect("目标已完整落地"),
+            b"hello"
+        );
+        assert!(source.join("a.txt").exists(), "源残留仍在原位");
+    }
+
+    /// 票 #139：覆盖写入的临时名与目标同目录（同卷才能原子替换），形态是
+    /// `<名称>.buddyx-tmp`。
+    #[test]
+    fn overwriting_tmp_path_stays_beside_the_destination() {
+        let tmp = overwriting_tmp_path(Path::new("D:\\dest\\报告.txt"));
+        assert_eq!(tmp, Path::new("D:\\dest\\报告.txt.buddyx-tmp"));
+        assert_eq!(tmp.parent(), Some(Path::new("D:\\dest")));
     }
 }
