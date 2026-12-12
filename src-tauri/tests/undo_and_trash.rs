@@ -124,6 +124,7 @@ fn view_range(start: u32, end: u32, expected_total: u64, expected_revision: &str
             direction: SortDirection::Asc,
         },
         filter: None,
+        show_hidden: false,
     }
 }
 
@@ -141,6 +142,7 @@ fn snapshot_revision(service: &listing::ListingService, target: &DirTarget) -> S
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         })
         .expect("读取快照")
         .revision

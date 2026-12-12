@@ -8,6 +8,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   sidebarVisible: true,
   defaultView: "list",
   parallelCopy: false,
+  showHidden: false,
 };
 
 /** 设置面板的全部默认排序选项；文案 key 见 i18n 的 `settings.sort.*`。 */

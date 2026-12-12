@@ -59,9 +59,10 @@ function withDiscoveredRoots(
 export function useDirectoryBrowserController(
   client: IpcClient = ipcClient,
   defaultSort: SortSpec = DEFAULT_SORT,
+  showHidden = false,
 ): BrowserController {
   const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, () =>
-    createTabsState(defaultSort),
+    createTabsState(defaultSort, showHidden),
   );
   /** 偏好是异步读回来的：第一次变化才需要把默认排序灌进所有标签。 */
   const appliedSortRef = useRef(defaultSort);
@@ -73,6 +74,18 @@ export function useDirectoryBrowserController(
     appliedSortRef.current = defaultSort;
     dispatchTabs({ type: "applyDefaultSort", sort: defaultSort });
   }, [defaultSort, dispatchTabs]);
+  /**
+   * 「显示隐藏文件」同样来自异步读回的偏好（票 #232）：口径变化落到全部
+   * 标签，等同 setSort 的换代重拉，而不是同目录刷新。
+   */
+  const appliedShowHiddenRef = useRef(showHidden);
+  useEffect(() => {
+    if (appliedShowHiddenRef.current === showHidden) {
+      return;
+    }
+    appliedShowHiddenRef.current = showHidden;
+    dispatchTabs({ type: "applyShowHidden", showHidden });
+  }, [showHidden, dispatchTabs]);
   const [bootNonce, setBootNonce] = useState(0);
   const [clipboard, setClipboard] = useState(initialClipboardState);
   /**

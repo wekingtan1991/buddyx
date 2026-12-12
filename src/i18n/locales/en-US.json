@@ -329,6 +329,10 @@
     },
     "parallelCopy": {
       "label": "Copy many small files in parallel"
+    },
+    "showHidden": {
+      "label": "Show hidden files",
+      "hint": "Protected operating system files stay hidden"
     }
   },
   "update": {

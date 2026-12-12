@@ -189,6 +189,32 @@ impl EntryAttributes {
             && !self.is_symlink
             && localization_candidate_attributes(&self.own)
     }
+
+    /// 条目是否出现在当前可见性口径的列表里（票 #232）。
+    ///
+    /// 默认对齐 Explorer 出厂默认：hidden 与 system 都不列出。`show_hidden`
+    /// 只放行 hidden——受保护的操作系统文件仍隐藏，放开二级口径属 #299。
+    /// 判定用链接自身属性（与扫描 / 展示共用同一次 lstat），悬空链接不会
+    /// 因为跟随失败被误判为可见。
+    pub fn is_visible_in_listing(&self, show_hidden: bool) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+            const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+            let attributes = self.own.file_attributes();
+            if attributes & FILE_ATTRIBUTE_SYSTEM != 0 {
+                return false;
+            }
+            attributes & FILE_ATTRIBUTE_HIDDEN == 0 || show_hidden
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = show_hidden;
+            true
+        }
+    }
 }
 
 /// 目录自身属性里是否带 READONLY（0x1）或 SYSTEM（0x4）。

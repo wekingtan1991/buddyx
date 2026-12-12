@@ -22,6 +22,7 @@ describe("应用级偏好与设置入口（票 #60；主题字段已随 #244 删
       sidebarVisible: false,
       defaultView: "grid" as const,
       parallelCopy: false,
+      showHidden: false,
     };
 
     render(<App client={stub} initialPreferences={stored} />);
@@ -85,5 +86,26 @@ describe("应用级偏好与设置入口（票 #60；主题字段已随 #244 删
     await userEvent.selectOptions(within(dialog).getByLabelText("界面语言"), "en-US");
     expect(stub.preferenceUpdates[stub.preferenceUpdates.length - 1]?.language).toBe("en-US");
     expect(await screen.findByText("3 items")).toBeDefined();
+  });
+
+  it("显示隐藏文件开关落到偏好并让列表按新口径重拉（票 #232）", async () => {
+    const stub = createBrowserStub();
+    render(<App client={stub} initialPreferences={stub.appPreferences} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.click(screen.getByRole("button", { name: "设置（Ctrl+,）" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    const toggle = within(dialog).getByRole("checkbox", { name: "显示隐藏文件" });
+    toggle.focus();
+    await userEvent.keyboard(" ");
+
+    expect(stub.preferenceUpdates[stub.preferenceUpdates.length - 1]?.showHidden).toBe(true);
+    await waitFor(() => {
+      const last = stub.calls[stub.calls.length - 1];
+      expect(last?.showHidden).toBe(true);
+    });
+    // 默认口径下不发 showHidden（缺省 false），契约保持向后兼容。
+    const first = stub.calls[0];
+    expect(first?.showHidden).toBe(false);
   });
 });

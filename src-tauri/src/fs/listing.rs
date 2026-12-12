@@ -63,7 +63,7 @@ impl ListingService {
     pub fn page(&self, request: &DirListingRequest) -> Result<DirListingPage, IpcError> {
         request.validate()?;
 
-        let snapshot = self.listing(&request.target, request.sort)?;
+        let snapshot = self.listing(&request.target, request.sort, request.show_hidden)?;
         // 过滤词不参与缓存键：目录内容与排序结果按目录缓存，过滤只作用于
         // 下发前的这一页——否则每敲一个字符都会把 10 万条重扫一遍（票 #14）。
         let query = FilterQuery::parse(request.filter_query());
@@ -102,7 +102,7 @@ impl ListingService {
     ) -> Result<Vec<OperationEntry>, IpcError> {
         range.validate()?;
 
-        let snapshot = self.rescan(target, range.sort)?;
+        let snapshot = self.rescan(target, range.sort, range.show_hidden)?;
         if snapshot.revision != range.expected_revision {
             return Err(IpcError::not_found("ipc.error.selectionExpired"));
         }
@@ -146,13 +146,16 @@ impl ListingService {
     ///
     /// 过滤词刻意不在参数里——它不参与缓存键（票 #14），切片由调用方在
     /// 这份完整结果上做，这样翻页与区间解析共享同一份权威清单。
+    /// `show_hidden` 则必须进缓存键（票 #232）：扫描期就把被隐藏的条目剔掉，
+    /// 同一目录的「默认视图」与「显示隐藏文件」是两份不同的快照与指纹。
     fn listing(
         &self,
         target: &DirTarget,
         sort: SortSpec,
+        show_hidden: bool,
     ) -> Result<Arc<ListingSnapshot>, IpcError> {
         let (path, modified) = inspect_target(target)?;
-        let key = CacheKey::new(target, sort);
+        let key = CacheKey::new(target, sort, show_hidden);
 
         if let Some(snapshot) = modified.and_then(|modified| self.cached(&key, modified)) {
             return Ok(snapshot);
@@ -193,13 +196,14 @@ impl ListingService {
                 return;
             }
             let attributes = paths::path_attributes(&path.join(name));
-            let kind = attributes.as_ref().map(|attributes| attributes.kind());
             // 新条目也可能带 desktop.ini（#162）：补丁路径与全量扫描同一套
-            // 判定，否则补丁后的列表漏掉本地化名。
+            // 判定，否则补丁后的列表漏掉本地化名。可见性不在这里判——不同
+            // 缓存快照的 `show_hidden` 口径不同（票 #232），要按快照逐份判。
             let label = attributes
-                .filter(paths::EntryAttributes::is_localization_candidate)
+                .as_ref()
+                .filter(|attributes| attributes.is_localization_candidate())
                 .and_then(|_| localized_label(&path.join(name)));
-            changes.push((name.to_owned(), kind, label));
+            changes.push((name.to_owned(), attributes, label));
         }
 
         let mut cache = self.lock_cache();
@@ -218,18 +222,25 @@ impl ListingService {
             let mut entries = previous_snapshot.entries.clone();
             let mut labels = previous_snapshot.labels.clone();
             let path = previous_snapshot.path.clone();
-            for (name, kind, label) in &changes {
+            for (name, attributes, label) in &changes {
                 entries.retain(|current| current.name.as_str() != name.as_str());
                 labels.remove(name.as_str());
-                if let Some(kind) = kind {
-                    if let Some(label) = label {
-                        labels.insert(name.as_str().into(), label.as_str().into());
-                    }
-                    entries.push(IndexedEntry {
-                        name: name.clone(),
-                        kind: *kind,
-                    });
+                // 可见性按这份快照自己的口径判定（票 #232）：默认视图的缓存
+                // 不会因为来了一个 hidden / system 条目就长出这一行；属性被
+                // 改成隐藏的已有条目也会在这里被摘掉。
+                let Some(attributes) = attributes
+                    .as_ref()
+                    .filter(|attributes| attributes.is_visible_in_listing(entry.key.show_hidden))
+                else {
+                    continue;
+                };
+                if let Some(label) = label {
+                    labels.insert(name.as_str().into(), label.as_str().into());
                 }
+                entries.push(IndexedEntry {
+                    name: name.clone(),
+                    kind: attributes.kind(),
+                });
             }
             order::sort_entries(&mut entries, entry.key.sort);
             let revision = revision_of(target, &entries);
@@ -259,9 +270,19 @@ impl ListingService {
     /// 区间提交只在选区跨未加载页时发生，一次 Operation 多一次目录扫描
     /// （10 万项 ≤150ms）远小于操作本身；顺带让这条路径不再受「缓存只看
     /// 目录 mtime」影响（#39 P2-3）。结果照常写回缓存，后续翻页仍可复用。
-    fn rescan(&self, target: &DirTarget, sort: SortSpec) -> Result<Arc<ListingSnapshot>, IpcError> {
+    fn rescan(
+        &self,
+        target: &DirTarget,
+        sort: SortSpec,
+        show_hidden: bool,
+    ) -> Result<Arc<ListingSnapshot>, IpcError> {
         let (path, modified) = inspect_target(target)?;
-        self.scan_into_cache(target, &path, CacheKey::new(target, sort), modified)
+        self.scan_into_cache(
+            target,
+            &path,
+            CacheKey::new(target, sort, show_hidden),
+            modified,
+        )
     }
 
     fn scan_into_cache(
@@ -272,7 +293,7 @@ impl ListingService {
         modified: Option<SystemTime>,
     ) -> Result<Arc<ListingSnapshot>, IpcError> {
         self.scans.fetch_add(1, AtomicOrdering::Relaxed);
-        let mut entries = scan_directory(path, key.sort)?;
+        let mut entries = scan_directory(path, key.sort, key.show_hidden)?;
         order::sort_entries(&mut entries, key.sort);
         // 指纹在排序后的中间行上算；随后只保留索引需要的名称与种类。
         // 中间行不带 id 与展示字段：10 万条时它们只该存在于「可见页」这一层
@@ -407,14 +428,17 @@ struct CacheKey {
     root_id: String,
     segments: Vec<String>,
     sort: SortSpec,
+    /// 可见性口径（票 #232）：同一目录的默认视图与「显示隐藏文件」是两份快照。
+    show_hidden: bool,
 }
 
 impl CacheKey {
-    fn new(target: &DirTarget, sort: SortSpec) -> Self {
+    fn new(target: &DirTarget, sort: SortSpec, show_hidden: bool) -> Self {
         Self {
             root_id: target.root_id.clone(),
             segments: target.segments.clone(),
             sort,
+            show_hidden,
         }
     }
 }
@@ -470,7 +494,11 @@ impl order::SortEntry for ScanEntry {
     }
 }
 
-fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcError> {
+fn scan_directory(
+    path: &Path,
+    sort: SortSpec,
+    show_hidden: bool,
+) -> Result<Vec<ScanEntry>, IpcError> {
     // verbatim 前缀只解析一次：`DirEntry::path` 继承 `read_dir` 拿到的目录形式，
     // 逐条再走一遍等于每条都扫一遍字符串（#192）。
     let reader = std::fs::read_dir(paths::verbose_path(path)).map_err(map_io_error)?;
@@ -490,6 +518,11 @@ fn scan_directory(path: &Path, sort: SortSpec) -> Result<Vec<ScanEntry>, IpcErro
         let Some(attributes) = paths::entry_attributes(&item) else {
             continue;
         };
+        // 可见性在排序前判定（票 #232）：被隐藏的条目根本不进快照，指纹、
+        // 总数与行号都只描述用户看得到的这一份清单。
+        if !attributes.is_visible_in_listing(show_hidden) {
+            continue;
+        }
         // 展示字段跟随目标；悬空链接退回链接自身的属性，这样它仍出现在列表里
         // 可供删除（票 #132）。
         let display = attributes.display_or_own();
@@ -872,6 +905,7 @@ mod tests {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         }
     }
 
@@ -889,6 +923,7 @@ mod tests {
                     direction: SortDirection::Asc,
                 },
                 filter: None,
+                show_hidden: false,
             })
             .expect("读取快照")
             .revision
@@ -1049,6 +1084,7 @@ mod tests {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
             },
+            true,
         )
         .expect("扫描临时目录");
         assert_eq!(rows.len(), 2);
@@ -1061,6 +1097,7 @@ mod tests {
                 key: SortKey::Size,
                 direction: SortDirection::Asc,
             },
+            true,
         )
         .expect("按大小扫描临时目录");
         assert!(by_size.iter().all(|row| row.size_bytes.is_some()));
@@ -1104,6 +1141,7 @@ mod tests {
                     direction: SortDirection::Asc,
                 },
                 filter: None,
+                show_hidden: false,
             })
             .expect("枚举含链接与占位文件的目录");
         let row = |name: &str| {
@@ -1217,6 +1255,7 @@ mod tests {
                 },
                 sort,
                 filter: None,
+                show_hidden: false,
             })
             .expect("枚举含本地化目录");
         let row = |name: &str| {
@@ -1264,6 +1303,7 @@ mod tests {
                 },
                 sort,
                 filter: Some("白菜".to_owned()),
+                show_hidden: false,
             })
             .expect("按本地化名过滤");
         assert_eq!(filtered.total, 1, "过滤词命中本地化名");
@@ -1293,6 +1333,7 @@ mod tests {
                     direction: SortDirection::Asc,
                 },
                 filter: None,
+                show_hidden: false,
             })
             .expect("超过 MAX_PATH 的目录必须可浏览");
 
@@ -1428,14 +1469,78 @@ mod tests {
             direction: SortDirection::Asc,
         };
 
-        let cached = service.listing(&target, sort).expect("首次扫描");
-        let hit = service.listing(&target, sort).expect("缓存命中");
-        let rescanned = service.rescan(&target, sort).expect("强制重扫");
+        let cached = service.listing(&target, sort, false).expect("首次扫描");
+        let hit = service.listing(&target, sort, false).expect("缓存命中");
+        let rescanned = service.rescan(&target, sort, false).expect("强制重扫");
 
         assert_eq!(cached.revision, hit.revision, "缓存命中必须复用同一指纹");
         assert_eq!(
             cached.revision, rescanned.revision,
             "内容相同时，重扫必须得到同一指纹"
+        );
+    }
+
+    /// 名字级补丁也要遵守可见性口径（票 #232）：默认视图不会因为来了一个
+    /// hidden 条目就长出这一行，显示隐藏文件的缓存才会补进去。
+    #[cfg(windows)]
+    #[test]
+    fn name_patch_respects_the_visibility_switch() {
+        fn set_attributes(path: &Path, flag: &str) {
+            let output = std::process::Command::new("attrib")
+                .arg(flag)
+                .arg(path)
+                .output()
+                .expect("attrib 必须可用");
+            assert!(output.status.success(), "attrib {flag} 失败: {path:?}");
+        }
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(dir.path().join("可见.txt"), b"x").expect("写入夹具");
+        let target = roots::target_from_path(dir.path()).expect("临时目录必须能解析为逻辑目标");
+        let service = ListingService::new();
+        let sort = SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Asc,
+        };
+        let request = |show_hidden: bool| DirListingRequest {
+            target: target.clone(),
+            page: PageRequest {
+                offset: 0,
+                limit: 20,
+            },
+            sort,
+            filter: None,
+            show_hidden,
+        };
+
+        // 先把两个口径的快照都建好，再让隐藏文件出现并走补丁路径。
+        service.page(&request(false)).expect("默认视图");
+        service.page(&request(true)).expect("显示隐藏文件视图");
+
+        let hidden = dir.path().join("隐藏.txt");
+        std::fs::write(&hidden, b"x").expect("写入隐藏夹具");
+        set_attributes(&hidden, "+H");
+        service.patch_changed_names(&target, &["隐藏.txt".to_owned()]);
+
+        let default_view = service.page(&request(false)).expect("补丁后的默认视图");
+        assert_eq!(
+            default_view
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["可见.txt"],
+            "默认视图不得补进 hidden 条目"
+        );
+        let with_hidden = service.page(&request(true)).expect("补丁后的隐藏视图");
+        assert_eq!(
+            with_hidden
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["可见.txt", "隐藏.txt"],
+            "显示隐藏文件的口径必须补进 hidden 条目"
         );
     }
 }

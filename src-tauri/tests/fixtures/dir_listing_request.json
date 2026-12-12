@@ -15,5 +15,6 @@
     "key": "name",
     "direction": "asc"
   },
-  "filter": "报告 😀"
+  "filter": "报告 😀",
+  "showHidden": false
 }

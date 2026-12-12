@@ -329,6 +329,10 @@
     },
     "parallelCopy": {
       "label": "并行复制海量小文件"
+    },
+    "showHidden": {
+      "label": "显示隐藏文件",
+      "hint": "受保护的操作系统文件仍然隐藏"
     }
   },
   "update": {

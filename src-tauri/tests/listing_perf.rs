@@ -63,6 +63,7 @@ fn request(target: &DirTarget, offset: u32) -> DirListingRequest {
             direction: SortDirection::Asc,
         },
         filter: None,
+        show_hidden: false,
     }
 }
 

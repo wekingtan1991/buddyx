@@ -76,6 +76,14 @@ pub struct DirListingRequest {
     /// 时同样按不过滤处理。
     #[serde(default)]
     pub filter: Option<String>,
+    /// 「显示隐藏文件」开关（票 #232），属于视图口径而非导航目标。
+    ///
+    /// `false`（默认）对齐 Explorer 出厂默认：hidden 与 system 属性的条目
+    /// 都不列出；`true` 只放行 hidden，受保护的操作系统文件（system）仍不
+    /// 列出——放开二级口径属 #299。口径随请求显式传入，后端不读全局设置，
+    /// 缓存键因此也不会被别的窗口的设置污染。
+    #[serde(default)]
+    pub show_hidden: bool,
 }
 
 /// 枚举目标：后端发放的根标识 + 相对片段，永远不是拼接好的路径。
@@ -219,7 +227,7 @@ pub enum ViewModePreference {
     Grid,
 }
 
-/// 写盘的应用级偏好：只有这六项，per-tab 会话态一律不在其中（ADR-0003）。
+/// 写盘的应用级偏好：只有这七项，per-tab 会话态一律不在其中（ADR-0003）。
 ///
 /// 标签页 / 分屏 / 选区 / 撤销栈属于 Undo Scope 与浏览会话状态，重启即丢；
 /// 新增字段必须先过「不是会话态」这一关，并有测试锁死字段名集合。
@@ -236,6 +244,13 @@ pub struct AppPreferences {
     pub default_view: ViewModePreference,
     /// 海量小文件复制的并行 IO 段（票 #161）；新设置默认关闭。
     pub parallel_copy: bool,
+    /// 列出 hidden 属性条目（票 #232）；受保护的系统文件不受它影响。
+    ///
+    /// 默认 `false` 对齐 Explorer 出厂默认；口径随每次枚举 / 选区请求显式
+    /// 下发（[`DirListingRequest::show_hidden`] / [`ViewRange::show_hidden`]）。
+    /// `serde(default)` 让旧版本写盘的偏好（没有该键）原样升级，不整份回默认。
+    #[serde(default)]
+    pub show_hidden: bool,
 }
 
 impl Default for AppPreferences {
@@ -250,6 +265,7 @@ impl Default for AppPreferences {
             sidebar_visible: true,
             default_view: ViewModePreference::List,
             parallel_copy: false,
+            show_hidden: false,
         }
     }
 }
@@ -982,6 +998,14 @@ pub struct ViewRange {
     /// 选区所依据的过滤词；语义与 [`DirListingRequest::filter`] 完全相同。
     #[serde(default)]
     pub filter: Option<String>,
+    /// 选区所依据的可见性口径（票 #232）：语义与
+    /// [`DirListingRequest::show_hidden`] 完全相同。
+    ///
+    /// 行号只在同一口径下有意义：默认视图里 Ctrl+A 的 `expected_total` 不含
+    /// 被过滤条目，后端重扫若按「显示全部」计数就会整单误拒（或更糟：行号
+    /// 错位指向看不见的文件）。
+    #[serde(default)]
+    pub show_hidden: bool,
 }
 
 impl ViewRange {
@@ -1430,6 +1454,7 @@ mod tests {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         }
     }
 
@@ -1552,6 +1577,7 @@ mod tests {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         }
     }
 
@@ -1927,6 +1953,7 @@ mod tests {
                 direction: SortDirection::Asc,
             },
             filter: None,
+            show_hidden: false,
         });
         assert_eq!(
             both.validate().map_err(|err| err.message_key),
