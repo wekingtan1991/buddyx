@@ -130,9 +130,18 @@ function buildBody(group, meta) {
 }
 
 function gh(args, env) {
-  const run = spawnSync("gh", args, { encoding: "utf8", env, shell: process.platform === "win32" });
-  if (run.error) throw new Error(`gh 启动失败：${run.error.message}`);
-  return run;
+  // Windows 走 shell 才能从 PATH 解析 gh.exe；但 shell 模式把参数按空格拼回命令
+  // 行，含空格的参数会被 cmd 拆散——首个真 flake 实锤：--search 的查询词
+  // `ui-e2e flake: <用例> in:title` 拆出裸 `in:title` 被当未知 flag。含空格 /
+  // 引号的参数自带引号，内层引号按 MSVCRT 规则转义（gh 是 Go 程序按此解析）。
+  // win32 直接传整串命令（本就在构造 shell 形态，同时避开 Node 22 的 DEP0190）。
+  if (process.platform === "win32") {
+    const command = `gh ${args
+      .map((arg) => (/[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg))
+      .join(" ")}`;
+    return spawnSync(command, { encoding: "utf8", env, shell: true });
+  }
+  return spawnSync("gh", args, { encoding: "utf8", env });
 }
 
 function ghJson(args, env) {

@@ -1197,16 +1197,29 @@ async function dispatchKey(session, keyDef, modifiers = 0) {
 
 // 单选首行：Home 把键盘光标收到 0（幂等），行未被选中时 Ctrl+Space 补选（切换语义，
 // 先读 aria-selected 防止把已选中行切掉）。F2 / Delete 都要求恰好单选。
+//
+// 第二轮 CI 在两种 job 各实锤一次「行在场、Ctrl+Space 后 aria-selected 不翻转」
+// （同代码重试轮即绿）——合成键偶发丢失，不赌单发：Home 重定标 + Ctrl+Space 有界
+// 重发，最多 3 轮；末轮放宽等待让真实失败现场浮出来。
 async function selectSingleRowZero(page, session) {
   const listbox = page.locator('[role="listbox"]').first();
-  await listbox.focus();
-  await dispatchKey(session, KEY_HOME);
   const row = listbox.locator('[data-entry-index="0"]');
   await expect(row).toHaveCount(1, { timeout: 15000, message: "列表没有可操作的首行" });
-  if ((await row.getAttribute("aria-selected")) !== "true") {
-    await dispatchKey(session, KEY_SPACE, 2);
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await listbox.focus();
+    await dispatchKey(session, KEY_HOME);
+    if ((await row.getAttribute("aria-selected")) !== "true") {
+      await dispatchKey(session, KEY_SPACE, 2);
+    }
+    try {
+      await expect(row).toHaveAttribute("aria-selected", "true", {
+        timeout: attempt === 3 ? 5000 : 2000,
+      });
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
   }
-  await expect(row).toHaveAttribute("aria-selected", "true", { timeout: 5000 });
 }
 
 // 地址栏原生提交（不经 submitAddressBarPath 的面包屑成功轮询）：错误态用例要走
@@ -1506,8 +1519,16 @@ async function smokeErrorStates(page, sessionInfo) {
   try {
     session = await page.context().newCDPSession(page);
 
+    // 前置导航（#279 口径）：「面包屑不动」的断言需要一个明确起点——上轮 CI 实证
+    // 应用可能停在别的目录（本地磁盘 (C:)），没有显式起点面包屑断言就是空中楼阁。
+    await navigateToFixtureFirst(page, sessionInfo);
+
     // (a) 不存在目录：地址错误以行内 alert 呈现，停留在编辑态、不发生导航
-    await page.locator('[role="listbox"]').first().focus();
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {});
     await submitAddressRaw(
       page,
       session,
@@ -1525,7 +1546,11 @@ async function smokeErrorStates(page, sessionInfo) {
     // (b) 权限拒绝目录：导航可进（路径是真实目录），枚举失败 → loadFailed + ErrorBanner
     icacls(deniedDir, ["/deny", "*S-1-1-0:(OI)(CI)(RD)"]);
     aclSet = true;
-    await page.locator('[role="listbox"]').first().focus();
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {});
     await submitAddressRaw(page, session, deniedDir);
     await expect(page.locator('[data-status="loadFailed"]')).toBeVisible({ timeout: 20000 });
     await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: 10000 });

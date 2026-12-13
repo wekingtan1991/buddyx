@@ -153,6 +153,10 @@ check(
   "ci-ticket 本地不自动开票（CI 守卫）",
   ciTicket.includes("GITHUB_ACTIONS") && ciTicket.includes("--dry-run"),
 );
+check(
+  "ci-ticket shell 模式给含空格参数加引号（首个真 flake 拆参实锤）",
+  ciTicket.includes('replace(/"/g') && ciTicket.includes("shell: true"),
+);
 
 // 票 #175：P0 场景扩面——六条新用例在册 + 拒读夹具 ACL 恢复 + 软渲染断言口径。
 check(
