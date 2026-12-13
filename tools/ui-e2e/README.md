@@ -96,12 +96,16 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
 
 8. `rename-and-undo`：F2 行内改名（Node 侧以文件系统为真相核对新旧名落盘）→
    Ctrl+Z 反向改名还原（ADR-0003 rename 撤销语义）。
-9. `delete-recycle-undo`：Delete 送真回收站（IFileOperation，固定盘无确认框）→
-   fs 核对原目录已无 → Ctrl+Z 从回收站还原（永久删除不入撤销栈，「可撤销」即
-   回收站语义的 UI 层可观察证明）。harness 单实例串行，满足真回收站纪律。
-10. `watch-realtime-appears-disappears`：Node fs 建文件 → 行自动出现、删文件 →
-    行自动消失；全程不发 Ctrl+R——出现/消失只能来自后端监听
-    （红线「监听只声明 DirTarget」），watch 断了本用例必红。
+9. `delete-recycle-undo`：隔离目录放两个文件、Delete 删行 0（删空会把 listbox
+   整体卸载成空态面板，撤销键打不进 undoLast——首跑 CI 实证）；Ctrl+Z 前先读
+   回收站 `$I` 元数据核验文件真进了回收站（布局与 Rust trash.rs 同源），本机
+   回收站未启用（Shell 落成永久删除，ADR-0003：不入撤销栈）时如实 skip；
+   核验通过后 Ctrl+Z 从回收站还原，fs 核对原路径。harness 单实例串行，满足
+   真回收站纪律。
+10. `watch-realtime-appears-disappears`：在隔离小目录（2 个锚点文件）里 Node fs
+    建文件 → 行自动出现、删文件 → 行自动消失；全程不发 Ctrl+R——出现/消失只能
+    来自后端监听（红线「监听只声明 DirTarget」），watch 断了本用例必红。不在
+    夹具根做：虚拟列表只渲染可见窗口，1000 项里新文件的行按排序落在窗口外。
 11. `error-state-denied-and-missing`：不存在目录 → 地址栏行内 `role=alert`
     （不发生导航、面包屑不动）；拒读目录（用例内 `icacls /deny` RD，finally
     `/reset` 复位）→ 整页 `[data-status="loadFailed"]` + 顶部 ErrorBanner。

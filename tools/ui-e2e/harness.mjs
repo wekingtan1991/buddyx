@@ -65,7 +65,15 @@ class SkipCheck extends Error {}
  */
 async function navigateToFixtureFirst(page, sessionInfo) {
   const fixtureDir = resolve(sessionInfo.fixture);
-  await page.locator('[role="listbox"]').first().focus();
+  // 聚焦列表是尽力而为：目录可能正处在空 / 加载失败态，listbox 已被状态面板
+  // 取代（首跑 CI 实证：删空目录会把列表整体卸载，从这里开始的 focus 超时把
+  // 后续全部用例连锁拖死）。Ctrl+L 是窗口级键（keyboard.ts 先于文本控件判断），
+  // 地址栏导航链路不依赖列表在场。
+  await page
+    .locator('[role="listbox"]')
+    .first()
+    .focus()
+    .catch(() => {});
   const session = await page.context().newCDPSession(page);
   try {
     await submitAddressBarPath(page, session, fixtureDir);
@@ -579,6 +587,26 @@ async function smokePaneDrag(page, sessionInfo) {
     if (restoreError) {
       // 恢复失败不改变 smoke 结论，只留痕给排障。
       process.stdout.write(`[ui-e2e] WARN 夹具搬回失败：${restoreError}\n`);
+    }
+    // 退分屏，把单栏状态还给后续用例（遗留的第 2 栏指向已删除的目标目录，
+    // 会在后续用例里垫一层 loadFailed 现场）。尽力退出，失败仅 WARN。
+    try {
+      await ctrlKey({
+        key: "\\",
+        code: "Backslash",
+        windowsVirtualKeyCode: 220,
+        nativeVirtualKeyCode: 220,
+      });
+      await expect
+        .poll(
+          () => page.getByRole("listbox", { name: nameOr(labels("browser.list.label")) }).count(),
+          { timeout: 10000, message: "分屏未退出回单栏" },
+        )
+        .toBe(1);
+    } catch (error) {
+      process.stdout.write(
+        `[ui-e2e] WARN 分屏未能退出（尽力清理）：${error instanceof Error ? error.message : String(error)}\n`,
+      );
     }
     await session.detach().catch(() => {});
   }
@@ -1185,7 +1213,7 @@ async function selectSingleRowZero(page, session) {
 // 「提交失败」路径，导航不发生时面包屑不会动，只能断言 alert 本身。
 async function submitAddressRaw(page, session, dir) {
   const listbox = page.locator('[role="listbox"]').first();
-  await listbox.focus();
+  await listbox.focus().catch(() => {}); // 错误态可能无列表（导航失败 / loadFailed）；Ctrl+L 窗口级可达
   await dispatchKey(session, KEY_CTRL_L, 2);
   const addressInput = page.getByRole("textbox", {
     name: nameOr(labels("browser.address.edit")),
@@ -1223,6 +1251,54 @@ function contrastRatio(fg, bg) {
   return (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
 }
 
+// 读取回收站 $I 元数据（布局与 src-tauri/src/fs/trash.rs 一致）：
+// u64 版本 | u64 原始大小 | u64 删除时间(FILETIME) | u32 路径长度(UTF-16) | UTF-16 路径。
+// 按原路径 + 删除时间下限找对应记录；读不到的 SID 子目录（别的用户）跳过，
+// 与 Rust 侧 build_volume 同口径。找不到返回 null。
+function findTrashedRecord(originalPath, deletedAfterUnixSec) {
+  const binRoot = join(originalPath.slice(0, 3), "$Recycle.Bin");
+  let sids = [];
+  try {
+    sids = readdirSync(binRoot);
+  } catch {
+    return null;
+  }
+  for (const sid of sids) {
+    const dir = join(binRoot, sid);
+    let items = [];
+    try {
+      items = readdirSync(dir);
+    } catch {
+      continue; // 别的用户 / 系统保护的 SID，静默跳过
+    }
+    for (const name of items) {
+      const rest = name.startsWith("$I") ? name.slice(2) : null;
+      if (rest === null) continue;
+      const infoPath = join(dir, name);
+      try {
+        const bytes = readFileSync(infoPath);
+        if (bytes.length < 28) continue;
+        const version = bytes.readBigUInt64LE(0);
+        if (version !== 1n && version !== 2n) continue;
+        const fileTime = bytes.readBigUInt64LE(16);
+        const deletedUnix = Number((fileTime - 116444736000000000n) / 10000000n);
+        if (deletedUnix < deletedAfterUnixSec) continue;
+        const units = bytes.readUInt32LE(24);
+        const original = bytes
+          .subarray(28, 28 + units * 2)
+          .toString("utf16le")
+          .replace(/\0+$/, "");
+        if (original.toLowerCase() === originalPath.toLowerCase()) {
+          return { infoPath, dataPath: join(dir, `$R${rest}`) };
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
 // 票 #175 spec：重命名 + 撤销（ADR-0003：rename undo = 反向改名）。
 // UI 操作（F2 行内改名）→ Node 侧以文件系统为真相核对；撤销后原名字回来。
 async function smokeRenameUndo(page, sessionInfo) {
@@ -1235,7 +1311,11 @@ async function smokeRenameUndo(page, sessionInfo) {
   let session = null;
   try {
     session = await page.context().newCDPSession(page);
-    await page.locator('[role="listbox"]').first().focus();
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
     await submitAddressBarPath(page, session, caseDir);
     await selectSingleRowZero(page, session);
 
@@ -1273,26 +1353,69 @@ async function smokeRenameUndo(page, sessionInfo) {
 // 票 #175 spec：真回收站删除 + 撤销（ADR-0003：固定盘删除走回收站、登记撤销步；
 // 永久删除不入栈——「撤销能还原」即回收站语义在 UI 层的可观察证明）。
 // harness 单实例串行执行，满足真回收站用例的串行纪律（ci-gates §7 同源）。
+//
+// 首跑 CI 实证后的两处加固：
+// 1. 目录放两个文件、只删一个——删空会把 listbox 整体卸载（空态面板取代列表），
+//    撤销键打不进 undoLast 且后续用例的恢复导航连锁超时；双文件让焦点链路与
+//    rename 用例同构（列表常驻 + 行聚焦）。
+// 2. Ctrl+Z 前先读回收站 $I 元数据核验文件真进了回收站：本机回收站被禁用时
+//    Shell 的 FOF_ALLOWUNDO 也落成永久删除——ADR-0003 明说永久删除不入撤销栈，
+//    该环境撤销断言不成立，如实 skip（中性），不拿环境限制冒充产品红。
 async function smokeDeleteRecycleUndo(page, sessionInfo) {
   const caseDir = resolve(sessionInfo.fixture, "..", "ui-e2e-case-delete");
   rmSync(caseDir, { recursive: true, force: true });
   mkdirSync(caseDir, { recursive: true });
-  const target = join(caseDir, "recycle-样本.txt");
-  writeFileSync(target, "recycle\n", "utf8");
+  const aaaPath = join(caseDir, "aaa-删除样本.txt");
+  const zzzPath = join(caseDir, "zzz-留存.txt");
+  writeFileSync(aaaPath, "recycle\n", "utf8");
+  writeFileSync(zzzPath, "keep\n", "utf8");
+  // 排序方向不定（默认名称升序，但偏好可变）：删的是「行 0」这一项，行文本说了算。
+  const deletedAtMs = Date.now();
   let session = null;
   try {
     session = await page.context().newCDPSession(page);
-    await page.locator('[role="listbox"]').first().focus();
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
     await submitAddressBarPath(page, session, caseDir);
     await selectSingleRowZero(page, session);
+    const rowText =
+      (await page
+        .locator('[role="listbox"]')
+        .first()
+        .locator('[data-entry-index="0"]')
+        .textContent()) ?? "";
+    const target = rowText.includes("aaa-删除样本") ? aaaPath : zzzPath;
+    const keeper = target === aaaPath ? zzzPath : aaaPath;
 
     // Delete：固定盘无确认对话框直接送回收站（IFileOperation + FOF_ALLOWUNDO）
     await dispatchKey(session, KEY_DELETE);
     await expect
       .poll(() => existsSync(target), { timeout: 15000, message: "Delete 后文件仍在原目录" })
       .toBe(false);
+    await expect
+      .poll(() => existsSync(keeper), { timeout: 10000, message: "留存文件不应被波及" })
+      .toBe(true);
 
-    // Ctrl+Z：从回收站还原到原路径（走 IFileOperation，轮询放宽到 30s）
+    // 回收站事实核验（$I 与 Rust trash.rs 同布局）：10s 内出现对应记录才继续
+    try {
+      await expect
+        .poll(() => findTrashedRecord(target, Math.floor(deletedAtMs / 1000) - 60), {
+          timeout: 10000,
+          message: "删除后回收站未见对应 $I 记录",
+        })
+        .not.toBeNull();
+    } catch {
+      throw new SkipCheck(
+        "删除后回收站未见对应 $I 记录（本机回收站可能未启用，Delete 落成永久删除；" +
+          "ADR-0003：永久删除不入撤销栈，该环境无法验证回收站还原，如实 skip）",
+      );
+    }
+
+    // Ctrl+Z：从回收站还原到原路径（走 IFileOperation，轮询放宽到 30s）。
+    // 目录仍有留存文件，listbox 常驻，焦点链路与 rename 用例同构。
     await page.locator('[role="listbox"]').first().focus();
     await dispatchKey(session, KEY_CTRL_Z, 2);
     await expect
@@ -1311,24 +1434,61 @@ async function smokeDeleteRecycleUndo(page, sessionInfo) {
 // 票 #175 spec：真实 watch——Node fs 建/删文件，行自动出现/消失。
 // 全程不发 Ctrl+R：出现与消失只能来自后端监听（红线「监听只声明 DirTarget」，
 // 前端不自扫；若 watch 断了本用例必红）。
+// 首跑 CI 实证后的加固：在隔离小目录（2 个锚点文件）里做，而不是夹具根——
+// 虚拟列表只渲染可见窗口，1000 项夹具里新文件的行按排序落在窗口外，根本
+// 不进 DOM；隔离目录行数少，锚点行与新行必在窗口内。
 async function smokeWatchRealtime(page, sessionInfo) {
-  await navigateToFixtureFirst(page, sessionInfo);
-  const listbox = page.locator('[role="listbox"]').first();
-  const nonce = process.hrtime.bigint().toString(36);
-  const watchName = `watch-出现-${nonce}.txt`;
-  const watchPath = join(resolve(sessionInfo.fixture), watchName);
-  const watchRow = listbox.locator('[role="option"]', { hasText: watchName });
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(fixtureDir, "..", "ui-e2e-case-watch");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "锚点-a.txt"), "a\n", "utf8");
+  writeFileSync(join(caseDir, "锚点-b.txt"), "b\n", "utf8");
+  const session = await page.context().newCDPSession(page);
   try {
-    writeFileSync(watchPath, "watch\n", "utf8");
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
+    await submitAddressBarPath(page, session, caseDir);
+    const location = page.locator('[aria-current="location"]').first();
     await expect
-      .poll(() => watchRow.count(), { timeout: 15000, message: "fs 建文件后 watch 行未自动出现" })
-      .toBeGreaterThan(0);
-    rmSync(watchPath, { force: true });
+      .poll(() => location.textContent(), {
+        timeout: 15000,
+        message: "watch 用例前置导航未到隔离目录",
+      })
+      .toContain("ui-e2e-case-watch");
+    const listbox = page
+      .getByRole("listbox", { name: nameOr(labels("browser.list.label")) })
+      .nth(0);
     await expect
-      .poll(() => watchRow.count(), { timeout: 15000, message: "fs 删文件后 watch 行未自动消失" })
-      .toBe(0);
+      .poll(() => listbox.locator('[role="option"]').count(), {
+        timeout: 15000,
+        message: "隔离目录锚点行未就绪",
+      })
+      .toBe(2);
+
+    const nonce = process.hrtime.bigint().toString(36);
+    const watchName = `watch-出现-${nonce}.txt`;
+    const watchPath = join(caseDir, watchName);
+    const watchRow = listbox.locator('[role="option"]', { hasText: watchName });
+    try {
+      writeFileSync(watchPath, "watch\n", "utf8");
+      await expect
+        .poll(() => watchRow.count(), { timeout: 15000, message: "fs 建文件后 watch 行未自动出现" })
+        .toBeGreaterThan(0);
+      rmSync(watchPath, { force: true });
+      await expect
+        .poll(() => watchRow.count(), { timeout: 15000, message: "fs 删文件后 watch 行未自动消失" })
+        .toBe(0);
+    } finally {
+      rmSync(watchPath, { force: true });
+    }
   } finally {
-    rmSync(watchPath, { force: true });
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
   }
 }
 

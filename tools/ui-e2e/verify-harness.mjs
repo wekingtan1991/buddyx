@@ -172,6 +172,16 @@ check(
 );
 check("watch 用例不发手动刷新（红线自证注释）", harness.includes("全程不发 Ctrl+R"));
 check(
+  "watch 用例走隔离目录（虚拟列表可见窗口内，不在夹具根）",
+  harness.includes("ui-e2e-case-watch"),
+);
+check(
+  "delete 用例先核验回收站 $I 再撤销（不可用环境如实 skip）",
+  harness.includes("findTrashedRecord") &&
+    harness.includes("$Recycle.Bin") &&
+    harness.includes("删除后回收站未见对应 $I 记录"),
+);
+check(
   "布局对比度走 computed style（软渲染稳定，无像素 diff）",
   harness.includes("contrastRatio") && harness.includes("getComputedStyle"),
 );
