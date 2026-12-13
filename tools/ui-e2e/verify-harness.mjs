@@ -153,6 +153,42 @@ check(
   "ci-ticket 本地不自动开票（CI 守卫）",
   ciTicket.includes("GITHUB_ACTIONS") && ciTicket.includes("--dry-run"),
 );
+check(
+  "ci-ticket shell 模式给含空格参数加引号（首个真 flake 拆参实锤）",
+  ciTicket.includes('replace(/"/g') && ciTicket.includes("shell: true"),
+);
+
+// 票 #175：P0 场景扩面——六条新用例在册 + 拒读夹具 ACL 恢复 + 软渲染断言口径。
+check(
+  "P0 扩面用例在册（票 #175）",
+  [
+    "rename-and-undo",
+    "delete-recycle-undo",
+    "watch-realtime-appears-disappears",
+    "error-state-denied-and-missing",
+    "i18n-switch-live-render",
+    "layout-columns-contrast",
+  ].every((name) => harness.includes(`name: "${name}"`)),
+);
+check(
+  "拒读夹具 ACL 用后复位（icacls /deny + /reset）",
+  harness.includes('"/deny"') && harness.includes('"/reset"'),
+);
+check("watch 用例不发手动刷新（红线自证注释）", harness.includes("全程不发 Ctrl+R"));
+check(
+  "watch 用例走隔离目录（虚拟列表可见窗口内，不在夹具根）",
+  harness.includes("ui-e2e-case-watch"),
+);
+check(
+  "delete 用例先核验回收站 $I 再撤销（不可用环境如实 skip）",
+  harness.includes("findTrashedRecord") &&
+    harness.includes("$Recycle.Bin") &&
+    harness.includes("删除后回收站未见对应 $I 记录"),
+);
+check(
+  "布局对比度走 computed style（软渲染稳定，无像素 diff）",
+  harness.includes("contrastRatio") && harness.includes("getComputedStyle"),
+);
 
 const failures = checks.filter((entry) => !entry.pass);
 process.stdout.write(`${JSON.stringify({ checks, failures: failures.length }, null, 2)}\n`);

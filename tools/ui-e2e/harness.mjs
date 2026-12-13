@@ -1,4 +1,4 @@
-/* global process, performance, requestAnimationFrame, setTimeout, window */
+/* global process, performance, requestAnimationFrame, setTimeout, window, document, getComputedStyle */
 // 票 #171：把一次性 CDP 探针升格为常驻 harness —— 真 WebView2 + 真 Rust 后端 + 真输入。
 // 会话前置（锁屏守卫、孤儿清理、调试口激活）在 session.ps1；本文件只做连接与断言。
 import { spawnSync } from "node:child_process";
@@ -65,7 +65,15 @@ class SkipCheck extends Error {}
  */
 async function navigateToFixtureFirst(page, sessionInfo) {
   const fixtureDir = resolve(sessionInfo.fixture);
-  await page.locator('[role="listbox"]').first().focus();
+  // 聚焦列表是尽力而为：目录可能正处在空 / 加载失败态，listbox 已被状态面板
+  // 取代（首跑 CI 实证：删空目录会把列表整体卸载，从这里开始的 focus 超时把
+  // 后续全部用例连锁拖死）。Ctrl+L 是窗口级键（keyboard.ts 先于文本控件判断），
+  // 地址栏导航链路不依赖列表在场。
+  await page
+    .locator('[role="listbox"]')
+    .first()
+    .focus()
+    .catch(() => {});
   const session = await page.context().newCDPSession(page);
   try {
     await submitAddressBarPath(page, session, fixtureDir);
@@ -579,6 +587,26 @@ async function smokePaneDrag(page, sessionInfo) {
     if (restoreError) {
       // 恢复失败不改变 smoke 结论，只留痕给排障。
       process.stdout.write(`[ui-e2e] WARN 夹具搬回失败：${restoreError}\n`);
+    }
+    // 退分屏，把单栏状态还给后续用例（遗留的第 2 栏指向已删除的目标目录，
+    // 会在后续用例里垫一层 loadFailed 现场）。尽力退出，失败仅 WARN。
+    try {
+      await ctrlKey({
+        key: "\\",
+        code: "Backslash",
+        windowsVirtualKeyCode: 220,
+        nativeVirtualKeyCode: 220,
+      });
+      await expect
+        .poll(
+          () => page.getByRole("listbox", { name: nameOr(labels("browser.list.label")) }).count(),
+          { timeout: 10000, message: "分屏未退出回单栏" },
+        )
+        .toBe(1);
+    } catch (error) {
+      process.stdout.write(
+        `[ui-e2e] WARN 分屏未能退出（尽力清理）：${error instanceof Error ? error.message : String(error)}\n`,
+      );
     }
     await session.detach().catch(() => {});
   }
@@ -1136,6 +1164,527 @@ async function smokeLargeDirOptionsBounded(page, sessionInfo) {
   }
 }
 
+// ---- 票 #175：P0 场景扩面共用助手 ----
+// CDP 合成键独立版（submitAddressBarPath 内的 key 是闭包私有）；修饰键 2 = Ctrl。
+const KEY_ENTER = {
+  key: "Enter",
+  code: "Enter",
+  windowsVirtualKeyCode: 13,
+  nativeVirtualKeyCode: 13,
+};
+const KEY_ESC = {
+  key: "Escape",
+  code: "Escape",
+  windowsVirtualKeyCode: 27,
+  nativeVirtualKeyCode: 27,
+};
+const KEY_F2 = { key: "F2", code: "F2", windowsVirtualKeyCode: 113, nativeVirtualKeyCode: 113 };
+const KEY_DELETE = {
+  key: "Delete",
+  code: "Delete",
+  windowsVirtualKeyCode: 46,
+  nativeVirtualKeyCode: 46,
+};
+const KEY_HOME = { key: "Home", code: "Home", windowsVirtualKeyCode: 36, nativeVirtualKeyCode: 36 };
+const KEY_SPACE = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 };
+const KEY_CTRL_L = { key: "l", code: "KeyL", windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 };
+const KEY_CTRL_Z = { key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 };
+
+async function dispatchKey(session, keyDef, modifiers = 0) {
+  await session.send("Input.dispatchKeyEvent", { type: "keyDown", modifiers, ...keyDef });
+  await session.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...keyDef });
+}
+
+// 单选首行：Home 把键盘光标收到 0（幂等），行未被选中时 Ctrl+Space 补选（切换语义，
+// 先读 aria-selected 防止把已选中行切掉）。F2 / Delete 都要求恰好单选。
+//
+// 第二轮 CI 在两种 job 各实锤一次「行在场、Ctrl+Space 后 aria-selected 不翻转」
+// （同代码重试轮即绿）——合成键偶发丢失，不赌单发：Home 重定标 + Ctrl+Space 有界
+// 重发，最多 3 轮；末轮放宽等待让真实失败现场浮出来。
+async function selectSingleRowZero(page, session) {
+  const listbox = page.locator('[role="listbox"]').first();
+  const row = listbox.locator('[data-entry-index="0"]');
+  await expect(row).toHaveCount(1, { timeout: 15000, message: "列表没有可操作的首行" });
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await listbox.focus();
+    await dispatchKey(session, KEY_HOME);
+    if ((await row.getAttribute("aria-selected")) !== "true") {
+      await dispatchKey(session, KEY_SPACE, 2);
+    }
+    try {
+      await expect(row).toHaveAttribute("aria-selected", "true", {
+        timeout: attempt === 3 ? 5000 : 2000,
+      });
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
+}
+
+// 地址栏原生提交（不经 submitAddressBarPath 的面包屑成功轮询）：错误态用例要走
+// 「提交失败」路径，导航不发生时面包屑不会动，只能断言 alert 本身。
+async function submitAddressRaw(page, session, dir) {
+  const listbox = page.locator('[role="listbox"]').first();
+  await listbox.focus().catch(() => {}); // 错误态可能无列表（导航失败 / loadFailed）；Ctrl+L 窗口级可达
+  await dispatchKey(session, KEY_CTRL_L, 2);
+  const addressInput = page.getByRole("textbox", {
+    name: nameOr(labels("browser.address.edit")),
+  });
+  await expect(addressInput).toBeVisible({ timeout: 15000 });
+  await session.send("Input.insertText", { text: dir });
+  await dispatchKey(session, KEY_ENTER);
+}
+
+// icacls 包装：拒读设置失败立刻红（夹具不完整比静默漏测更诚实）。
+function icacls(target, args) {
+  const run = spawnSync("icacls.exe", [target, ...args], { encoding: "utf8" });
+  if (run.error || run.status !== 0) {
+    throw new Error(
+      `icacls ${args.join(" ")} 失败：${run.stderr || run.error || "exit " + run.status}`,
+    );
+  }
+}
+
+// WCAG 相对亮度对比度（软渲染稳定：只用 computed style，不碰 GPU 像素）。
+function contrastRatio(fg, bg) {
+  const parse = (value) => {
+    const match = value.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const linear = (channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = (rgb) =>
+    rgb ? 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]) : null;
+  const fgLum = luminance(parse(fg));
+  const bgLum = luminance(parse(bg));
+  if (fgLum === null || bgLum === null) return null;
+  return (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+}
+
+// 读取回收站 $I 元数据（布局与 src-tauri/src/fs/trash.rs 一致）：
+// u64 版本 | u64 原始大小 | u64 删除时间(FILETIME) | u32 路径长度(UTF-16) | UTF-16 路径。
+// 按原路径 + 删除时间下限找对应记录；读不到的 SID 子目录（别的用户）跳过，
+// 与 Rust 侧 build_volume 同口径。找不到返回 null。
+function findTrashedRecord(originalPath, deletedAfterUnixSec) {
+  const binRoot = join(originalPath.slice(0, 3), "$Recycle.Bin");
+  let sids = [];
+  try {
+    sids = readdirSync(binRoot);
+  } catch {
+    return null;
+  }
+  for (const sid of sids) {
+    const dir = join(binRoot, sid);
+    let items = [];
+    try {
+      items = readdirSync(dir);
+    } catch {
+      continue; // 别的用户 / 系统保护的 SID，静默跳过
+    }
+    for (const name of items) {
+      const rest = name.startsWith("$I") ? name.slice(2) : null;
+      if (rest === null) continue;
+      const infoPath = join(dir, name);
+      try {
+        const bytes = readFileSync(infoPath);
+        if (bytes.length < 28) continue;
+        const version = bytes.readBigUInt64LE(0);
+        if (version !== 1n && version !== 2n) continue;
+        const fileTime = bytes.readBigUInt64LE(16);
+        const deletedUnix = Number((fileTime - 116444736000000000n) / 10000000n);
+        if (deletedUnix < deletedAfterUnixSec) continue;
+        const units = bytes.readUInt32LE(24);
+        const original = bytes
+          .subarray(28, 28 + units * 2)
+          .toString("utf16le")
+          .replace(/\0+$/, "");
+        if (original.toLowerCase() === originalPath.toLowerCase()) {
+          return { infoPath, dataPath: join(dir, `$R${rest}`) };
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+// 票 #175 spec：重命名 + 撤销（ADR-0003：rename undo = 反向改名）。
+// UI 操作（F2 行内改名）→ Node 侧以文件系统为真相核对；撤销后原名字回来。
+async function smokeRenameUndo(page, sessionInfo) {
+  const caseDir = resolve(sessionInfo.fixture, "..", "ui-e2e-case-rename");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  const original = join(caseDir, "rename-原名.txt");
+  const renamed = join(caseDir, "rename-改名后.txt");
+  writeFileSync(original, "rename\n", "utf8");
+  let session = null;
+  try {
+    session = await page.context().newCDPSession(page);
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
+    await submitAddressBarPath(page, session, caseDir);
+    await selectSingleRowZero(page, session);
+
+    // F2 → 行内改名输入框（autofocus + 全选），输入新名回车提交
+    await dispatchKey(session, KEY_F2);
+    const renameInput = page.locator('[data-entry-index] [data-column="name"] input');
+    await expect(renameInput).toBeVisible({ timeout: 10000 });
+    await session.send("Input.insertText", { text: "rename-改名后.txt" });
+    await dispatchKey(session, KEY_ENTER);
+
+    // Node 侧核 fs：改名落盘（列表刷新另有换代机制，这里以文件系统为真相）
+    await expect
+      .poll(() => existsSync(original), { timeout: 15000, message: "改名后旧名仍在磁盘上" })
+      .toBe(false);
+    await expect
+      .poll(() => existsSync(renamed), { timeout: 15000, message: "新名未落到磁盘" })
+      .toBe(true);
+
+    // Ctrl+Z（焦点夺回列表，防输入框残留吞键）：ADR-0003 反向改名
+    await page.locator('[role="listbox"]').first().focus();
+    await dispatchKey(session, KEY_CTRL_Z, 2);
+    await expect
+      .poll(() => existsSync(renamed), { timeout: 15000, message: "撤销后新名仍在磁盘上" })
+      .toBe(false);
+    await expect
+      .poll(() => existsSync(original), { timeout: 15000, message: "撤销后原名未还原" })
+      .toBe(true);
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：真回收站删除 + 撤销（ADR-0003：固定盘删除走回收站、登记撤销步；
+// 永久删除不入栈——「撤销能还原」即回收站语义在 UI 层的可观察证明）。
+// harness 单实例串行执行，满足真回收站用例的串行纪律（ci-gates §7 同源）。
+//
+// 首跑 CI 实证后的两处加固：
+// 1. 目录放两个文件、只删一个——删空会把 listbox 整体卸载（空态面板取代列表），
+//    撤销键打不进 undoLast 且后续用例的恢复导航连锁超时；双文件让焦点链路与
+//    rename 用例同构（列表常驻 + 行聚焦）。
+// 2. Ctrl+Z 前先读回收站 $I 元数据核验文件真进了回收站：本机回收站被禁用时
+//    Shell 的 FOF_ALLOWUNDO 也落成永久删除——ADR-0003 明说永久删除不入撤销栈，
+//    该环境撤销断言不成立，如实 skip（中性），不拿环境限制冒充产品红。
+async function smokeDeleteRecycleUndo(page, sessionInfo) {
+  const caseDir = resolve(sessionInfo.fixture, "..", "ui-e2e-case-delete");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  const aaaPath = join(caseDir, "aaa-删除样本.txt");
+  const zzzPath = join(caseDir, "zzz-留存.txt");
+  writeFileSync(aaaPath, "recycle\n", "utf8");
+  writeFileSync(zzzPath, "keep\n", "utf8");
+  // 排序方向不定（默认名称升序，但偏好可变）：删的是「行 0」这一项，行文本说了算。
+  const deletedAtMs = Date.now();
+  let session = null;
+  try {
+    session = await page.context().newCDPSession(page);
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
+    await submitAddressBarPath(page, session, caseDir);
+    await selectSingleRowZero(page, session);
+    const rowText =
+      (await page
+        .locator('[role="listbox"]')
+        .first()
+        .locator('[data-entry-index="0"]')
+        .textContent()) ?? "";
+    const target = rowText.includes("aaa-删除样本") ? aaaPath : zzzPath;
+    const keeper = target === aaaPath ? zzzPath : aaaPath;
+
+    // Delete：固定盘无确认对话框直接送回收站（IFileOperation + FOF_ALLOWUNDO）
+    await dispatchKey(session, KEY_DELETE);
+    await expect
+      .poll(() => existsSync(target), { timeout: 15000, message: "Delete 后文件仍在原目录" })
+      .toBe(false);
+    await expect
+      .poll(() => existsSync(keeper), { timeout: 10000, message: "留存文件不应被波及" })
+      .toBe(true);
+
+    // 回收站事实核验（$I 与 Rust trash.rs 同布局）：10s 内出现对应记录才继续
+    try {
+      await expect
+        .poll(() => findTrashedRecord(target, Math.floor(deletedAtMs / 1000) - 60), {
+          timeout: 10000,
+          message: "删除后回收站未见对应 $I 记录",
+        })
+        .not.toBeNull();
+    } catch {
+      throw new SkipCheck(
+        "删除后回收站未见对应 $I 记录（本机回收站可能未启用，Delete 落成永久删除；" +
+          "ADR-0003：永久删除不入撤销栈，该环境无法验证回收站还原，如实 skip）",
+      );
+    }
+
+    // Ctrl+Z：从回收站还原到原路径（走 IFileOperation，轮询放宽到 30s）。
+    // 目录仍有留存文件，listbox 常驻，焦点链路与 rename 用例同构。
+    await page.locator('[role="listbox"]').first().focus();
+    await dispatchKey(session, KEY_CTRL_Z, 2);
+    await expect
+      .poll(() => existsSync(target), {
+        timeout: 30000,
+        message: "撤销后文件未从回收站还原回原路径",
+      })
+      .toBe(true);
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：真实 watch——Node fs 建/删文件，行自动出现/消失。
+// 全程不发 Ctrl+R：出现与消失只能来自后端监听（红线「监听只声明 DirTarget」，
+// 前端不自扫；若 watch 断了本用例必红）。
+// 首跑 CI 实证后的加固：在隔离小目录（2 个锚点文件）里做，而不是夹具根——
+// 虚拟列表只渲染可见窗口，1000 项夹具里新文件的行按排序落在窗口外，根本
+// 不进 DOM；隔离目录行数少，锚点行与新行必在窗口内。
+async function smokeWatchRealtime(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(fixtureDir, "..", "ui-e2e-case-watch");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "锚点-a.txt"), "a\n", "utf8");
+  writeFileSync(join(caseDir, "锚点-b.txt"), "b\n", "utf8");
+  const session = await page.context().newCDPSession(page);
+  try {
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {}); // 前序用例可能把应用留在无列表态（shuffle 乱序）；Ctrl+L 窗口级可达
+    await submitAddressBarPath(page, session, caseDir);
+    const location = page.locator('[aria-current="location"]').first();
+    await expect
+      .poll(() => location.textContent(), {
+        timeout: 15000,
+        message: "watch 用例前置导航未到隔离目录",
+      })
+      .toContain("ui-e2e-case-watch");
+    const listbox = page
+      .getByRole("listbox", { name: nameOr(labels("browser.list.label")) })
+      .nth(0);
+    await expect
+      .poll(() => listbox.locator('[role="option"]').count(), {
+        timeout: 15000,
+        message: "隔离目录锚点行未就绪",
+      })
+      .toBe(2);
+
+    const nonce = process.hrtime.bigint().toString(36);
+    const watchName = `watch-出现-${nonce}.txt`;
+    const watchPath = join(caseDir, watchName);
+    const watchRow = listbox.locator('[role="option"]', { hasText: watchName });
+    try {
+      writeFileSync(watchPath, "watch\n", "utf8");
+      await expect
+        .poll(() => watchRow.count(), { timeout: 15000, message: "fs 建文件后 watch 行未自动出现" })
+        .toBeGreaterThan(0);
+      rmSync(watchPath, { force: true });
+      await expect
+        .poll(() => watchRow.count(), { timeout: 15000, message: "fs 删文件后 watch 行未自动消失" })
+        .toBe(0);
+    } finally {
+      rmSync(watchPath, { force: true });
+    }
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：错误态——不存在的目录（地址栏行内 alert、不发生导航）与
+// 权限拒绝目录（icacls RD deny → 整页 loadFailed + 顶部 ErrorBanner）。
+async function smokeErrorStates(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const deniedDir = resolve(fixtureDir, "..", "ui-e2e-case-denied");
+  rmSync(deniedDir, { recursive: true, force: true });
+  mkdirSync(deniedDir, { recursive: true });
+  writeFileSync(join(deniedDir, "机密.txt"), "denied\n", "utf8");
+  let aclSet = false;
+  let session = null;
+  // 票 #175：面包屑当前段的 aria-current 与侧栏当前根按钮同名。地址栏进入编辑态后
+  // 面包屑 <nav> 整体卸载（AddressBar.tsx:107 提前 return），全局 .first() 会命中
+  // 侧栏「本地磁盘 (C:)」根按钮（Sidebar.tsx:81）。定位器必须限定在地址栏自己的
+  // <nav> 内——其 aria-label 是 browser.address.label，与侧栏的 browser.sidebar.label 不同。
+  const addressNav = page.getByRole("navigation", {
+    name: nameOr(labels("browser.address.label")),
+  });
+  const location = addressNav.locator('[aria-current="location"]');
+  try {
+    session = await page.context().newCDPSession(page);
+
+    // 前置导航（#279 口径）：「面包屑不动」的断言需要一个明确起点——上轮 CI 实证
+    // 应用可能停在别的目录（本地磁盘 (C:)），没有显式起点面包屑断言就是空中楼阁。
+    await navigateToFixtureFirst(page, sessionInfo);
+
+    // (a) 不存在目录：地址错误以行内 alert 呈现，停留在编辑态、不发生导航
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {});
+    await submitAddressRaw(
+      page,
+      session,
+      join(fixtureDir, "..", `buddyx-ui-e2e-不存在-${process.hrtime.bigint().toString(36)}`),
+    );
+    const addressError = page.locator('[role="alert"]', {
+      hasText: escapeRegex(labels("ipc.error.addressNotDirectory")[0]),
+    });
+    await expect(addressError).toBeVisible({ timeout: 10000 });
+    // 编辑态下面包屑整体不渲染，导航未发生的证据改看列表仍在夹具目录（列表可见）。
+    await expect(page.locator('[role="listbox"]').first()).toBeVisible({ timeout: 5000 });
+    // 必须先退出编辑态，面包屑 <nav> 才会重新挂载——否则上面的限定定位器在编辑态下
+    // 无匹配元素，textContent() 会空等到超时。原代码把 Esc 放在断言之后，顺序颠倒。
+    await dispatchKey(session, KEY_ESC);
+    await expect(location).toBeVisible({ timeout: 5000, message: "退出编辑态后面包屑未恢复" });
+    await expect
+      .poll(() => location.textContent(), { timeout: 5000, message: "错误提交后面包屑不应变化" })
+      .toContain("typical-1000");
+
+    // (b) 权限拒绝目录：导航可进（路径是真实目录），枚举失败 → loadFailed + ErrorBanner
+    icacls(deniedDir, ["/deny", "*S-1-1-0:(OI)(CI)(RD)"]);
+    aclSet = true;
+    await page
+      .locator('[role="listbox"]')
+      .first()
+      .focus()
+      .catch(() => {});
+    await submitAddressRaw(page, session, deniedDir);
+    await expect(page.locator('[data-status="loadFailed"]')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: 10000 });
+  } finally {
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    if (session) await session.detach().catch(() => {});
+    if (aclSet) {
+      // best-effort 恢复：复位失败不影响判读，但目录可能删不掉——下轮 rmSync force 兜底
+      spawnSync("icacls.exe", [deniedDir, "/reset", "/t", "/c"], { encoding: "utf8" });
+    }
+    rmSync(deniedDir, { recursive: true, force: true });
+  }
+}
+
+// 票 #175 spec：i18n 切换即时渲染——顶栏原生 select 切语言，t() 文本与 aria-label
+// 立即翻转、<html lang> 同步；跑完恢复原语言（偏好会持久化，不恢复会污染后续用例）。
+async function smokeI18nSwitch(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  const listbox = page.locator('[role="listbox"]').first();
+  const langBefore = await page.evaluate(() => document.documentElement.lang || "zh-CN");
+  const other = langBefore.includes("en") ? "zh-CN" : "en-US";
+  // I18N_BUNDLES 固定序 [zh-CN, en-US]
+  const expectedLabel = (locale) => {
+    const bundle = I18N_BUNDLES[locale === "zh-CN" ? 0 : 1];
+    return bundle.browser.list.label;
+  };
+  const switcher = page.getByRole("combobox", { name: nameOr(labels("language.label")) });
+  await expect(switcher).toBeVisible({ timeout: 15000 });
+  try {
+    await switcher.selectOption(other);
+    await expect
+      .poll(() => listbox.getAttribute("aria-label"), {
+        timeout: 10000,
+        message: "切语言后列表 aria-label 未即时翻转",
+      })
+      .toBe(expectedLabel(other));
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.lang), {
+        timeout: 10000,
+        message: "切语言后 <html lang> 未同步",
+      })
+      .toBe(other);
+  } finally {
+    // 恢复原语言：切换写 settings.json，不恢复会把整个套件推向另一语言
+    await switcher.selectOption(langBefore);
+    await expect
+      .poll(() => listbox.getAttribute("aria-label"), { timeout: 10000 })
+      .toBe(expectedLabel(langBefore));
+  }
+}
+
+// 票 #175 spec：布局与对比度（软渲染稳定：只用 boundingBox + computed style，
+// 不做像素 diff）。守 #93 表头-行同 gridTracks 对齐基线与 ADR-0009 行高/文本令牌。
+async function smokeLayoutMetrics(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  await page.mouse.move(0, 0); // 防 hover 背景污染对比度读数
+  const metrics = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('[role="option"][data-entry-index]')].slice(0, 5);
+    const heights = rows.map((row) => row.getBoundingClientRect().height);
+    const header = document.querySelector('[data-list-header="true"]');
+    const firstRow = document.querySelector('[role="option"][data-entry-index="0"]');
+    const columnX = (container, column) => {
+      const cell = container && container.querySelector(`[data-column="${column}"]`);
+      return cell ? cell.getBoundingClientRect().x : null;
+    };
+    const columns = {};
+    for (const column of ["name", "modified", "size"]) {
+      columns[column] = { header: columnX(header, column), row: columnX(firstRow, column) };
+    }
+    // 有效背景：沿祖先找第一个非透明背景（行与面板常为透明）
+    let node = firstRow;
+    let background = "rgba(0, 0, 0, 0)";
+    while (node && node !== document.documentElement) {
+      const computed = getComputedStyle(node).backgroundColor;
+      if (computed && !computed.startsWith("rgba(0, 0, 0, 0)")) {
+        background = computed;
+        break;
+      }
+      node = node.parentElement;
+    }
+    const nameCell = firstRow && firstRow.querySelector('[data-column="name"]');
+    return {
+      heights,
+      columns,
+      foreground: nameCell ? getComputedStyle(nameCell).color : null,
+      background,
+    };
+  });
+
+  // 行高一致（--row-height 令牌：comfortable 38 / compact 36 / spacious 40，容差 1px；
+  // 区间取 [30, 50] 防未来密度档微调误红）
+  if (metrics.heights.length === 0) {
+    throw new Error("列表没有可测量的行");
+  }
+  const minHeight = Math.min(...metrics.heights);
+  const maxHeight = Math.max(...metrics.heights);
+  if (maxHeight - minHeight > 1 || minHeight < 30 || maxHeight > 50) {
+    throw new Error(`行高不一致或越界：[${metrics.heights.join(", ")}]（令牌区间 36-40）`);
+  }
+  // 列 x 对齐（表头与行共用 gridTracks，#93 基线）
+  for (const [column, pair] of Object.entries(metrics.columns)) {
+    if (pair.header === null || pair.row === null) {
+      throw new Error(`列 ${column} 缺表头或行单元格，无法对齐测量`);
+    }
+    if (Math.abs(pair.header - pair.row) > 1) {
+      throw new Error(`列 ${column} 表头与行 x 错位：header=${pair.header} row=${pair.row}`);
+    }
+  }
+  // 文本对比度 ≥ 4.5:1（WCAG AA 正文）；背景全透明说明读数链路坏了，也判红
+  const ratio = contrastRatio(metrics.foreground, metrics.background);
+  if (ratio === null) {
+    throw new Error(
+      `对比度读数失败：foreground=${metrics.foreground} background=${metrics.background}`,
+    );
+  }
+  if (ratio < 4.5) {
+    throw new Error(
+      `行名文本对比度不足：${ratio.toFixed(2)}:1（fg=${metrics.foreground} bg=${metrics.background}）`,
+    );
+  }
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
@@ -1143,6 +1692,12 @@ const SMOKES = [
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
   { name: "filter-request-backend-paginated", run: smokeFilterBackend },
+  { name: "rename-and-undo", run: smokeRenameUndo },
+  { name: "delete-recycle-undo", run: smokeDeleteRecycleUndo },
+  { name: "watch-realtime-appears-disappears", run: smokeWatchRealtime },
+  { name: "error-state-denied-and-missing", run: smokeErrorStates },
+  { name: "i18n-switch-live-render", run: smokeI18nSwitch },
+  { name: "layout-columns-contrast", run: smokeLayoutMetrics },
   { name: "large-dir-options-bounded", run: smokeLargeDirOptionsBounded },
 ];
 
