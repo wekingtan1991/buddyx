@@ -87,6 +87,16 @@
       "refreshRoots": "Refresh drive list",
       "empty": "No quick access items"
     },
+    "shelf": {
+      "title": "Shelf",
+      "add": "Add to shelf",
+      "remove": "Remove {{name}}",
+      "clear": "Clear shelf",
+      "deliverCopy": "Deliver to current folder (copy)",
+      "deliverMove": "Deliver to current folder (move)",
+      "limitReached": "Shelf is full (50 items).",
+      "rangeUnsupported": "This selection spans unloaded pages and cannot be added to the shelf. Load them first."
+    },
     "roots": {
       "label": "Drive",
       "empty": "No drives available"

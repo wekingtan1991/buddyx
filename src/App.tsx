@@ -16,6 +16,7 @@ import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { ShelfPanel } from "./components/ShelfPanel";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { OperationAutoDismiss, OperationPanel } from "./components/OperationPanel";
 import { NotificationStack } from "./components/NotificationStack";
@@ -528,6 +529,7 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
       <div className="flex min-h-0 flex-1">
         <PaneDragProvider controller={browser}>
           {preferences.sidebarVisible ? <Sidebar controller={browser} /> : null}
+          <ShelfPanel controller={browser} />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {browser.isSplit ? (
               <SplitPanes
