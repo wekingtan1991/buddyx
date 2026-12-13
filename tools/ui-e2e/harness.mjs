@@ -1515,7 +1515,14 @@ async function smokeErrorStates(page, sessionInfo) {
   writeFileSync(join(deniedDir, "机密.txt"), "denied\n", "utf8");
   let aclSet = false;
   let session = null;
-  const location = page.locator('[aria-current="location"]').first();
+  // 票 #175：面包屑当前段的 aria-current 与侧栏当前根按钮同名。地址栏进入编辑态后
+  // 面包屑 <nav> 整体卸载（AddressBar.tsx:107 提前 return），全局 .first() 会命中
+  // 侧栏「本地磁盘 (C:)」根按钮（Sidebar.tsx:81）。定位器必须限定在地址栏自己的
+  // <nav> 内——其 aria-label 是 browser.address.label，与侧栏的 browser.sidebar.label 不同。
+  const addressNav = page.getByRole("navigation", {
+    name: nameOr(labels("browser.address.label")),
+  });
+  const location = addressNav.locator('[aria-current="location"]');
   try {
     session = await page.context().newCDPSession(page);
 
@@ -1538,10 +1545,15 @@ async function smokeErrorStates(page, sessionInfo) {
       hasText: escapeRegex(labels("ipc.error.addressNotDirectory")[0]),
     });
     await expect(addressError).toBeVisible({ timeout: 10000 });
+    // 编辑态下面包屑整体不渲染，导航未发生的证据改看列表仍在夹具目录（列表可见）。
+    await expect(page.locator('[role="listbox"]').first()).toBeVisible({ timeout: 5000 });
+    // 必须先退出编辑态，面包屑 <nav> 才会重新挂载——否则上面的限定定位器在编辑态下
+    // 无匹配元素，textContent() 会空等到超时。原代码把 Esc 放在断言之后，顺序颠倒。
+    await dispatchKey(session, KEY_ESC);
+    await expect(location).toBeVisible({ timeout: 5000, message: "退出编辑态后面包屑未恢复" });
     await expect
       .poll(() => location.textContent(), { timeout: 5000, message: "错误提交后面包屑不应变化" })
       .toContain("typical-1000");
-    await dispatchKey(session, KEY_ESC);
 
     // (b) 权限拒绝目录：导航可进（路径是真实目录），枚举失败 → loadFailed + ErrorBanner
     icacls(deniedDir, ["/deny", "*S-1-1-0:(OI)(CI)(RD)"]);
