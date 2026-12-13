@@ -7,6 +7,7 @@ use tauri_plugin_updater::Update;
 use tokio::sync::oneshot;
 
 use crate::commands::operations::OperationRegistry;
+use crate::commands::scheduler::OperationScheduler;
 use crate::contract::DirTarget;
 use crate::fs::drag::DragPathRegistry;
 use crate::fs::icons::IconService;
@@ -24,6 +25,8 @@ pub struct AppState {
     pub thumbnails: Arc<ThumbnailService>,
     /// 文件操作按 id 登记的取消标志与进度快照。
     pub operations: Arc<OperationRegistry>,
+    /// 按目标卷分组的操作调度器：同卷 FIFO 串行、跨卷并行（票 #118）。
+    pub scheduler: Arc<OperationScheduler>,
     /// 撤销栈：按窗口标签隔离（ADR-0003 补充决策）。
     pub undo: Arc<UndoService>,
     /// 覆盖撤销暂存区：按进程隔离的会话根，启动时只清其它残留会话（票 #12 / #133）。
@@ -89,6 +92,7 @@ impl AppState {
             icons: Arc::new(IconService::new()),
             thumbnails: Arc::new(ThumbnailService::new()),
             operations: Arc::new(OperationRegistry::new()),
+            scheduler: Arc::new(OperationScheduler::new()),
             undo,
             staging,
             drag: Arc::new(DragPathRegistry::new()),

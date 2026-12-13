@@ -22,4 +22,5 @@ pub mod shell_props;
 pub mod staging;
 pub mod thumbnails;
 pub mod trash;
+pub mod volume;
 pub mod watch;

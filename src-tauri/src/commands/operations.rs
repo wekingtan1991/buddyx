@@ -131,6 +131,14 @@ impl OperationRegistry {
         Ok(())
     }
 
+    /// 登记时的条目总数（排队中取消的终态快照用；票 #290 前端按差额派生取消）。
+    pub fn total_of(&self, id: &str) -> u32 {
+        self.lock_entries()
+            .get(id)
+            .map(|record| record.latest.total)
+            .unwrap_or(0)
+    }
+
     /// 最近一次进度快照；终态在保留期内仍可查到，超期或不存在返回 `None`。
     pub fn snapshot(&self, id: &str) -> Option<OperationProgress> {
         let mut entries = self.lock_entries();
@@ -278,6 +286,7 @@ pub async fn start_file_operation(
         Arc::clone(&state.operations),
         Arc::clone(&state.undo),
         Arc::clone(&state.staging),
+        Arc::clone(&state.scheduler),
         window.label().to_owned(),
         request.operation_id.clone(),
         request.kind,
@@ -294,7 +303,7 @@ pub async fn start_file_operation(
 /// 语义：进度节流、覆盖备份、撤销合成与终态推送行为完全一致，禁止出现第二份
 /// 执行器。`cancel` 由登记表发出的取消标志驱动。
 #[allow(clippy::too_many_arguments)]
-fn run_execute_pipeline(
+pub(super) fn run_execute_pipeline(
     app: AppHandle,
     registry: Arc<OperationRegistry>,
     undo: Arc<UndoService>,
@@ -307,6 +316,7 @@ fn run_execute_pipeline(
     backup_overwrites: bool,
     parallel_copy: bool,
     cancel: Arc<AtomicBool>,
+    sequence: u64,
 ) {
     let mut throttle = ProgressThrottle::default();
     let outcome = operations::execute(
@@ -345,7 +355,9 @@ fn run_execute_pipeline(
     // 一个 Operation 一步撤销：移动 + 覆盖合成一步，纯覆盖单独一步。
     // 合成规则抽进 undo 模块纯函数（票 #146），命令层只负责推栈与降级判定。
     let rejected = match compose_operation_undo_step(kind, &outcome.completed_entries, &entries) {
-        Some(step) => undo.push(&window_label, step),
+        // 按提交序入栈（票 #118）：sequence 在 Operation 提交时分配，跨卷乱序
+        // 完成后撤销仍与用户提交顺序一致。
+        Some(step) => undo.push_with_sequence(&window_label, step, sequence),
         None => None,
     };
     if let Some(step) = rejected {
@@ -366,17 +378,19 @@ fn run_execute_pipeline(
     }
 }
 
-/// 提交后的公共尾段（票 #206 抽取）：登记 → 后台执行 → 立即返回回执。
+/// 提交后的公共尾段（票 #206 抽取）：登记 → 按卷排队执行 → 立即返回回执。
 ///
 /// `start_file_operation` 与拖入落盘 `drop_paths`（票 #206）共用这一条管线；
 /// 条目必须已由调用方解析为真实路径对，登记 / 执行 / 撤销 / 终态推送走上面
-/// 同一份 `run_execute_pipeline`。
+/// 同一份 `run_execute_pipeline`。票 #118 起，执行不再直接 spawn，而是交给
+/// `OperationScheduler` 按目标卷分组：同卷 FIFO 串行、跨卷并行。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn launch_operation(
     app: AppHandle,
     operations: Arc<OperationRegistry>,
     undo: Arc<UndoService>,
     staging: Arc<StagingArea>,
+    scheduler: Arc<crate::commands::scheduler::OperationScheduler>,
     window_label: String,
     operation_id: String,
     kind: OperationKind,
@@ -385,25 +399,28 @@ pub(super) fn launch_operation(
     backup_overwrites: bool,
     parallel_copy: bool,
 ) -> Result<OperationAccepted, IpcError> {
-    let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-    let cancel = operations.begin(&operation_id, total, kind)?;
+    use crate::commands::scheduler::OperationJob;
 
-    let pipeline_id = operation_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        run_execute_pipeline(
-            app,
-            operations,
-            undo,
-            staging,
-            window_label,
-            pipeline_id,
-            kind,
-            entries,
-            policy,
-            backup_overwrites,
-            parallel_copy,
-            cancel,
-        );
+    let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    // 登记创建取消标志与 Queued 快照；worker 执行时直接持有该标志。
+    let cancel = operations.begin(&operation_id, total, kind)?;
+    // 提交序在此锁定：撤销栈按这个序号入栈，而非完成顺序（票 #118）。
+    let sequence = undo.claim_sequence();
+
+    scheduler.submit(OperationJob {
+        app,
+        registry: operations,
+        undo,
+        staging,
+        window_label,
+        operation_id: operation_id.clone(),
+        kind,
+        entries,
+        policy,
+        backup_overwrites,
+        parallel_copy,
+        cancel,
+        sequence,
     });
 
     Ok(OperationAccepted {

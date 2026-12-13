@@ -93,6 +93,8 @@ pub async fn delete_entries(
     let cancel = state
         .operations
         .begin(&request.operation_id, total, OperationKind::Delete)?;
+    // 票 #118：提交序在此锁定，撤销按提交序而非完成序入栈（与复制/移动一致）。
+    let sequence = state.undo.claim_sequence();
 
     let registry = Arc::clone(&state.operations);
     let undo = Arc::clone(&state.undo);
@@ -119,7 +121,7 @@ pub async fn delete_entries(
         if !permanent && !outcome.deleted.is_empty() {
             let step = UndoStep::restore_deleted(outcome.deleted_at, outcome.deleted);
             let outcome_kind = step.kind;
-            if let Some(rejected) = undo.push(&window_label, step) {
+            if let Some(rejected) = undo.push_with_sequence(&window_label, step, sequence) {
                 buddyx_diag!(
                     "[buddyx][delete] undo step degraded: kind={outcome_kind:?} bytes={}",
                     rejected.estimated_bytes()

@@ -111,7 +111,7 @@ fn workers_for_medium_and_bus(medium: StorageMedium, probe: Option<(i32, Option<
 
 /// 取路径的盘符（普通与 verbatim 前缀都认）；UNC 等其它前缀返回 None。
 #[cfg(windows)]
-fn drive_letter_of(path: &Path) -> Option<char> {
+pub(crate) fn drive_letter_of(path: &Path) -> Option<char> {
     let prefix = path.components().next()?;
     let std::path::Component::Prefix(prefix) = prefix else {
         return None;
