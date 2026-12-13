@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import { createBrowserStub } from "./test/browserStub";
+import { flushEffects } from "./test/flushEffects";
 
 const { scrollToOffset } = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
 
@@ -39,13 +40,6 @@ afterEach(() => {
 });
 
 const USERS = { rootId: "drive-c", segments: ["Users"] };
-
-/** 排空挂载期被动副作用：慢机下布局落位会比 findByRole 晚一拍（181 号票）。 */
-async function flushEffects() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
 
 describe("10 万项目录的同目录刷新（票 #74）", () => {
   it("外部变更时列表不卸载、不弹回顶部，内容更新", async () => {
