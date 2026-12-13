@@ -113,6 +113,7 @@ pub async fn drop_paths(
         Arc::clone(&state.operations),
         Arc::clone(&state.undo),
         Arc::clone(&state.staging),
+        Arc::clone(&state.scheduler),
         window_label,
         request.operation_id,
         kind,

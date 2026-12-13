@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
@@ -345,11 +346,26 @@ pub fn compose_operation_undo_step(
     }
 }
 
-/// 单窗口的撤销栈。容量满时丢弃最旧的一步——这是票 #11 的验收项。
+/// 栈内一步及其提交序号。栈按 sequence 升序维护，`pop` 取最大（最后提交）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SequencedStep {
+    sequence: u64,
+    step: UndoStep,
+}
+
+/// 单窗口的撤销栈。按提交序号排序（票 #118），容量满时丢弃提交最早的一步
+/// ——这是票 #11 的验收项。
+///
+/// 跨卷并行时操作的完成序会交错：后提交的复制可能先完成。若按完成序入栈，
+/// Ctrl+Z 撤的就是「最后完成」而非「最后提交」的操作，与用户操作顺序相反。
+/// 因此每步带一个提交时分配的序号，入栈时按序号定位，`pop` 永远取最后提交
+/// 的那一步。同卷 FIFO 串行时提交序 == 完成序，行为与旧 LIFO 完全一致。
 #[derive(Debug)]
 pub struct UndoStack {
     capacity: usize,
-    steps: VecDeque<UndoStep>,
+    steps: VecDeque<SequencedStep>,
+    /// 仅供不经 `UndoService` 的直连调用（单测）使用；生产路径统一走全局序号。
+    next_sequence: u64,
 }
 
 impl UndoStack {
@@ -357,24 +373,41 @@ impl UndoStack {
         Self {
             capacity,
             steps: VecDeque::with_capacity(capacity.min(64)),
+            next_sequence: 0,
         }
     }
 
-    /// 压入一步；返回因容量溢出被丢弃的最旧步骤（供调用方清理暂存备份）。
+    /// 兼容入口：本地分配提交序号。生产代码请走 [`UndoService::push`] /
+    /// [`UndoService::push_sequenced`] 以使用全局提交序号。
     pub fn push(&mut self, step: UndoStep) -> Option<UndoStep> {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.push_sequenced(sequence, step)
+    }
+
+    /// 按提交序号入栈；乱序完成时仍保持栈内按提交序排列。
+    /// 溢出丢弃提交最早（sequence 最小）的一步，返回供调用方清理暂存备份。
+    pub fn push_sequenced(&mut self, sequence: u64, step: UndoStep) -> Option<UndoStep> {
+        self.next_sequence = self.next_sequence.max(sequence.saturating_add(1));
         if self.capacity == 0 {
             return None;
         }
+        let position = self
+            .steps
+            .iter()
+            .position(|entry| entry.sequence > sequence)
+            .unwrap_or(self.steps.len());
+        self.steps
+            .insert(position, SequencedStep { sequence, step });
         let mut evicted = None;
-        while self.steps.len() >= self.capacity {
-            evicted = self.steps.pop_front().or(evicted);
+        while self.steps.len() > self.capacity {
+            evicted = self.steps.pop_front().map(|entry| entry.step).or(evicted);
         }
-        self.steps.push_back(step);
         evicted
     }
 
     pub fn pop(&mut self) -> Option<UndoStep> {
-        self.steps.pop_back()
+        self.steps.pop_back().map(|entry| entry.step)
     }
 
     pub fn depth(&self) -> usize {
@@ -402,6 +435,9 @@ pub struct UndoService {
     stacks: Mutex<HashMap<String, UndoStack>>,
     /// 步骤被挤出时调用；持有者负责处理覆盖步骤的暂存备份。
     on_evict: Option<EvictHook>,
+    /// 全应用共享的提交序号（票 #118）：在任何 Operation **提交**时分配，
+    /// 完成时按此序号入栈，保证撤销顺序与用户提交顺序一致而非完成顺序。
+    next_sequence: AtomicU64,
 }
 
 impl UndoService {
@@ -414,7 +450,13 @@ impl UndoService {
             capacity,
             stacks: Mutex::new(HashMap::new()),
             on_evict: None,
+            next_sequence: AtomicU64::new(0),
         }
+    }
+
+    /// 提交时分配序号；只在 Operation 入队那一刻调一次，完成入栈时原样带回。
+    pub fn claim_sequence(&self) -> u64 {
+        self.next_sequence.fetch_add(1, Ordering::Relaxed)
     }
 
     /// 设置步骤挤出回调；重复调用以最后一次为准。
@@ -428,7 +470,20 @@ impl UndoService {
     /// 单步超过内存/条目上限时**拒绝入栈**并原样返回该步骤（票 #44），调用方
     /// 据此在进度终态里标 `undo_degraded` 提示用户。这一步不占撤销栈名额，
     /// 也不会挤掉已有的步骤。
+    /// 登记一步撤销，序号在入栈时现取（同步 mutation 用：rename / 新建 / 删除
+    /// 在完成瞬间入栈，「提交 ≈ 完成」，现取即提交序，兼容既有调用点）。
     pub fn push(&self, window: &str, step: UndoStep) -> Option<UndoStep> {
+        self.push_with_sequence(window, step, self.claim_sequence())
+    }
+
+    /// 登记一步撤销并显式带上提交时分配的序号（异步 Operation 用：复制/移动
+    /// 在提交时 claim，跨卷乱序完成后仍按提交序入栈，票 #118）。
+    pub fn push_with_sequence(
+        &self,
+        window: &str,
+        step: UndoStep,
+        sequence: u64,
+    ) -> Option<UndoStep> {
         if step.exceeds_limit() {
             return Some(step);
         }
@@ -436,7 +491,7 @@ impl UndoService {
             .lock_stacks()
             .entry(window.to_owned())
             .or_insert_with(|| UndoStack::new(self.capacity))
-            .push(step);
+            .push_sequenced(sequence, step);
         if let (Some(step), Some(hook)) = (evicted, &self.on_evict) {
             hook(&step);
         }
@@ -486,9 +541,12 @@ impl UndoService {
         let mut dropped = 0;
         for stack in stacks.values_mut() {
             let mut retained = VecDeque::with_capacity(stack.steps.len());
-            while let Some(step) = stack.steps.pop_front() {
-                match step.without_staging_keys(&removed) {
-                    Some(step) => retained.push_back(step),
+            while let Some(entry) = stack.steps.pop_front() {
+                match entry.step.without_staging_keys(&removed) {
+                    Some(step) => retained.push_back(SequencedStep {
+                        sequence: entry.sequence,
+                        step,
+                    }),
                     None => dropped += 1,
                 }
             }
@@ -544,6 +602,45 @@ mod tests {
         }
         assert_eq!(remaining.len(), UNDO_CAPACITY - 1);
         assert_eq!(remaining.last(), Some(&created(5)));
+    }
+
+    #[test]
+    fn completion_order_does_not_override_submission_order() {
+        // 票 #118：跨卷并行时后提交的复制先完成，Ctrl+Z 仍须先撤最后提交的那步。
+        let mut stack = UndoStack::new(UNDO_CAPACITY);
+        stack.push_sequenced(20, created(2)); // 提交 #20，先完成
+        stack.push_sequenced(21, created(1)); // 提交 #21，后完成
+        stack.push_sequenced(19, created(0)); // 提交 #19，最后完成（乱序）
+
+        let first = stack.pop().expect("栈顶存在");
+        assert_eq!(first, created(1), "撤的是最后提交的 #21");
+        let second = stack.pop().expect("第二步存在");
+        assert_eq!(second, created(2), "再撤 #20");
+        let third = stack.pop().expect("第三步存在");
+        assert_eq!(third, created(0), "最后撤 #19");
+        assert!(stack.pop().is_none());
+    }
+
+    #[test]
+    fn overflow_drops_the_earliest_submitted_not_the_first_finished() {
+        // 容量满时淘汰的是提交最早的一步，不受完成/入栈先后影响。
+        let mut stack = UndoStack::new(3);
+        stack.push_sequenced(10, created(10));
+        stack.push_sequenced(11, created(11));
+        stack.push_sequenced(12, created(12));
+        let evicted = stack.push_sequenced(9, created(9)); // 提交最早，最后完成
+
+        assert_eq!(evicted, Some(created(9)), "淘汰提交最早的 #9");
+        assert_eq!(stack.depth(), 3);
+        assert_eq!(stack.pop(), Some(created(12)));
+    }
+
+    #[test]
+    fn service_claims_monotonic_sequences() {
+        let service = UndoService::new();
+        let first = service.claim_sequence();
+        let second = service.claim_sequence();
+        assert!(second > first, "提交序号必须单调递增");
     }
 
     #[test]
