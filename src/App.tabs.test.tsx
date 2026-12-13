@@ -6,6 +6,7 @@ import App from "./App";
 import { TAB_PANEL_ID } from "./features/browser/tabA11y";
 import i18n, { DEFAULT_LANGUAGE } from "./i18n";
 import { createBrowserStub } from "./test/browserStub";
+import { flushEffects } from "./test/flushEffects";
 
 afterEach(async () => {
   cleanup();
@@ -95,9 +96,14 @@ describe("多标签主窗口", () => {
 
   it("切换标签时列表滚动位置各自保存与还原", async () => {
     await mount();
+    // 挂载期的落位 effect 可能晚一拍执行，把下面写下的滚动位置覆写回 0：
+    // 先排空再模拟用户滚动（同 App.refresh.test.tsx 的 181 号票先例，票 #324）。
+    await flushEffects();
     const firstList = screen.getByRole("listbox");
     firstList.scrollTop = 60;
     fireEvent.scroll(firstList);
+    // 位置已写入滚动表；再排空一次，避免切标签时还挂着待执行 effect。
+    await flushEffects();
 
     fireEvent.keyDown(window, { key: "t", ctrlKey: true });
     await screen.findByText("共 3 项");

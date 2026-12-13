@@ -41,7 +41,16 @@ async function openConflictDialog(stub: StubIpcClient) {
   fireEvent.keyDown(window, { key: "c", ctrlKey: true });
   fireEvent.doubleClick(screen.getByText("docs"));
   await screen.findByText("共 1 项");
-  const trigger = document.activeElement;
+  // 焦点落位是异步 effect（`useFocusOnReady`，src/components/fileView/useScrollRestore.ts）：
+  // 等它真正交给列表再快照。慢机/CI 负载下这里若直接读，抓到的是 <body>，
+  // 而对话框恢复焦点用的是「打开那一刻」的落点（列表容器），两个元素根本不同，
+  // 后续断言再套 waitFor 也等不到（票 #324）。
+  const trigger = await waitFor(() => {
+    const active = document.activeElement;
+    expect(active).not.toBe(document.body);
+    expect(screen.getByRole("listbox").contains(active)).toBe(true);
+    return active as HTMLElement;
+  });
   fireEvent.keyDown(window, { key: "v", ctrlKey: true });
   const dialog = await screen.findByRole("dialog");
   return { dialog, trigger };
@@ -79,7 +88,8 @@ describe("强确认对话框的键盘收口（2026-12-02 评审）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "取消粘贴" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(trigger);
+    // 焦点恢复同样由 effect 完成，等它落地再判，避免把「还在路上」判成回归（票 #324）。
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("对话框打开期间列表刷新，焦点仍在对话框内且 Esc 可用", async () => {
