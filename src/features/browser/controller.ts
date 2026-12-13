@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { ipcClient, type IpcClient } from "../../ipc/client";
-import type { IpcError, RootDescriptor, SortSpec } from "../../ipc/contract";
+import type {
+  DirTarget,
+  IpcError,
+  OperationEntry,
+  OperationKind,
+  RootDescriptor,
+  SortSpec,
+} from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
 import {
   type BrowserAction,
@@ -13,6 +20,7 @@ import {
   DEFAULT_SORT,
   selectedCount,
   selectionIntent,
+  sameTarget,
   targetKey,
 } from "./browserState";
 import { clipboardMatchesTarget, clipboardReducer, initialClipboardState } from "./clipboardState";
@@ -24,6 +32,7 @@ import { useNotices } from "./notices";
 import { useOperationPipeline } from "./operations";
 import { usePaging } from "./paging";
 import { usePanes } from "./panes";
+import { exceedsShelfLimit, freshShelfItems, initialShelfState, shelfReducer } from "./shelfState";
 import { useWatch } from "./watch";
 import { activeTab, createTabsState, isSplit, paneTabIds, tabsReducer } from "./tabState";
 import type { BrowserController } from "./controllerTypes";
@@ -88,6 +97,8 @@ export function useDirectoryBrowserController(
   }, [showHidden, dispatchTabs]);
   const [bootNonce, setBootNonce] = useState(0);
   const [clipboard, setClipboard] = useState(initialClipboardState);
+  /** 暂存架（票 #119）：窗口级共享、会话内有效；投递复用既有 copy/move。 */
+  const [shelf, setShelf] = useState(initialShelfState);
   /**
    * 提交文件操作失败时的错误；由 ErrorBanner 展示，用户可见。
    * 横幅是跨域出口（navigation / mutations / operations 都会写），状态留装配层。
@@ -112,6 +123,7 @@ export function useDirectoryBrowserController(
   // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
   // 事件闭包拿到的 state 可能还是上一帧，粘贴必须读到刚写入的剪贴板。
   const clipboardRef = useRef(clipboard);
+  const shelfRef = useRef(shelf);
   const stateRef = useRef(state);
   const targetRef = useRef(target);
   /** 全部标签的实时快照：分页请求按标签身份取目标，不依赖活动栏闭包。 */
@@ -130,6 +142,12 @@ export function useDirectoryBrowserController(
     const next = clipboardReducer(clipboardRef.current, action);
     clipboardRef.current = next;
     setClipboard(next);
+  }, []);
+
+  const dispatchShelf = useCallback((action: Parameters<typeof shelfReducer>[1]) => {
+    const next = shelfReducer(shelfRef.current, action);
+    shelfRef.current = next;
+    setShelf(next);
   }, []);
 
   /** 登记后端回来的根描述符；同一个根只留一份。 */
@@ -305,6 +323,84 @@ export function useDirectoryBrowserController(
       true,
     );
   }, [submitTransfer, targetRef]);
+
+  /**
+   * 把活动栏当前选区加入暂存架（票 #119）。
+   *
+   * 只收显式条目：跨未加载页的选区只有行号、拿不到条目 id，shelf 引用无法
+   * 成立，故整单拒绝并提示。去重按条目 id（id 是「根+片段+名称+种类」的稳定
+   * 哈希，同一文件不会重复收）；超出上限（50）整单拒绝。
+   */
+  const addSelectionToShelf = useCallback(() => {
+    const source = targetRef.current;
+    const selection = selectionIntent(stateRef.current);
+    if (!source || selection === null) {
+      return;
+    }
+    if (selection.range) {
+      showNotice("browser.shelf.rangeUnsupported", [], []);
+      return;
+    }
+    const fresh = freshShelfItems(shelfRef.current.entries, source, selection.entries);
+    if (fresh.length === 0) {
+      return;
+    }
+    if (exceedsShelfLimit(shelfRef.current.entries.length, fresh.length)) {
+      showNotice("browser.shelf.limitReached", [], []);
+      return;
+    }
+    dispatchShelf({ type: "add", items: fresh });
+  }, [dispatchShelf, showNotice]);
+
+  const removeFromShelf = useCallback(
+    (index: number) => {
+      dispatchShelf({ type: "remove", index });
+    },
+    [dispatchShelf],
+  );
+
+  const clearShelf = useCallback(() => {
+    dispatchShelf({ type: "clear" });
+  }, [dispatchShelf]);
+
+  /**
+   * 把暂存架全部收集项投递到当前目录（票 #119）。
+   *
+   * 按 source 分组，逐组复用 `submitTransfer`（copy/move 既有管线），不新增
+   * 文件操作语义；`source == destination` 的组跳过（原地投递无意义）。投递
+   * 不清空 shelf——投递是「复制/移动这些收集项」，清空是显式动作，两者分离。
+   */
+  const deliverShelfToCurrent = useCallback(
+    async (kind: OperationKind) => {
+      const destination = targetRef.current;
+      if (!destination) {
+        return;
+      }
+      const groups = new Map<string, { source: DirTarget; entries: OperationEntry[] }>();
+      for (const item of shelfRef.current.entries) {
+        const key = targetKey(item.source);
+        const group = groups.get(key) ?? { source: item.source, entries: [] };
+        group.entries.push(item.entry);
+        groups.set(key, group);
+      }
+      for (const group of groups.values()) {
+        if (sameTarget(group.source, destination)) {
+          continue;
+        }
+        await submitTransfer(
+          kind,
+          group.source,
+          destination,
+          {
+            entries: group.entries,
+            range: null,
+          },
+          false,
+        );
+      }
+    },
+    [submitTransfer],
+  );
 
   const panesResult = usePanes({
     client,
@@ -494,5 +590,10 @@ export function useDirectoryBrowserController(
     clearFilter: navigation.clearFilter,
     focusList: navigation.focusList,
     watchDegraded: target !== null && watchDegraded.has(targetKey(target)),
+    shelf,
+    addSelectionToShelf,
+    removeFromShelf,
+    clearShelf,
+    deliverShelfToCurrent,
   };
 }

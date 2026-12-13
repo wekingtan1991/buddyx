@@ -22,6 +22,7 @@ import type { AddressFocusRequest, BrowserState } from "./browserState";
 import type { ClipboardPayload } from "./clipboardState";
 import type { FilterState } from "./filterState";
 import type { PaneDragEffect } from "./paneDrag";
+import type { ShelfState } from "./shelfState";
 import type { KeyboardViewContext } from "./viewMode";
 
 /**
@@ -341,4 +342,14 @@ export interface BrowserController {
   focusList: () => void;
   /** 活动栏所在目录的自动刷新是否已降级（网络盘断连等，票 #14）。 */
   watchDegraded: boolean;
+  /** 暂存架（shelf）状态：窗口级共享、会话内有效（票 #119）。 */
+  shelf: ShelfState;
+  /** 把活动栏当前选区加入暂存架（显式条目；跨未加载页的选区拿不到 id，不支持）。 */
+  addSelectionToShelf: () => void;
+  /** 从暂存架移除一个收集项。 */
+  removeFromShelf: (index: number) => void;
+  /** 清空暂存架。 */
+  clearShelf: () => void;
+  /** 把暂存架全部收集项投递（复制/移动）到当前目录。 */
+  deliverShelfToCurrent: (kind: OperationKind) => Promise<void>;
 }

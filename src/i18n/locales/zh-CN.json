@@ -87,6 +87,16 @@
       "refreshRoots": "刷新驱动器列表",
       "empty": "暂无快速访问项"
     },
+    "shelf": {
+      "title": "暂存架",
+      "add": "加入暂存架",
+      "remove": "移除 {{name}}",
+      "clear": "清空暂存架",
+      "deliverCopy": "投递到当前目录（复制）",
+      "deliverMove": "投递到当前目录（移动）",
+      "limitReached": "暂存架已达上限（50 项）。",
+      "rangeUnsupported": "跨页选区无法加入暂存架，请先加载后逐项选择。"
+    },
     "roots": {
       "label": "驱动器",
       "empty": "无可用驱动器"

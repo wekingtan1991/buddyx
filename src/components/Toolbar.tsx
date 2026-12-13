@@ -5,6 +5,7 @@ import {
   Columns2,
   FolderPlus,
   Images,
+  Inbox,
   LayoutGrid,
   Settings,
   SquarePlus,
@@ -102,6 +103,12 @@ export function Toolbar({
           disabled={!controller.canUndo || busy}
           onClick={() => void controller.undoLast()}
           icon={<Undo2 size={14} strokeWidth={2} aria-hidden="true" />}
+        />
+        <NavButton
+          label={t("browser.shelf.add")}
+          disabled={!hasTarget || busy || controller.selected === 0}
+          onClick={controller.addSelectionToShelf}
+          icon={<Inbox size={14} strokeWidth={2} aria-hidden="true" />}
         />
         {onToggleView ? (
           <NavButton
