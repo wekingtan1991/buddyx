@@ -14,10 +14,30 @@
 
 ### 原则 2：范围是冻结的，不是漂移的
 
-**Milestone 开工时锁定票集**；新票默认进下一个 Milestone 或 Backlog，不插当前范围（除非显式 swap 出一张等量票）。
+**Milestone 开工时锁定票集；开发过程中新建的票一律进 Backlog，不得插入当前 Milestone，也不得直接指定进入下一个 Milestone。** 只有当次 Milestone 全部任务完成并收口后，才由用户拍板从 Backlog 中选取下一批票、建立或启用下一个 Milestone。当前 Milestone 进行中不接受任何形式的范围置换（包括"等量 swap"）；唯一例外是「紧急修复通道」经用户逐票拍板的插入 / 置换。
 
-- 为什么：范围漂移会让进度分母永远涨，"做完"数学上不可达。
-- 判据：Milestone 的 `open_issues` 只减不增；新增想法的第一反应是"开票进下个 Milestone"，不是"塞进当前"。
+- 为什么：范围漂移会让进度分母永远涨，"做完"数学上不可达。"下一个 Milestone"在当前轮收口前本就不应存在——把它列为新票默认去处，等于凭空造出一个合法插队入口。按张数对等的 swap 同样可钻：踢出一张小票、换进一张大票，分母没涨，范围却实质膨胀。
+- 判据：
+  1. 当前 Milestone 的 `open_issues` 只减不增，直至收口 `close completed`。
+  2. 新增想法的第一反应是"开票进 **Backlog**"，不是"开票进下个 Milestone"，更不是"塞进当前"。
+  3. 当前 Milestone 收口前，Backlog 票不得开工；收口后，下一批票集与里程碑归属由用户拍板。
+  4. 任何紧急插入当前 Milestone 的动作，必须逐票由用户显式拍板并在票面留痕，不得以"等量 swap"自动放行。
+
+**Backlog 的物理定义**：本项目不新增 Backlog 字段或选项。票的 `Phase` **留空**即为 Backlog——只表示「未排期、不属于任何 Milestone」，**不承诺完成状态**；给 `Phase` **赋值**（指向某个 Milestone）即进入该 Milestone。开工只认 Queue 视图（`Phase` 非空 且 `Status=Todo`），Backlog 票不得开工由 Queue 兜底，不由 `Phase` 空的定义本身兜底。`Phase` 空 + `Status=Done` 的票（如应急修复、追认票）合法存在，表示「已完成但未排入任何 Milestone」，是否归入某 Milestone 由用户决定。此定义只描述抽象角色，不绑定任何具体 Milestone 名——具体轮次是 Projects 表的运行状态，不是规格层常量。
+
+### 紧急修复通道（原则 2 的唯一例外）
+
+急 ≠ 自动放行。急只让一张票"有资格被用户优先拍板"，不让它"绕过用户"。`issue-tracker.md` 的 P0/P1 定级只回答"多急"，本节回答"能不能插进当前 Milestone"。
+
+| 步  | 动作                                                                                                             | 红线                         |
+| --- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| 1   | 发现 bug → 照常建票（P0/P1 按现有口径定级），**Phase 留空、默认进 Backlog**                                      | 默认动作不因"急"而变         |
+| 2   | 立即向用户报告：影响面、为什么不能等当前 Milestone 收口、建议方案；若要置换，指出置换哪张票                      | 报告 ≠ 放行                  |
+| 3   | **只有用户逐票明说**"插队修 #N"或"#N 换进来、#M 踢出去"，才允许动当前 Milestone 范围；票面评论留痕写清原话与时点 | 红线 5：进里程碑只有用户能拍 |
+| 4   | 修复仍走一票一 PR + 四道门禁 + 用户明说才合并                                                                    | 不得"先合后拍"               |
+| 5   | 收口后复盘：被置换出去的票重新排回 Backlog；紧急修复不得变成常驻 bypass                                          | 防例外常态化                 |
+
+> 紧急插入对 `open_issues` 的影响：纯插入（不置换）会让当前 Milestone 的 `open_issues` +1，临时打破原则 2 判据 1，属用户拍板后的显式豁免；置换则 `open_issues` 不变。收口时 `open_issues` 仍须归零。
 
 ### 原则 3：规格是长期的，不是历史文献
 
@@ -40,24 +60,26 @@
 
 字段 6 个，别再加：
 
-| 字段          | 类型                                         | 用途                   |
-| ------------- | -------------------------------------------- | ---------------------- |
-| `Phase`       | single-select（= Milestone）                 | 阶段过滤               |
-| `Priority`    | P0–P3                                        | 优先级（沿用现有惯例） |
-| `Rank`        | number（拖拽排序）                           | **唯一执行顺序**       |
-| `Status`      | Todo / In Progress / Blocked / Review / Done | 看板列                 |
-| `Area`        | fs / ui / ipc / ci / docs                    | 防同一文件改两遍       |
-| `Agent-ready` | checkbox                                     | 派工闸门               |
+| 字段          | 类型                                         | 用途                                                                                                     |
+| ------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `Phase`       | single-select（当前 Milestone 名）           | 阶段归属；**留空 = Backlog（未排期），赋值 = 进入该 Milestone**；开工只认 Queue（`Phase` 非空 + `Todo`） |
+| `Priority`    | P0–P3                                        | 优先级（沿用现有惯例）                                                                                   |
+| `Rank`        | number（拖拽排序）                           | **唯一执行顺序**                                                                                         |
+| `Status`      | Todo / In Progress / Blocked / Review / Done | 看板列                                                                                                   |
+| `Area`        | fs / ui / ipc / ci / docs                    | 防同一文件改两遍                                                                                         |
+| `Agent-ready` | single-select（选项仅 `ready`）              | 派工闸门（选 `ready` = 可派，留空 = 不可派）                                                             |
+
+排期归属的**运行态**真相源是 `Phase` 字段（决定是否可开工）；GitHub 原生 `Milestone` 字段**保留并持续维护**，作为**阶段性历史记录**：记录票曾归属的阶段，可审查、可追溯，不参与当前开工判定。`Phase` 回答"现在能不能做"，`Milestone` 回答"它经历过哪些阶段"；两者不互相替代，原生 Milestone 不得删除。
 
 视图 3 个：
 
-- **Queue**：`Status=Todo` 按 `Rank` 升序 —— 这就是执行序。
-- **Board**：按 `Status`，主线 WIP ≤ 1、支线 ≤ 2。
-- **Roadmap**：按 `Phase`（Milestone）看阶段。
+- **Queue**：`Status=Todo` 且 `Phase` 非空，按 `Rank` 升序 —— 这就是执行序。`Phase` 留空的票（Backlog）不进 Queue。
+- **Board**：按 `Status`，主线 WIP ≤ 1、支线 ≤ 2；加 `Phase` 非空过滤，Backlog 票不进 Board，避免与「不得开工」混在 Todo 列。
+- **Roadmap**：按 `Phase`（Milestone）看阶段；`Phase` 空的票落进无名分组，仅作展示、不算任何 Milestone。
 
 ### Milestone（阶段层）
 
-- 开工时冻结票集，`open_issues` 只减不增。
+- 开工时冻结票集，`open_issues` 只减不增；紧急插队须用户逐票拍板（见「紧急修复通道」）。
 - 每个 Milestone 有**完成定义（DoD）**，例如："四道门禁全绿 + 出安装包 + 核心路径真机走查无 P0/P1"。
 - 一个 Milestone 做完即 close，是一个可宣布的"阶段性进展"。
 
@@ -73,24 +95,23 @@
 
 1. 看 Board：拖 `Rank`、改 `Status`（Todo → In Progress → Blocked → Review → Done）。
 2. 冻结 Milestone 里有票做完 → `close completed`。
-3. 有票明确不做 → `close not-planned`（加 `post-v1` 标签留痕）。
-4. 新冒出来的想法 → 开票进**下一个 Milestone / Backlog**，不碰当前。
+3. 有票明确不做 → `close not-planned`；有票暂缓但未来可能做 → 降级到 Backlog（`Phase` 置空，`Status` 回 Todo）。
+4. 新冒出来的想法 → 开票进 **Backlog**（原则 2），不碰当前，也不直接指定下个 Milestone。
 
 groom 会上"一个字的正文都不改"是关键——顺序和状态是可变状态，改 Board 就行；正文是规格，不该天天动。
 
 ## 五、收口动作定义
 
-| 动作                | 语义       | 何时用                           |
-| ------------------- | ---------- | -------------------------------- |
-| `close completed`   | 做完了     | 交付且验收过                     |
-| `close not-planned` | 明确不做   | 过时 / 被别的票承接 / 不再有价值 |
-| 降级 Milestone      | 先冻着     | 有价值但不在本轮范围             |
-| 加 label 挂账       | 记一笔不关 | 留痕，后续按 label 过滤捡回      |
+| 动作                | 语义         | 何时用                                                       |
+| ------------------- | ------------ | ------------------------------------------------------------ |
+| `close completed`   | 做完了       | 交付且验收过                                                 |
+| `close not-planned` | 明确不做     | 过时 / 被别的票承接 / 不再有价值                             |
+| 降级到 Backlog      | 暂缓、不关票 | 有价值但不在本轮：`Phase` 置空、`Status` 回 Todo，等用户拍板 |
 
 ## 六、红线（与 AGENTS.md 硬红线一致）
 
 1. 顺序只存在于 Projects `Rank`，禁散文执行序（原则 1）。
-2. Milestone 范围冻结，新票进下个 Milestone（原则 2）。
+2. Milestone 范围冻结，新票一律进 Backlog；当前轮收口前不得开工下一批（原则 2）。
 3. 规格进 ADR/specs，票面不承载决策与执行序（原则 3）。
 
 ---
