@@ -94,7 +94,7 @@ async function mountGrid(page?: DirListingPage, givenClient = createBrowserStub(
   }
   render(<App client={client} />);
   await screen.findByText(page ? `共 ${page.total} 项` : "共 3 项");
-  await userEvent.click(screen.getByRole("button", { name: "切换列表 / 网格视图" }));
+  await userEvent.click(screen.getByRole("button", { name: "网格视图" }));
   expect(document.querySelector('[data-view="grid"]')).not.toBeNull();
   return client;
 }
@@ -135,13 +135,13 @@ describe("视图模式切换（票 #128）", () => {
 
     expect(document.querySelector('[data-view="list"]')).not.toBeNull();
     expect(document.querySelector('[data-view="grid"]')).toBeNull();
-    const toggle = screen.getByRole("button", { name: "切换列表 / 网格视图" });
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const gridButton = screen.getByRole("button", { name: "网格视图" });
+    expect(gridButton.getAttribute("aria-pressed")).toBe("false");
 
     // 键盘开启：Tab 到开关后用 Space 激活。
-    toggle.focus();
-    await pressSpaceOn(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    gridButton.focus();
+    await pressSpaceOn(gridButton);
+    expect(gridButton.getAttribute("aria-pressed")).toBe("true");
     const grid = document.querySelector<HTMLElement>("[data-view='grid']");
     expect(grid).not.toBeNull();
     // 网格态没有列表表头，格子按 option 语义呈现（限定在网格内查询，
@@ -151,10 +151,12 @@ describe("视图模式切换（票 #128）", () => {
     // 列数上抛：键盘命令按它做行列导航；替身测不到宽度时为回落值。
     expect(grid?.getAttribute("data-grid-columns")).toBe(String(DEFAULT_GRID_COLUMNS));
 
-    // 键盘切回列表：网格挂载会接管焦点，先交还给开关再按 Space。
-    toggle.focus();
-    await pressSpaceOn(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    // 键盘切回列表：网格挂载会接管焦点，先交还给列表开关再按 Space。
+    const listButton = screen.getByRole("button", { name: "列表视图" });
+    listButton.focus();
+    await pressSpaceOn(listButton);
+    expect(listButton.getAttribute("aria-pressed")).toBe("true");
+    expect(gridButton.getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector('[data-view="list"]')).not.toBeNull();
     expect(document.querySelector("[data-list-header]")).not.toBeNull();
   });
@@ -263,7 +265,7 @@ describe("网格缩略图（票 #128）", () => {
     // 列表态缩略图列未开启：不发请求。
     expect(client.thumbnailRequests).toEqual([]);
 
-    await userEvent.click(screen.getByRole("button", { name: "切换列表 / 网格视图" }));
+    await userEvent.click(screen.getByRole("button", { name: "网格视图" }));
     await waitFor(() => expect(client.thumbnailRequests).toHaveLength(3));
     // 可见窗口 3 个条目各请求一次，无重复。
     expect(new Set(client.thumbnailRequests).size).toBe(3);
@@ -310,7 +312,7 @@ describe("网格与分页红线（ADR-0005 / 票 #128）", () => {
     await screen.findByText("共 100,000 项");
     const listModeCalls = client.calls.length;
 
-    await userEvent.click(screen.getByRole("button", { name: "切换列表 / 网格视图" }));
+    await userEvent.click(screen.getByRole("button", { name: "网格视图" }));
     await flush();
 
     // 切到网格没有放大取数：可见窗口仍是第 0 页，且虚拟器按网格行数切窗。

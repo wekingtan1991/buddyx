@@ -279,12 +279,19 @@ export function createKeyboardController(deps: KeyboardDeps): {
         if (view?.mode === "grid") {
           event.preventDefault();
           dispatch({ type: "moveCursor", delta: -1, extend: event.shiftKey, reveal: true });
+        } else if (view?.mode === "columns" && !event.ctrlKey) {
+          // 列视图：裸 ←/→ 切列（焦点随列走），不抢 Alt+←/→ 的历史导航。
+          event.preventDefault();
+          dispatch({ type: "columnMoveFocus", delta: -1 });
         }
         break;
       case "ArrowRight":
         if (view?.mode === "grid") {
           event.preventDefault();
           dispatch({ type: "moveCursor", delta: 1, extend: event.shiftKey, reveal: true });
+        } else if (view?.mode === "columns" && !event.ctrlKey) {
+          event.preventDefault();
+          dispatch({ type: "columnMoveFocus", delta: 1 });
         }
         break;
       case "PageDown":
@@ -327,7 +334,8 @@ export function createKeyboardController(deps: KeyboardDeps): {
         break;
       case "Backspace":
         event.preventDefault();
-        dispatch({ type: "goUp" });
+        // 列视图退列（最左列由 reducer 回落 goUp）；列表/网格保持既有 goUp。
+        dispatch(view?.mode === "columns" ? { type: "columnBack" } : { type: "goUp" });
         break;
       case "Escape":
         // 优先级：取消运行中的操作 → 关闭终态卡片（票 #178）→ 清空过滤 → 清空选区。

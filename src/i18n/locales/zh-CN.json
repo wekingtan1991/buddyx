@@ -34,7 +34,10 @@
       "label": "目录内容"
     },
     "view": {
-      "toggle": "切换列表 / 网格视图"
+      "group": "视图",
+      "list": "列表视图",
+      "grid": "网格视图",
+      "columns": "列视图"
     },
     "contextMenu": {
       "rowLabel": "文件操作菜单",
@@ -111,7 +114,9 @@
       "modified": "修改日期",
       "kind": "类型",
       "size": "大小",
-      "thumbnail": "缩略图"
+      "thumbnail": "缩略图",
+      "listLabel": "列：{{name}}",
+      "resize": "调整列宽"
     },
     "sort": {
       "by": "按{{column}}排序"
@@ -340,7 +345,8 @@
     "defaultView": {
       "label": "默认视图",
       "list": "列表",
-      "grid": "网格"
+      "grid": "网格",
+      "columns": "列视图"
     },
     "update": {
       "label": "应用更新",

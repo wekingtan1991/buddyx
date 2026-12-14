@@ -1,6 +1,6 @@
 import { useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
-import type { PaneController } from "../../features/browser/useDirectoryBrowser";
+import type { ListViewPane } from "../../features/browser/useDirectoryBrowser";
 import { PANE_DRAG_THRESHOLD_PX } from "../../features/browser/paneDrag";
 import {
   collectMarqueeHits,
@@ -38,7 +38,7 @@ export function useMarquee({
   pane,
   scrollRef,
 }: {
-  pane: PaneController;
+  pane: ListViewPane;
   scrollRef: RefObject<HTMLDivElement | null>;
 }): {
   /** 滚动容器的 onPointerDown：空白起手进入框选手势，其余落点忽略。 */

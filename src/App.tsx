@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AddressBar } from "./components/AddressBar";
+import { ColumnsView } from "./components/ColumnsView";
 import { ConflictDialog } from "./components/ConflictDialog";
 import {
   ContextMenu,
@@ -96,7 +97,14 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   const { t, i18n } = useTranslation();
   const preferencesController = useAppPreferences(client, initialPreferences);
   const preferences = preferencesController.preferences;
-  const browser = useDirectoryBrowser(client, preferences.defaultSort, preferences.showHidden);
+  // 票 128 / #126：视图模式会话内三态；「打开文件夹」的语义随列视图切换。
+  const [viewMode, setViewMode] = useState<ViewMode>(DEFAULT_VIEW_MODE);
+  const browser = useDirectoryBrowser(
+    client,
+    preferences.defaultSort,
+    preferences.showHidden,
+    viewMode,
+  );
   const { onKeyDown } = browser;
   const updateFlow = useUpdateFlow(client);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -140,19 +148,28 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   // 票 129：核心分页口径下启动脚本关掉取图；不传回调时列表保持类型映射字形。
   const entryIconsEnabled = areEntryIconsEnabled();
   const getEntryIcon = useCallback((entryId: string) => client.getEntryIcon({ entryId }), [client]);
-  // 票 128：视图模式会话内两态，默认列表；「默认视图」偏好归票 #60。
-  const [viewMode, setViewMode] = useState<ViewMode>(DEFAULT_VIEW_MODE);
-  // 默认视图是启动偏好；会话内切换（票 128）仍由 toggleViewMode 独立管理。
+  // 默认视图是启动偏好；会话内切换（票 128 / #126）由 changeViewMode 独立管理。
+  const clearColumns = browser.clearColumns;
   useEffect(() => {
     if (viewTouchedRef.current) {
       return;
     }
     setViewMode(preferences.defaultView);
-  }, [preferences.defaultView]);
-  const toggleViewMode = useCallback(() => {
-    viewTouchedRef.current = true;
-    setViewMode((mode) => (mode === "list" ? "grid" : "list"));
-  }, []);
+    if (preferences.defaultView !== "columns") {
+      clearColumns();
+    }
+  }, [preferences.defaultView, clearColumns]);
+  const changeViewMode = useCallback(
+    (next: ViewMode) => {
+      viewTouchedRef.current = true;
+      setViewMode(next);
+      // 离开列视图：释放非活动列页缓存；活动列仍是当前目录。
+      if (next !== "columns") {
+        browser.clearColumns();
+      }
+    },
+    [browser],
+  );
   /** 各栏网格列数的实时值：全局键盘命令按活动栏的列数做行列导航。 */
   const gridColumnsRef = useRef(new Map<string, number>());
   const handleGridColumnsChange = useCallback((tabId: string, columns: number) => {
@@ -227,6 +244,7 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
       if (
         request.kind === "row" &&
         request.index !== undefined &&
+        !request.preSelected &&
         !isIndexSelected(pane.state, request.index)
       ) {
         pane.selectIndex(request.index, false);
@@ -500,7 +518,7 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
         <Toolbar
           controller={browser}
           viewMode={viewMode}
-          onToggleView={toggleViewMode}
+          onViewModeChange={changeViewMode}
           thumbnailsEnabled={thumbnailsEnabled}
           onToggleThumbnails={
             entryIconsEnabled ? () => setThumbnailsEnabled((enabled) => !enabled) : undefined
@@ -639,6 +657,12 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
                     thumbnailClearNonce={thumbnailClearNonce}
                     thumbnailReloadNonce={thumbnailReloadNonce}
                     onColumnsChange={handleGridColumnsChange}
+                  />
+                ) : viewMode === "columns" ? (
+                  <ColumnsView
+                    pane={browser.panes[0]}
+                    onContextMenuRequest={openContextMenu}
+                    getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
                   />
                 ) : (
                   <FileList

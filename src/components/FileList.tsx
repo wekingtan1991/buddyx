@@ -12,7 +12,7 @@ import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/brow
 import { captureScrollAnchor, resolveAnchoredScroll } from "../features/browser/scrollAnchor";
 import { usePaneDrag } from "../features/browser/paneDragContext";
 import { useEntryEntrance } from "../features/browser/useEntryEntrance";
-import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
+import type { ListViewPane, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { ArrowDown, ArrowUp } from "lucide-react";
 
 import { extensionOf, formatModified, formatSize } from "../lib/format";
@@ -133,8 +133,13 @@ export function FileList({
   thumbnailsEnabled = false,
   thumbnailClearNonce = 0,
   thumbnailReloadNonce = 0,
+  scopeId,
+  listLabel,
+  listTabIndex,
+  highlightIndex = null,
+  viewKind = "list",
 }: {
-  pane: PaneController;
+  pane: ListViewPane;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：按条目 id 取 Shell 图标；不传时保持类型映射字形（测试/无图标环境）。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
@@ -146,6 +151,16 @@ export function FileList({
   thumbnailClearNonce?: number;
   /** 恢复前台后重新取图的自增序号。 */
   thumbnailReloadNonce?: number;
+  /** 列视图的非活动列 DOM 作用域（票 #126）；列表 / 网格不传，id 形态不变。 */
+  scopeId?: string;
+  /** 列视图用目录名区分 listbox 的可访问名称。 */
+  listLabel?: string;
+  /** 列视图只有活动列可 Tab 到；列表 / 网格缺省为 0。 */
+  listTabIndex?: number;
+  /** 展开源行（票 #126）：低强度底色，表示「我是从这行进来的」。 */
+  highlightIndex?: number | null;
+  /** 列视图的 section 标记；列表 / 网格保持 "list"。 */
+  viewKind?: "list" | "columns";
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
@@ -211,7 +226,16 @@ export function FileList({
     ensurePages(firstVisible, lastVisible, state.generation);
     // generation 变化（含同目录刷新）会让旧页过期：不重跑 effect 的话，
     // 可见窗口会一直显示旧页，直到用户滚到别的页才触发重取（票 #74）。
-  }, [ensurePages, firstVisible, lastVisible, retryNonce, state.generation]);
+  }, [
+    ensurePages,
+    firstVisible,
+    lastVisible,
+    retryNonce,
+    state.generation,
+    // 首屏页落地后 revisionGeneration 才从 null 变成本代；清页列锚点页
+    // 到达后要再跑一次，才能按新的可见范围补相邻页（票 #126）。
+    state.revisionGeneration,
+  ]);
 
   // 只有键盘导航发来的意图才滚动：全选/鼠标选中只改选区，不该挪动视口（票 #73）。
   // nonce 随标签各自计数；换标签时只更新基线，不把另一个标签的请求带进来。
@@ -370,7 +394,7 @@ export function FileList({
   return (
     <section
       ref={sectionRef}
-      data-view="list"
+      data-view={viewKind}
       className="density-comfortable flex min-h-0 flex-1 flex-col"
     >
       <div
@@ -450,10 +474,12 @@ export function FileList({
               pane.dragOver ? "ring-2 ring-inset ring-accent-strong bg-accent-soft/40" : ""
             }`}
             {...listboxProps({
-              label: t("browser.list.label"),
+              label: listLabel ?? t("browser.list.label"),
               tabId: pane.tabId,
+              scopeId,
               cursor: state.cursor,
               dragOver: pane.dragOver,
+              tabIndex: listTabIndex,
               onContextMenu: handleContextMenu,
             })}
           >
@@ -486,6 +512,8 @@ export function FileList({
                         thumbnailUrl={thumbnailUrls.get(entry.id)}
                         thumbnailsEnabled={thumbnailsEnabled}
                         index={item.index}
+                        rowScope={scopeId}
+                        highlight={highlightIndex === item.index}
                         total={state.total}
                         selected={selected}
                         locale={locale}
@@ -557,6 +585,8 @@ function EntryRow({
   thumbnailUrl,
   thumbnailsEnabled,
   index,
+  rowScope,
+  highlight,
   total,
   selected,
   locale,
@@ -578,6 +608,10 @@ function EntryRow({
   /** 可选缩略图列是否开启。 */
   thumbnailsEnabled: boolean;
   index: number;
+  /** 列视图非活动列的 DOM 作用域；列表 / 网格为 undefined。 */
+  rowScope?: string;
+  /** 本行是否是展开源（低强度高亮，不占用 aria-selected）。 */
+  highlight: boolean;
   total: number;
   selected: boolean;
   locale: string;
@@ -607,12 +641,13 @@ function EntryRow({
 
   return (
     <div
-      id={rowId(index)}
+      id={rowId(index, rowScope)}
       role="option"
       aria-selected={selected}
       aria-posinset={index + 1}
       aria-setsize={total}
       data-entry-index={index}
+      data-expand-source={highlight ? "true" : undefined}
       tabIndex={-1}
       onPointerDown={(event) => {
         // 编辑态里的按下属于输入框：不起手拖拽、也不抢焦点。
@@ -632,7 +667,7 @@ function EntryRow({
           onOpen();
         }
       }}
-      className={`${grid.className} row-height-token cursor-default px-3 text-body transition-[background-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong [&[data-marquee-hit]]:bg-selection [&[data-marquee-hit]]:text-accent-strong motion-reduce:transition-none ${
+      className={`${grid.className} row-height-token cursor-default px-3 text-body transition-[background-color,color] duration-[var(--motion-fast)] hover:bg-surface-hover aria-selected:bg-selection aria-selected:text-accent-strong [&[data-marquee-hit]]:bg-selection [&[data-marquee-hit]]:text-accent-strong [&[data-expand-source]]:bg-surface-hover motion-reduce:transition-none ${
         entering ? "row-enter" : undefined
       }`}
       style={grid.style}

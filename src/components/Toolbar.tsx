@@ -3,10 +3,12 @@ import {
   ArrowRight,
   ArrowUp,
   Columns2,
+  Columns3,
   FolderPlus,
   Images,
   Inbox,
   LayoutGrid,
+  List,
   Settings,
   SquarePlus,
   Trash2,
@@ -20,19 +22,38 @@ import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
 import { IconButton } from "./ui/Button";
 import { Toolbar as ToolbarPrimitive, ToolbarSeparator } from "./ui/Toolbar";
 
+/** 三态视图切换（票 #128 / #126）：每项一个 aria-pressed 开关，不藏在下拉里。 */
+const VIEW_OPTIONS: readonly { mode: ViewMode; labelKey: string; icon: ReactNode }[] = [
+  {
+    mode: "list",
+    labelKey: "browser.view.list",
+    icon: <List size={14} strokeWidth={2} aria-hidden="true" />,
+  },
+  {
+    mode: "grid",
+    labelKey: "browser.view.grid",
+    icon: <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />,
+  },
+  {
+    mode: "columns",
+    labelKey: "browser.view.columns",
+    icon: <Columns3 size={14} strokeWidth={2} aria-hidden="true" />,
+  },
+];
+
 /** 前进/后退/上级导航按钮 + 新建/删除/撤销的可见入口（快捷键之外的可发现性）。 */
 export function Toolbar({
   controller,
   viewMode = DEFAULT_VIEW_MODE,
-  onToggleView,
+  onViewModeChange,
   thumbnailsEnabled = false,
   onToggleThumbnails,
   onOpenSettings,
 }: {
   controller: BrowserController;
-  /** 票 128：列表 / 网格两态，会话内切换；持久化归票 #60。 */
+  /** 票 128 / #126：列表 / 网格 / 列视图三态，会话内切换；持久化归票 #60。 */
   viewMode?: ViewMode;
-  onToggleView?: () => void;
+  onViewModeChange?: (mode: ViewMode) => void;
   /** 票 #59：列表可选缩略图列，默认关闭。 */
   thumbnailsEnabled?: boolean;
   onToggleThumbnails?: () => void;
@@ -110,15 +131,18 @@ export function Toolbar({
           onClick={controller.addSelectionToShelf}
           icon={<Inbox size={14} strokeWidth={2} aria-hidden="true" />}
         />
-        {onToggleView ? (
-          <NavButton
-            label={t("browser.view.toggle")}
-            pressed={viewMode === "grid"}
-            onClick={onToggleView}
-            icon={<LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />}
-          />
-        ) : null}
-        {onToggleThumbnails ? (
+        {onViewModeChange
+          ? VIEW_OPTIONS.map((option) => (
+              <NavButton
+                key={option.mode}
+                label={t(option.labelKey)}
+                pressed={viewMode === option.mode}
+                onClick={() => onViewModeChange(option.mode)}
+                icon={option.icon}
+              />
+            ))
+          : null}
+        {onToggleThumbnails && viewMode !== "columns" ? (
           <NavButton
             label={t("browser.actions.thumbnails")}
             pressed={thumbnailsEnabled}

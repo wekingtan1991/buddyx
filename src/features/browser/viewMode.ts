@@ -1,10 +1,10 @@
 /**
- * 视图模式（票 #128）：列表 / 网格两态，会话内切换，默认列表。
+ * 视图模式（票 #128 / #126）：列表 / 网格 / 列视图三态，会话内切换，默认列表。
  *
- * 跨会话的「默认视图」是应用级偏好，归票 #60 的偏好清单，本票不做持久化
- * （2026-12-06 拍板，#128 issuecomment-7452820991）。
+ * 跨会话的「默认视图」是应用级偏好，归票 #60 的偏好清单；`ViewModePreference`
+ * 与本类型同步三态，但会话内切换不写盘。
  */
-export type ViewMode = "list" | "grid";
+export type ViewMode = "list" | "grid" | "columns";
 
 export const DEFAULT_VIEW_MODE: ViewMode = "list";
 

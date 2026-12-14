@@ -1,11 +1,25 @@
 import { useCallback, useRef, useState } from "react";
 
 import type { IpcClient } from "../../ipc/client";
-import type { DirListingPage, DirListingRequest, DirTarget } from "../../ipc/contract";
+import type { DirListingPage, DirListingRequest, DirTarget, SortSpec } from "../../ipc/contract";
 import { toIpcError } from "../../ipc/errors";
 import type { BrowserAction } from "./browserState";
 import { currentTarget, PAGE_SIZE, pageBelongsToSnapshot, targetKey } from "./browserState";
 import type { TabsState } from "./tabState";
+
+/**
+ * 一列的请求描述符（票 #126）：来自该列渲染快照，而不是活动标签的实时状态。
+ *
+ * 切列是同步 dispatch，子组件 effect 读 tabsStateRef 可能还是上一帧；把
+ * target/sort/filter/generation 一起带过来，请求就永远指向用户眼前那一列。
+ */
+export interface ColumnPageDescriptor {
+  target: DirTarget;
+  sort: SortSpec;
+  filter: string;
+  showHidden: boolean;
+  generation: number;
+}
 
 /** 单个标签的分页请求去重桶：同代同页只发一次请求。 */
 interface PageBucket {
@@ -175,7 +189,13 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
       void client
         .listDirectoryPage(request)
         .then((page: DirListingPage) => {
-          dispatchAt(tabId, { type: "pageLoaded", generation, offset, page });
+          dispatchAt(tabId, {
+            type: "pageLoaded",
+            generation,
+            offset,
+            page,
+            targetKey: targetKey(tabTarget),
+          });
           refreshIfSnapshotDrifted(tabId, generation, tabTarget, page);
         })
         .catch((error: unknown) => {
@@ -185,6 +205,7 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
             generation,
             pageIndex,
             error: toIpcError(error),
+            targetKey: targetKey(tabTarget),
           });
         })
         .finally(() => {
@@ -214,6 +235,127 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
       }
     },
     [requestPage, tabsStateRef],
+  );
+
+  /** 当前 tab 的在途页请求总数（含所有列）；同目录刷新的收口用。 */
+  const inFlightForTab = useCallback((tabId: string): number => {
+    let total = 0;
+    for (const [key, bucket] of bucketsRef.current) {
+      if (key.startsWith(`${tabId}:`)) {
+        total += bucket.inFlight.size;
+      }
+    }
+    return total;
+  }, []);
+
+  /**
+   * 单列页请求（票 #126）：target / sort / filter / generation 全部来自
+   * 该列的渲染描述符，不读活动栏闭包；响应按 targetKey + generation 双键
+   * 路由回活动列或快照。
+   */
+  const requestColumnPage = useCallback(
+    (tabId: string, descriptor: ColumnPageDescriptor, pageIndex: number) => {
+      const key = targetKey(descriptor.target);
+      const generation = descriptor.generation;
+      const bucketKey = `${tabId}:${key}:${generation}`;
+      let bucket = bucketsRef.current.get(bucketKey);
+      if (!bucket) {
+        // 同一列旧 generation 的桶一并清掉，长会话不积垃圾。
+        for (const existing of [...bucketsRef.current.keys()]) {
+          if (existing.startsWith(`${tabId}:${key}:`)) {
+            bucketsRef.current.delete(existing);
+          }
+        }
+        bucket = { inFlight: new Set(), failed: new Set() };
+        bucketsRef.current.set(bucketKey, bucket);
+      }
+      if (bucket.inFlight.has(pageIndex) || bucket.failed.has(pageIndex)) {
+        return;
+      }
+      bucket.inFlight.add(pageIndex);
+      const offset = pageIndex * PAGE_SIZE;
+      const request: DirListingRequest = {
+        target: descriptor.target,
+        page: { offset, limit: PAGE_SIZE },
+        sort: descriptor.sort,
+        filter: descriptor.filter === "" ? null : descriptor.filter,
+        showHidden: descriptor.showHidden,
+      };
+      void client
+        .listDirectoryPage(request)
+        .then((page: DirListingPage) => {
+          dispatchAt(tabId, {
+            type: "columnPageLoaded",
+            targetKey: key,
+            generation,
+            offset,
+            page,
+          });
+        })
+        .catch((error: unknown) => {
+          bucket?.failed.add(pageIndex);
+          dispatchAt(tabId, {
+            type: "columnPageFailed",
+            targetKey: key,
+            generation,
+            pageIndex,
+            error: toIpcError(error),
+          });
+        })
+        .finally(() => {
+          bucket.inFlight.delete(pageIndex);
+          const latest = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+          const activeKey = latest ? currentTarget(latest.browser) : null;
+          if (activeKey && targetKey(activeKey) === key) {
+            settleRefresh(tabId, generation, inFlightForTab(tabId));
+          }
+        });
+    },
+    [client, dispatchAt, inFlightForTab, settleRefresh, tabsStateRef],
+  );
+
+  /** 保证某列 `[first, last]` 行覆盖的页都在该列缓存里。 */
+  const ensureColumnPagesFor = useCallback(
+    (tabId: string, descriptor: ColumnPageDescriptor, first: number, last: number) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const key = targetKey(descriptor.target);
+      const activeTarget = currentTarget(tab.browser);
+      const listing =
+        activeTarget !== null && targetKey(activeTarget) === key
+          ? tab.browser
+          : (tab.browser.columns.before.find((snapshot) => targetKey(snapshot.target) === key) ??
+            tab.browser.columns.after.find((snapshot) => targetKey(snapshot.target) === key));
+      if (listing?.generation !== descriptor.generation) {
+        return;
+      }
+      const { pages } = listing;
+      const firstPage = Math.max(0, Math.floor(first / PAGE_SIZE));
+      const lastPage = Math.max(firstPage, Math.floor(last / PAGE_SIZE));
+      for (let page = firstPage; page <= lastPage; page += 1) {
+        if (pages.get(page)?.generation !== descriptor.generation) {
+          requestColumnPage(tabId, descriptor, page);
+        }
+      }
+    },
+    [requestColumnPage, tabsStateRef],
+  );
+
+  /** 按列重试失败页：清桶 + 清该列 failedPages，再让可见窗口重跑一次。 */
+  const retryColumnFor = useCallback(
+    (tabId: string, key: string) => {
+      const prefix = `${tabId}:${key}:`;
+      for (const [bucketKey, bucket] of bucketsRef.current) {
+        if (bucketKey.startsWith(prefix)) {
+          bucket.failed.clear();
+        }
+      }
+      dispatchAt(tabId, { type: "columnRetry", targetKey: key });
+      setRetryNonce((value) => value + 1);
+    },
+    [dispatchAt],
   );
 
   /**
@@ -262,6 +404,9 @@ export function usePaging({ client, dispatchAt, tabsStateRef, watchDegradedRef }
     refreshTab,
     requestPage,
     ensurePagesFor,
+    requestColumnPage,
+    ensureColumnPagesFor,
+    retryColumnFor,
     retryTab,
     retryPagesFor,
   };

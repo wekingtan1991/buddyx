@@ -67,8 +67,8 @@ export type DensityPreference = "compact" | "comfortable" | "spacious";
 /** 应用级界面语言。 */
 export type AppLanguage = "zh-CN" | "en-US";
 
-/** 应用级默认视图；不约束会话内切换（票 #128）。 */
-export type ViewModePreference = "list" | "grid";
+/** 应用级默认视图；不约束会话内切换（票 #128 / #126）。 */
+export type ViewModePreference = "list" | "grid" | "columns";
 
 /**
  * 写盘的应用级偏好：只有七项（主题偏好已删，票 #238 / #244）。

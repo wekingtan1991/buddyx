@@ -126,7 +126,7 @@ const sampleAppPreferences: AppPreferences = {
   defaultSort: { key: "modified", direction: "desc" },
   language: "en-US",
   sidebarVisible: false,
-  defaultView: "grid",
+  defaultView: "columns",
   parallelCopy: true,
   showHidden: true,
 };
@@ -765,6 +765,7 @@ describe("IPC 传输表面（票 #71）", () => {
       ViewModePreference: {
         list: true,
         grid: true,
+        columns: true,
       } satisfies Record<ViewModePreference, true>,
       EntryKind: { directory: true, file: true } satisfies Record<EntryKind, true>,
       IpcErrorCode: {

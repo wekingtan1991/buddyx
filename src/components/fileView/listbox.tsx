@@ -21,8 +21,8 @@ export const STATUS_PANEL: Record<ListStatus, string> = {
 };
 
 /** 条目行的 DOM id：aria-activedescendant 与列表、网格共用同一套命名（票 128）。 */
-export function rowId(index: number): string {
-  return `entry-row-${index}`;
+export function rowId(index: number, scope?: string): string {
+  return scope ? `${scope}-entry-row-${index}` : `entry-row-${index}`;
 }
 
 /** 列表区域的状态码；返回 `null` 表示可以渲染行。 */
@@ -96,17 +96,23 @@ export function PageFailedBanner({ onRetry }: { onRetry: () => void }) {
 export function listboxProps({
   label,
   tabId,
+  scopeId,
   cursor,
   dragOver,
+  tabIndex = 0,
   onContextMenu,
 }: {
   /** aria-label 的本地化文案。 */
   label: string;
   tabId: string;
+  /** 列视图的非活动列用独立 DOM 作用域，避免行 id / 容器标记串列。 */
+  scopeId?: string;
   /** 当前光标行号；非 null 时挂 aria-activedescendant。 */
   cursor: number | null;
   /** 是否正被内部跨栏拖拽悬停。 */
   dragOver: boolean;
+  /** 非活动列不可 Tab 到；列表 / 网格保持默认 0。 */
+  tabIndex?: number;
   /** 容器级右键监听（由视图经 makePaneContextMenu 装配）。 */
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
 }) {
@@ -114,10 +120,10 @@ export function listboxProps({
     role: "listbox" as const,
     "aria-label": label,
     "aria-multiselectable": true,
-    "aria-activedescendant": cursor !== null ? rowId(cursor) : undefined,
-    "data-pane-tab-id": tabId,
+    "aria-activedescendant": cursor !== null ? rowId(cursor, scopeId) : undefined,
+    "data-pane-tab-id": scopeId ?? tabId,
     "data-drag-over": dragOver || undefined,
-    tabIndex: 0 as const,
+    tabIndex,
     onContextMenu,
   };
 }

@@ -609,7 +609,7 @@ describe("分屏与跨栏操作", () => {
     await screen.findByText("inside.txt");
 
     // 切到网格视图（会话内两态开关，票 128）。
-    fireEvent.click(screen.getByRole("button", { name: "切换列表 / 网格视图" }));
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
     await screen.findByText("a.txt");
 
     dragRowToPane({ name: "a.txt", toPane: 1 });

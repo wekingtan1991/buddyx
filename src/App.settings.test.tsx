@@ -83,6 +83,11 @@ describe("应用级偏好与设置入口（票 #60；主题字段已随 #244 删
     expect(stub.preferenceUpdates[stub.preferenceUpdates.length - 1]?.defaultView).toBe("grid");
     expect(document.querySelector('[data-view="grid"]')).not.toBeNull();
 
+    // 三态默认视图（票 #126）：列视图同样是可持久化的选项，切过去立即生效。
+    await userEvent.selectOptions(within(dialog).getByLabelText("默认视图"), "columns");
+    expect(stub.preferenceUpdates[stub.preferenceUpdates.length - 1]?.defaultView).toBe("columns");
+    expect(document.querySelector('[data-view="columns"]')).not.toBeNull();
+
     await userEvent.selectOptions(within(dialog).getByLabelText("界面语言"), "en-US");
     expect(stub.preferenceUpdates[stub.preferenceUpdates.length - 1]?.language).toBe("en-US");
     expect(await screen.findByText("3 items")).toBeDefined();

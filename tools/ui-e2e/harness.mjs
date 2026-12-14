@@ -773,8 +773,14 @@ async function calibrateVsyncPeriod(page) {
   );
 }
 
-async function fpsScrollProbe(page) {
-  const listbox = page.locator('[role="listbox"]').first();
+/** 三态视图切换（票 #126）：点工具栏真实按钮，不注入内部状态。 */
+async function setViewMode(page, mode) {
+  await page.getByRole("button", { name: nameOr(labels(`browser.view.${mode}`)) }).click();
+  await expect(page.locator(`[data-view="${mode}"]`).first()).toBeVisible({ timeout: 15000 });
+}
+
+async function fpsScrollProbe(page, { selector = '[role="listbox"]' } = {}) {
+  const listbox = page.locator(selector).first();
   await expect(listbox).toBeVisible({ timeout: 15000 });
   const box = await listbox.boundingBox();
   if (!box) {
@@ -1685,6 +1691,211 @@ async function smokeLayoutMetrics(page, sessionInfo) {
   }
 }
 
+/**
+ * 票 #126：列视图真机 smoke。
+ *
+ * 覆盖：三态切换 → 单击文件夹逐级展开 → 展开源/活动列两态高亮 →
+ * ←/→ 切列、Enter 展开、Backspace 退列 → 窄列（默认 300px）表头/行对齐。
+ * 夹具自造并在 finally 清理；退出时切回列表并回典型夹具，不污染后续用例。
+ */
+async function smokeColumnsView(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(fixtureDir, "..", "ui-e2e-case-columns");
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(join(caseDir, "level1", "level2"), { recursive: true });
+  writeFileSync(join(caseDir, "note.txt"), "note\n", "utf8");
+  for (let index = 0; index < 60; index += 1) {
+    writeFileSync(
+      join(caseDir, "level1", `level1-${String(index).padStart(2, "0")}.txt`),
+      "x\n",
+      "utf8",
+    );
+  }
+  writeFileSync(join(caseDir, "level1", "level2", "deep.txt"), "deep\n", "utf8");
+
+  const session = await page.context().newCDPSession(page);
+  const key = async (key, code, vk) => {
+    const def = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...def });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...def });
+  };
+  const columnCount = () => page.locator("[data-column-index]").count();
+  const rowIndexByName = (name) =>
+    page.evaluate((rowName) => {
+      const column = document.querySelector('[data-column-active="true"]');
+      const row = [...(column?.querySelectorAll('[role="option"]') ?? [])].find(
+        (candidate) =>
+          candidate.querySelector('[data-column="name"]')?.textContent?.trim() === rowName,
+      );
+      return row?.getAttribute("data-entry-index") ?? null;
+    }, name);
+  const clickRow = async (name) => {
+    await expect.poll(() => rowIndexByName(name), { timeout: 15000 }).not.toBeNull();
+    const index = await rowIndexByName(name);
+    if (index === null) {
+      throw new Error(`活动列找不到行 ${name}`);
+    }
+    await page.locator(`[data-column-active="true"] [data-entry-index="${index}"]`).click();
+  };
+  // 展开源可能落在非活动列：跨所有列按名称找那一行，读它的两态高亮。
+  const rowFlags = (name) =>
+    page.evaluate((rowName) => {
+      for (const column of document.querySelectorAll("[data-column-index]")) {
+        const row = [...column.querySelectorAll('[role="option"]')].find(
+          (candidate) =>
+            candidate.querySelector('[data-column="name"]')?.textContent?.trim() === rowName,
+        );
+        if (row) {
+          return {
+            expand: row.dataset.expandSource === "true",
+            selected: row.getAttribute("aria-selected") === "true",
+          };
+        }
+      }
+      return null;
+    }, name);
+
+  try {
+    await navigateToFixtureFirst(page, sessionInfo);
+    await submitAddressBarPath(page, session, caseDir);
+    await expect
+      .poll(() => page.locator('[aria-current="location"]').first().textContent(), {
+        timeout: 15000,
+      })
+      .toContain("ui-e2e-case-columns");
+
+    await page.getByRole("button", { name: nameOr(labels("browser.view.columns")) }).click();
+    await expect(page.locator('[data-view="columns"]').first()).toBeVisible({
+      timeout: 15000,
+    });
+    await expect.poll(columnCount, { timeout: 15000 }).toBe(1);
+
+    // 单击文件夹 → 右列展开；父列只留低强度展开源，不强选中。
+    await clickRow("level1");
+    await expect.poll(columnCount, { timeout: 15000 }).toBe(2);
+    await expect(page.locator('[data-column-active="true"]')).toContainText("level1");
+    await expect.poll(() => rowIndexByName("level1-00.txt"), { timeout: 15000 }).not.toBeNull();
+    const parentFlags = await rowFlags("level1");
+    if (!parentFlags?.expand || parentFlags.selected) {
+      throw new Error(`展开源两态错误：${JSON.stringify(parentFlags)}`);
+    }
+
+    // 窄列（默认 300px）栅格：#103 协议，先断言滚动条占位与溢出，再逐列比边界。
+    const metrics = await page.evaluate(() => {
+      const column = document.querySelector('[data-column-active="true"]');
+      const section = column?.querySelector('section[data-view="columns"]');
+      const listbox = column?.querySelector('[role="listbox"]');
+      const header = section?.querySelector("[data-list-header]");
+      const row = section?.querySelector('[data-entry-index="0"]');
+      const cells = (root) =>
+        root
+          ? [...root.querySelectorAll("[data-column]")]
+              .filter((node) => node.getClientRects().length > 0)
+              .map((node) => {
+                const rect = node.getBoundingClientRect();
+                return { column: node.dataset.column, left: rect.left, right: rect.right };
+              })
+          : [];
+      return {
+        width: column?.getBoundingClientRect().width ?? null,
+        gutter: listbox ? listbox.offsetWidth - listbox.clientWidth : null,
+        overflowY: listbox ? listbox.scrollHeight > listbox.clientHeight : null,
+        header: cells(header),
+        row: cells(row),
+      };
+    });
+    if (metrics.width === null || metrics.width >= 360) {
+      throw new Error(`列宽未落在 name-only 档（<360px）：${metrics.width}`);
+    }
+    if (!(metrics.gutter > 0)) {
+      throw new Error(`列内滚动条未占位：gutter=${metrics.gutter}`);
+    }
+    if (!metrics.overflowY) {
+      throw new Error("level1（60 项）在窄列下未垂直溢出，测量无效");
+    }
+    if (
+      metrics.header.map((cell) => cell.column).join(",") !==
+      metrics.row.map((cell) => cell.column).join(",")
+    ) {
+      throw new Error("列视图表头与首行可见列不一致");
+    }
+    for (const head of metrics.header) {
+      const rowCell = metrics.row.find((cell) => cell.column === head.column);
+      if (!rowCell) {
+        throw new Error(`列 ${head.column} 缺首行单元格`);
+      }
+      const headerEdge = head.column === "size" ? head.right : head.left;
+      const rowEdge = rowCell.column === "size" ? rowCell.right : rowCell.left;
+      if (Math.abs(headerEdge - rowEdge) > 0.5) {
+        throw new Error(`列 ${head.column} 表头/行错位 ${Math.abs(headerEdge - rowEdge)}px`);
+      }
+    }
+
+    // 列宽可拖：向右拖 100px → 宽度 >360，档位从 name-only 升到两列。
+    const separator = page.locator('[data-column-active="true"] [role="separator"]');
+    const separatorBox = await separator.boundingBox();
+    if (!separatorBox) {
+      throw new Error("列宽拖拽柄无包围盒");
+    }
+    const startX = separatorBox.x + separatorBox.width / 2;
+    const startY = separatorBox.y + separatorBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 100, startY, { steps: 6 });
+    await page.mouse.up();
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              document.querySelector('[data-column-active="true"]')?.getBoundingClientRect()
+                .width ?? 0,
+          ),
+        { timeout: 10000 },
+      )
+      .toBeGreaterThan(360);
+    const widenedColumns = await page.evaluate(() => {
+      const header = document.querySelector('[data-column-active="true"] [data-list-header]');
+      return [...(header?.querySelectorAll("[data-column]") ?? [])]
+        .filter((node) => node.getClientRects().length > 0)
+        .map((node) => node.dataset.column);
+    });
+    if (!widenedColumns.includes("modified")) {
+      throw new Error(`列宽拖拽后档位未升级：${widenedColumns.join(",")}`);
+    }
+
+    // ← 回父列：活动列恢复强选中；→ 回子列；Backspace 退列。
+    await key("ArrowLeft", "ArrowLeft", 37);
+    await expect
+      .poll(async () => (await rowFlags("level1"))?.selected, { timeout: 10000 })
+      .toBe(true);
+    await key("ArrowRight", "ArrowRight", 39);
+    await expect
+      .poll(async () => (await rowFlags("level1"))?.selected, { timeout: 10000 })
+      .toBe(false);
+    await key("Backspace", "Backspace", 8);
+    await expect.poll(columnCount, { timeout: 10000 }).toBe(1);
+
+    // Enter 重新展开；再进入 level2，形成三级列。
+    await key("Enter", "Enter", 13);
+    await expect.poll(columnCount, { timeout: 10000 }).toBe(2);
+    await clickRow("level2");
+    await expect.poll(columnCount, { timeout: 10000 }).toBe(3);
+    await expect(page.locator('[data-column-active="true"]')).toContainText("level2");
+    await expect(
+      page.locator('[data-column-active="true"] [data-column="name"]', { hasText: "deep.txt" }),
+    ).toHaveCount(1, { timeout: 10000 });
+  } finally {
+    await page
+      .getByRole("button", { name: nameOr(labels("browser.view.list")) })
+      .click()
+      .catch(() => {});
+    await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
 const SMOKES = [
   { name: "typical-1000-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
@@ -1698,6 +1909,7 @@ const SMOKES = [
   { name: "error-state-denied-and-missing", run: smokeErrorStates },
   { name: "i18n-switch-live-render", run: smokeI18nSwitch },
   { name: "layout-columns-contrast", run: smokeLayoutMetrics },
+  { name: "columns-view-navigation", run: smokeColumnsView },
   { name: "large-dir-options-bounded", run: smokeLargeDirOptionsBounded },
 ];
 
@@ -1906,12 +2118,48 @@ async function runChecks(options, sessionInfo, result) {
       const startedAt = Date.now();
       const entry = { name: FPS_CHECK_NAME, status: "pass", durationMs: 0, fps: null };
       try {
+        await navigateToFixtureFirst(page, sessionInfo);
+        await setViewMode(page, "list");
         const stats = await fpsScrollProbe(page);
+        let columnsStats = null;
+        let columnsError = null;
+        try {
+          await setViewMode(page, "columns");
+          columnsStats = await fpsScrollProbe(page, {
+            selector: '[data-pane-tab-id][role="listbox"]',
+          });
+        } catch (error) {
+          columnsError = error instanceof Error ? error.message : String(error);
+          result.warnings.push(`列视图帧率探针失败：${columnsError}`);
+        } finally {
+          await setViewMode(page, "list").catch(() => {});
+        }
         const ok = stats.p95Ms <= stats.budgetMs;
+        const columnsOk = Boolean(columnsStats && columnsStats.p95Ms <= columnsStats.budgetMs);
         entry.durationMs = Date.now() - startedAt;
-        entry.fps = { ...stats, mode: options.fpsMode, pass: ok };
-        if (!ok) {
-          const detail = `p95 帧间隔 ${stats.p95Ms.toFixed(1)}ms 超 ${stats.budgetMs.toFixed(2)}ms（预算=刷新周期+1ms，实测 ${stats.refreshHz}Hz，1000 项 + 动画全开，ADR-0008 §9.1/§9.4）`;
+        entry.fps = {
+          ...stats,
+          mode: options.fpsMode,
+          pass: ok && columnsOk,
+          columns: columnsStats
+            ? { ...columnsStats, pass: columnsOk }
+            : { pass: false, error: columnsError },
+        };
+        if (!ok || !columnsOk) {
+          const details = [];
+          if (!ok) {
+            details.push(
+              `列表 p95 ${stats.p95Ms.toFixed(1)}ms 超 ${stats.budgetMs.toFixed(2)}ms（${stats.refreshHz}Hz）`,
+            );
+          }
+          if (!columnsOk) {
+            details.push(
+              columnsStats
+                ? `列视图 p95 ${columnsStats.p95Ms.toFixed(1)}ms 超 ${columnsStats.budgetMs.toFixed(2)}ms（${columnsStats.refreshHz}Hz）`
+                : `列视图探针失败：${columnsError}`,
+            );
+          }
+          const detail = `${details.join("；")}（预算=刷新周期+1ms，1000 项 + 动画全开，ADR-0008 §9.1/§9.4）`;
           if (options.fpsMode === "gate") {
             entry.status = "fail";
             entry.error = detail;

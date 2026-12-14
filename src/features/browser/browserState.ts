@@ -19,6 +19,24 @@ import {
   filterReducer,
   initialFilterState,
 } from "./filterState";
+import { trimColumnPages } from "./columnCache";
+import {
+  EMPTY_COLUMN_CHAIN,
+  activateColumn,
+  columnCount,
+  backColumn,
+  clearColumns,
+  expandColumn,
+  reconcileActiveAnchor,
+  resetActiveColumn,
+  setVisibleKey,
+  touchSnapshot,
+  type ColumnChain,
+  type ColumnSnapshot,
+} from "./columnsState";
+import { sameTarget, targetKey } from "./target";
+
+export { sameTarget, targetKey };
 
 /** 每页条目数，与 Rust 契约的缺省页大小一致。 */
 export const PAGE_SIZE = DEFAULT_PAGE_SIZE;
@@ -140,6 +158,11 @@ export interface BrowserState {
    * 选区与指纹一起作废后按新口径重拉。受保护的系统文件不受它影响。
    */
   showHidden: boolean;
+  /**
+   * 列视图的导航结构（票 #126）：活动列 = 上面的 listing 字段；这里只存
+   * 左右非活动列的快照与展开锚点。列表 / 网格态保持空链。
+   */
+  columns: ColumnChain;
 }
 
 export type BrowserAction =
@@ -166,13 +189,53 @@ export type BrowserAction =
    * 与 `sort` 一样属于口径换代，不是同目录刷新。
    */
   | { type: "setShowHidden"; showHidden: boolean }
-  | { type: "pageLoaded"; generation: number; offset: number; page: DirListingPage }
-  | { type: "pageFailed"; generation: number; pageIndex: number; error: IpcError }
+  | {
+      type: "pageLoaded";
+      generation: number;
+      offset: number;
+      page: DirListingPage;
+      targetKey?: string;
+    }
+  | {
+      type: "pageFailed";
+      generation: number;
+      pageIndex: number;
+      error: IpcError;
+      targetKey?: string;
+    }
   | { type: "retry" }
   /** 同一目录重新拉取（删除/重命名/新建/撤销后刷新）。 */
   | { type: "refresh" }
   /** 后端判定选区过期：整表重拉，选区与位置都不再可信。 */
   | { type: "refreshExpired" }
+  /**
+   * 列视图动作（票 #126）。活动列始终是顶层 listing；这些动作只移动
+   * 列链、切换快照或把页写回对应列。
+   */
+  | { type: "columnMoveFocus"; delta: -1 | 1 }
+  | { type: "columnBack" }
+  | { type: "columnActivate"; index: number }
+  | { type: "columnOpenFolder"; index: number; row: number; entryId: string; entryName: string }
+  | { type: "columnSelect"; index: number; row: number; extend: boolean; toggle: boolean }
+  | { type: "columnPick"; index: number; indices: readonly number[]; additive: boolean }
+  | { type: "columnSort"; index: number; key: SortKey }
+  | { type: "columnRetry"; targetKey: string }
+  | {
+      type: "columnPageLoaded";
+      targetKey: string;
+      generation: number;
+      offset: number;
+      page: DirListingPage;
+    }
+  | {
+      type: "columnPageFailed";
+      targetKey: string;
+      generation: number;
+      pageIndex: number;
+      error: IpcError;
+    }
+  | { type: "columnVisibility"; targetKey: string; visible: boolean }
+  | { type: "columnsClear" }
   /** `reveal` 只由键盘导航置位：请求列表把移动后的光标滚进视口（票 #73）。 */
   | { type: "moveCursor"; delta: number; extend: boolean; reveal?: boolean }
   | { type: "setCursor"; index: number; extend: boolean; reveal?: boolean }
@@ -226,7 +289,127 @@ export const initialBrowserState: BrowserState = {
   revealName: null,
   filter: initialFilterState,
   showHidden: false,
+  columns: EMPTY_COLUMN_CHAIN,
 };
+
+function activeTargetKey(state: BrowserState): string | null {
+  const target = currentTarget(state);
+  return target ? targetKey(target) : null;
+}
+
+interface PageAdmission {
+  pageIndex: number;
+  pages: ReadonlyMap<number, CachedPage>;
+  failedPages: ReadonlySet<number>;
+  revision: string;
+  revisionGeneration: number;
+  total: number;
+  cursor: number | null;
+  anchor: number | null;
+  picked: ReadonlySet<number>;
+}
+
+/**
+ * 分页响应准入（票 #70 / #74 / #126）：代际、快照来源与选区失效判定只此一份，
+ * 活动列与列快照共用，避免两套口径漂移。
+ */
+function admitPage(
+  listing: Pick<
+    BrowserState,
+    | "generation"
+    | "revision"
+    | "revisionGeneration"
+    | "pages"
+    | "failedPages"
+    | "cursor"
+    | "anchor"
+    | "picked"
+  >,
+  action: { generation: number; offset: number; page: DirListingPage },
+): PageAdmission | null {
+  if (action.generation !== listing.generation) {
+    return null;
+  }
+  if (!pageBelongsToSnapshot(listing, action.page)) {
+    return null;
+  }
+  const startsNewGeneration = listing.revisionGeneration !== listing.generation;
+  const selectionInvalidated =
+    startsNewGeneration && listing.revision !== null && listing.revision !== action.page.revision;
+  const pages = new Map(listing.pages);
+  const pageIndex = Math.floor(action.offset / PAGE_SIZE);
+  pages.delete(pageIndex);
+  pages.set(pageIndex, { entries: action.page.entries, generation: action.generation });
+  while (pages.size > MAX_CACHED_PAGES) {
+    const oldest = pages.keys().next();
+    if (oldest.done) {
+      break;
+    }
+    pages.delete(oldest.value);
+  }
+  return {
+    pageIndex,
+    pages,
+    failedPages: listing.failedPages.has(pageIndex)
+      ? withoutPage(listing.failedPages, pageIndex)
+      : listing.failedPages,
+    revision: action.page.revision,
+    revisionGeneration: listing.generation,
+    total: action.page.total,
+    cursor: selectionInvalidated ? null : clampToTotal(listing.cursor, action.page.total),
+    anchor: selectionInvalidated ? null : clampToTotal(listing.anchor, action.page.total),
+    picked: selectionInvalidated ? EMPTY_PICKED : listing.picked,
+  };
+}
+
+function goUpState(state: BrowserState): BrowserState {
+  const target = currentTarget(state);
+  if (!target || target.segments.length === 0) {
+    return state;
+  }
+  return navigateTo(state, {
+    rootId: target.rootId,
+    segments: target.segments.slice(0, -1),
+  });
+}
+
+interface SnapshotLocation {
+  array: "before" | "after";
+  index: number;
+  snapshot: ColumnSnapshot;
+}
+
+function locateSnapshot(state: BrowserState, key: string): SnapshotLocation | null {
+  const beforeIndex = state.columns.before.findIndex(
+    (snapshot) => targetKey(snapshot.target) === key,
+  );
+  if (beforeIndex >= 0) {
+    return { array: "before", index: beforeIndex, snapshot: state.columns.before[beforeIndex] };
+  }
+  const afterIndex = state.columns.after.findIndex(
+    (snapshot) => targetKey(snapshot.target) === key,
+  );
+  if (afterIndex >= 0) {
+    return { array: "after", index: afterIndex, snapshot: state.columns.after[afterIndex] };
+  }
+  return null;
+}
+
+function replaceSnapshot(
+  state: BrowserState,
+  location: SnapshotLocation,
+  snapshot: ColumnSnapshot,
+): BrowserState {
+  const list = [...state.columns[location.array]];
+  list[location.index] = snapshot;
+  return {
+    ...state,
+    columns: {
+      ...state.columns,
+      [location.array]: list,
+    },
+  };
+}
 
 export function browserReducer(state: BrowserState, action: BrowserAction): BrowserState {
   switch (action.type) {
@@ -293,36 +476,31 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
           )
         : state;
 
-    case "goUp": {
-      const target = currentTarget(state);
-      if (!target || target.segments.length === 0) {
-        return state;
-      }
-      return navigateTo(state, {
-        rootId: target.rootId,
-        segments: target.segments.slice(0, -1),
-      });
-    }
+    case "goUp":
+      return goUpState(state);
 
     case "setSort": {
       const direction =
         action.key === state.sort.key ? (state.sort.direction === "asc" ? "desc" : "asc") : "asc";
-      return resetListing({
+      return resetActiveColumn({
         ...state,
         sort: { key: action.key, direction },
       });
     }
 
     case "setSortSpec":
-      return resetListing({ ...state, sort: action.sort });
+      return resetActiveColumn({ ...state, sort: action.sort });
 
     case "setShowHidden":
       // 幂等：偏好异步读回时可能带着同一个值到达，不能白换代。
       return state.showHidden === action.showHidden
         ? state
-        : resetListing({ ...state, showHidden: action.showHidden });
+        : resetActiveColumn({ ...state, showHidden: action.showHidden });
 
     case "pageLoaded": {
+      if (action.targetKey && action.targetKey !== activeTargetKey(state)) {
+        return state;
+      }
       if (action.generation !== state.generation) {
         return state;
       }
@@ -336,24 +514,9 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         });
         return state;
       }
-
-      // 刷新一代的第一页决定新基准：与刷新前的指纹相同说明目录其实没变，
-      // 选区仍对得上；不同则行号已经错位，宁可清空也不按过期行号动手。
-      const startsNewGeneration = state.revisionGeneration !== state.generation;
-      const selectionInvalidated =
-        startsNewGeneration && state.revision !== null && state.revision !== action.page.revision;
-
-      // Map 的插入顺序就是 LRU 顺序：重设已存在的页会把它挪到队尾。
-      const pages = new Map(state.pages);
-      const pageIndex = Math.floor(action.offset / PAGE_SIZE);
-      pages.delete(pageIndex);
-      pages.set(pageIndex, { entries: action.page.entries, generation: action.generation });
-      while (pages.size > MAX_CACHED_PAGES) {
-        const oldest = pages.keys().next();
-        if (oldest.done) {
-          break;
-        }
-        pages.delete(oldest.value);
+      const admitted = admitPage(state, action);
+      if (!admitted) {
+        return state;
       }
 
       // 「打开文件所在位置」（票 #200）：本页命中待定位名 → 定位选中并
@@ -369,36 +532,29 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         }
       }
 
-      const fallbackCursor = selectionInvalidated
-        ? null
-        : clampToTotal(state.cursor, action.page.total);
-      const fallbackAnchor = selectionInvalidated
-        ? null
-        : clampToTotal(state.anchor, action.page.total);
-      // 选区失效或被定位意图接管时离散集合一起退场；选区保住时集合原样保留。
-      const picked = selectionInvalidated || revealCursor !== null ? EMPTY_PICKED : state.picked;
-
-      return {
+      const next: BrowserState = {
         ...state,
-        pages,
+        pages: admitted.pages,
         // 重试成功：这一页不再算失败，行内错误随之消失（票 #34）。
-        failedPages: state.failedPages.has(pageIndex)
-          ? withoutPage(state.failedPages, pageIndex)
-          : state.failedPages,
-        revision: action.page.revision,
-        revisionGeneration: state.generation,
-        total: action.page.total,
+        failedPages: admitted.failedPages,
+        revision: admitted.revision,
+        revisionGeneration: admitted.revisionGeneration,
+        total: admitted.total,
         phase: "ready",
-        cursor: revealCursor ?? fallbackCursor,
-        anchor: revealCursor ?? fallbackAnchor,
-        picked,
+        cursor: revealCursor ?? admitted.cursor,
+        anchor: revealCursor ?? admitted.anchor,
+        picked: revealCursor !== null ? EMPTY_PICKED : admitted.picked,
         scrollToCursorNonce:
           revealCursor !== null ? state.scrollToCursorNonce + 1 : state.scrollToCursorNonce,
         revealName,
       };
+      return trimColumnPages(reconcileActiveAnchor(next, action.offset, action.page));
     }
 
     case "pageFailed": {
+      if (action.targetKey && action.targetKey !== activeTargetKey(state)) {
+        return state;
+      }
       if (action.generation !== state.generation) {
         return state;
       }
@@ -409,6 +565,150 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         phase: state.pages.size === 0 ? "error" : "ready",
       };
     }
+
+    case "columnMoveFocus": {
+      return activateColumn(state, state.columns.before.length + action.delta);
+    }
+
+    case "columnBack":
+      // 最左列没有可退的列：回落列表态的 goUp（换父目录并清空列链）。
+      return state.columns.before.length > 0 ? backColumn(state) : goUpState(state);
+
+    case "columnActivate":
+      return activateColumn(state, action.index);
+
+    case "columnOpenFolder":
+      return expandColumn(state, action.index, action.row, action.entryId, action.entryName);
+
+    case "columnSelect": {
+      if (action.index < 0 || action.index >= columnCount(state.columns)) {
+        return state;
+      }
+      const next = activateColumn(state, action.index);
+      if (action.toggle) {
+        return browserReducer(next, { type: "togglePicked", index: action.row });
+      }
+      return browserReducer(next, {
+        type: "setCursor",
+        index: action.row,
+        extend: action.extend,
+      });
+    }
+
+    case "columnPick": {
+      if (action.index < 0 || action.index >= columnCount(state.columns)) {
+        return state;
+      }
+      const next = activateColumn(state, action.index);
+      return browserReducer(next, {
+        type: "setPicked",
+        indices: action.indices,
+        additive: action.additive,
+      });
+    }
+
+    case "columnSort": {
+      if (action.index < 0 || action.index >= columnCount(state.columns)) {
+        return state;
+      }
+      const next = activateColumn(state, action.index);
+      return browserReducer(next, { type: "setSort", key: action.key });
+    }
+
+    case "columnRetry": {
+      if (action.targetKey === activeTargetKey(state)) {
+        return {
+          ...state,
+          failedPages: new Set(),
+          error: null,
+          phase: state.pages.size === 0 ? "loading" : "ready",
+        };
+      }
+      const location = locateSnapshot(state, action.targetKey);
+      if (!location) {
+        return state;
+      }
+      return replaceSnapshot(state, location, {
+        ...location.snapshot,
+        failedPages: new Set(),
+        error: null,
+        phase: location.snapshot.pages.size === 0 ? "loading" : "ready",
+      });
+    }
+
+    case "columnPageLoaded": {
+      if (action.targetKey === activeTargetKey(state)) {
+        return browserReducer(state, {
+          type: "pageLoaded",
+          generation: action.generation,
+          offset: action.offset,
+          page: action.page,
+          targetKey: action.targetKey,
+        });
+      }
+      const location = locateSnapshot(state, action.targetKey);
+      if (!location) {
+        return state;
+      }
+      const admitted = admitPage(location.snapshot, action);
+      if (!admitted) {
+        return state;
+      }
+      const updated: ColumnSnapshot = {
+        ...location.snapshot,
+        pages: admitted.pages,
+        failedPages: admitted.failedPages,
+        revision: admitted.revision,
+        revisionGeneration: admitted.revisionGeneration,
+        total: admitted.total,
+        cursor: admitted.cursor,
+        anchor: admitted.anchor,
+        picked: admitted.picked,
+        phase: "ready",
+        error: null,
+        lastUsedTick: state.columns.tick + 1,
+      };
+      const replaced = replaceSnapshot(state, location, updated);
+      return trimColumnPages({
+        ...replaced,
+        columns: { ...replaced.columns, tick: replaced.columns.tick + 1 },
+      });
+    }
+
+    case "columnPageFailed": {
+      if (action.targetKey === activeTargetKey(state)) {
+        return browserReducer(state, {
+          type: "pageFailed",
+          generation: action.generation,
+          pageIndex: action.pageIndex,
+          error: action.error,
+          targetKey: action.targetKey,
+        });
+      }
+      const location = locateSnapshot(state, action.targetKey);
+      if (location?.snapshot.generation !== action.generation) {
+        return state;
+      }
+      return replaceSnapshot(state, location, {
+        ...location.snapshot,
+        failedPages: new Set(location.snapshot.failedPages).add(action.pageIndex),
+        error: action.error,
+        phase: location.snapshot.pages.size === 0 ? "error" : "ready",
+      });
+    }
+
+    case "columnVisibility": {
+      const chain = setVisibleKey(state.columns, action.targetKey, action.visible);
+      let next: BrowserState = { ...state, columns: chain };
+      if (action.visible) {
+        const touched = touchSnapshot(chain, action.targetKey);
+        next = { ...next, columns: touched.chain };
+      }
+      return trimColumnPages(next);
+    }
+
+    case "columnsClear":
+      return clearColumns(state);
 
     case "retry":
       return {
@@ -434,8 +734,8 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
           };
 
     case "refreshExpired":
-      // 后端已判定行号过期：这里没有「目录其实没变」的余地，整表重拉。
-      return resetListing(state);
+      // 后端已判定行号过期：活动列整表重拉；祖先列仍有效，保留。
+      return resetActiveColumn(state);
 
     case "moveCursor": {
       if (state.total === 0) {
@@ -558,8 +858,8 @@ export function browserReducer(state: BrowserState, action: BrowserAction): Brow
         // 只有草稿/焦点在变：列表与选区保持不动。
         return { ...state, filter };
       }
-      // 过滤词变了：旧页与选区都可能不成立，按「换目录」同款重置重拉。
-      return resetListing({ ...state, filter });
+      // 过滤词变了：活动列旧页与选区都可能不成立；祖先列不受影响，保留。
+      return resetActiveColumn({ ...state, filter });
     }
 
     default:
@@ -796,17 +1096,6 @@ export function canGoUp(state: BrowserState): boolean {
   return (currentTarget(state)?.segments.length ?? 0) > 0;
 }
 
-export function sameTarget(left: DirTarget | null, right: DirTarget | null): boolean {
-  if (left === null || right === null) {
-    return left === right;
-  }
-  return (
-    left.rootId === right.rootId &&
-    left.segments.length === right.segments.length &&
-    left.segments.every((segment, index) => segment === right.segments[index])
-  );
-}
-
 /** 目录/排序变更：清空已加载窗口并让在途请求作废。 */
 function resetListing(state: BrowserState): BrowserState {
   return {
@@ -824,6 +1113,8 @@ function resetListing(state: BrowserState): BrowserState {
     picked: EMPTY_PICKED,
     // 换代作废待定位意图：用户已经去了别处，迟到命中只会跳错行（票 #200）。
     revealName: null,
+    // 显式导航 / 换目录：整条列链作废，回到单列。
+    columns: EMPTY_COLUMN_CHAIN,
   };
 }
 
@@ -834,11 +1125,6 @@ function resetListing(state: BrowserState): BrowserState {
 function withFilterReset(state: BrowserState): BrowserState {
   const filter = filterReducer(state.filter, { type: "reset" });
   return filter === state.filter ? state : { ...state, filter };
-}
-
-/** 逻辑目标的稳定键：用于比较事件目标、栏位目标，不还原路径。 */
-export function targetKey(target: DirTarget): string {
-  return [target.rootId, ...target.segments].join("\u0000");
 }
 
 /**
