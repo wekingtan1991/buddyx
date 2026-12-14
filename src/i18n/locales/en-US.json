@@ -34,7 +34,10 @@
       "label": "Folder contents"
     },
     "view": {
-      "toggle": "Toggle list / grid view"
+      "group": "View",
+      "list": "List view",
+      "grid": "Grid view",
+      "columns": "Columns view"
     },
     "contextMenu": {
       "rowLabel": "File actions",
@@ -111,7 +114,9 @@
       "modified": "Date modified",
       "kind": "Type",
       "size": "Size",
-      "thumbnail": "Thumbnail"
+      "thumbnail": "Thumbnail",
+      "listLabel": "Column: {{name}}",
+      "resize": "Resize column"
     },
     "sort": {
       "by": "Sort by {{column}}"
@@ -340,7 +345,8 @@
     "defaultView": {
       "label": "Default view",
       "list": "List",
-      "grid": "Grid"
+      "grid": "Grid",
+      "columns": "Columns"
     },
     "update": {
       "label": "App updates",

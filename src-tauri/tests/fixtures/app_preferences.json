@@ -6,7 +6,7 @@
   },
   "language": "en-US",
   "sidebarVisible": false,
-  "defaultView": "grid",
+  "defaultView": "columns",
   "parallelCopy": true,
   "showHidden": true
 }

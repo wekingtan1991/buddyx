@@ -7,6 +7,7 @@ import { usePaneDragStrict } from "../features/browser/paneDragContext";
 import { paneHeaderId } from "../features/browser/tabA11y";
 import type { BrowserController, PaneController } from "../features/browser/useDirectoryBrowser";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "../features/browser/viewMode";
+import { ColumnsView } from "./ColumnsView";
 import type { ContextMenuRequest } from "./ContextMenu";
 import { FileGrid } from "./FileGrid";
 import { FileList } from "./FileList";
@@ -170,6 +171,12 @@ function PaneSurface({
           thumbnailClearNonce={thumbnailClearNonce}
           thumbnailReloadNonce={thumbnailReloadNonce}
           onColumnsChange={onToggleColumns}
+        />
+      ) : viewMode === "columns" ? (
+        <ColumnsView
+          pane={pane}
+          onContextMenuRequest={onContextMenuRequest}
+          getEntryIcon={getEntryIcon}
         />
       ) : (
         <FileList

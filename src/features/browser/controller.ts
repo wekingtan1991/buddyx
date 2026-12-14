@@ -69,6 +69,7 @@ export function useDirectoryBrowserController(
   client: IpcClient = ipcClient,
   defaultSort: SortSpec = DEFAULT_SORT,
   showHidden = false,
+  viewMode: "list" | "grid" | "columns" = "list",
 ): BrowserController {
   const [tabsState, dispatchTabs] = useReducer(tabsReducer, undefined, () =>
     createTabsState(defaultSort, showHidden),
@@ -205,6 +206,8 @@ export function useDirectoryBrowserController(
     refreshTab,
     requestPage,
     ensurePagesFor,
+    ensureColumnPagesFor,
+    retryColumnFor,
     retryTab,
     retryPagesFor,
   } = usePaging({
@@ -289,6 +292,7 @@ export function useDirectoryBrowserController(
     stateRef,
     targetRef,
     bootNonce,
+    viewMode,
     showNotice,
     reportError,
     dispatchClipboard,
@@ -410,8 +414,12 @@ export function useDirectoryBrowserController(
     dispatchAt,
     refreshTab,
     ensurePagesFor,
+    ensureColumnPagesFor,
     retryPagesFor,
+    retryColumnFor,
     retryNonce,
+    openEntryAt: navigation.openEntryAt,
+    viewMode,
     openIndexAt: navigation.openIndexAt,
     renaming: mutations.renaming,
     cancelRename: mutations.cancelRename,
@@ -430,11 +438,18 @@ export function useDirectoryBrowserController(
   /** 顶层错误横幅的重试入口：活动栏失败页 + 降级监听一起重试（票 #34 第 2 项）。 */
   const retry = useCallback(() => {
     // 顶层错误横幅绑活动栏的 `browser.state.error`，重试范围就是活动栏。
-    retryTab(activeId);
+    if (viewMode === "columns") {
+      const current = targetRef.current;
+      if (current) {
+        retryColumnFor(activeId, targetKey(current));
+      }
+    } else {
+      retryTab(activeId);
+    }
     bumpRetry((value) => value + 1);
     // 降级过的目录借这次重试重新订阅一次（仍是声明式，不做后台轮询）。
     bumpWatch((value) => value + 1);
-  }, [activeId, bumpRetry, bumpWatch, retryTab]);
+  }, [activeId, bumpRetry, bumpWatch, retryColumnFor, retryTab, targetRef, viewMode]);
 
   const { onKeyDown, onContextMenuKeyDown } = useMemo(
     () =>
@@ -503,12 +518,21 @@ export function useDirectoryBrowserController(
   // 首屏：虚拟列表还没测量出可见范围时，先把活动栏第一页拉回来。
   // 其余可见栏由各自的 FileList 在挂载时经 ensurePages 触发。
   useEffect(() => {
-    if (state.boot === "ready" && target && state.phase === "loading") {
+    // 列视图的首屏页由该列 FileList 的 ensurePages 发起（含清页列锚点唤醒），
+    // 这里再发一次会变成两条请求，违反「每次展开只发一条 DirListingRequest」。
+    if (viewMode !== "columns" && state.boot === "ready" && target && state.phase === "loading") {
       requestPage(activeId, 0);
     }
-  }, [activeId, requestPage, state.boot, state.phase, target]);
+  }, [activeId, requestPage, state.boot, state.phase, target, viewMode]);
 
   const dismissOperationError = useCallback(() => setOperationError(null), []);
+
+  /** 离开列视图：释放非活动列页缓存；活动列仍是当前目录，listing 不动。 */
+  const cancelRename = mutations.cancelRename;
+  const clearColumns = useCallback(() => {
+    cancelRename();
+    dispatch({ type: "columnsClear" });
+  }, [cancelRename, dispatch]);
 
   return {
     state,
@@ -584,6 +608,7 @@ export function useDirectoryBrowserController(
     reload,
     refreshRoots: navigation.refreshRoots,
     filter: state.filter,
+    clearColumns,
     setFilterDraft: navigation.setFilterDraft,
     commitFilter: mutations.commitFilter,
     focusFilter: navigation.focusFilter,

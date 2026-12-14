@@ -20,6 +20,11 @@ export interface ContextMenuRequest {
   x: number;
   y: number;
   restoreFocus: HTMLElement | null;
+  /**
+   * 列视图的非活动列（票 #126）：调用方已原子地激活列并选中该行，
+   * App 不再用旧闭包重复选中，避免选到上一列。
+   */
+  preSelected?: boolean;
 }
 
 /** 菜单项展示模型；命令绑定由 App 持有，这里只负责渲染。 */

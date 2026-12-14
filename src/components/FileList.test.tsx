@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../i18n";
 import type { EntryIcon, EntrySummary, EntryThumbnail, SortKey } from "../ipc/contract";
 import { initialBrowserState, type BrowserState } from "../features/browser/browserState";
-import type { PaneController } from "../features/browser/useDirectoryBrowser";
+import type { ListViewPane } from "../features/browser/useDirectoryBrowser";
 import { FileList, gridTracks, tierForWidth } from "./FileList";
 
 // 替身探测：验证虚拟器确实拿到 CSS 令牌行高，并记录视窗换算后的落点（票 #66）。
@@ -76,14 +76,12 @@ afterEach(() => {
 
 const USERS = { rootId: "drive-c", segments: ["Users"] };
 
-function paneWith(state: BrowserState, retryPages: () => void): PaneController {
+function paneWith(state: BrowserState, retryPages: () => void): ListViewPane {
   return {
     tabId: "tab-1",
     active: true,
     state,
     target: USERS,
-    addressText: "C:\\Users",
-    selected: 0,
     renaming: null,
     retryNonce: 0,
     readScroll: () => 0,
@@ -290,7 +288,7 @@ describe("窄栏列降级（票 #93）", () => {
   });
 });
 
-function paneBackedByRows(state: BrowserState, rows: Map<string, number>): PaneController {
+function paneBackedByRows(state: BrowserState, rows: Map<string, number>): ListViewPane {
   return {
     ...paneWith(state, () => undefined),
     readScroll: () => rows.get("tab-1") ?? 0,
@@ -716,7 +714,7 @@ describe("同目录刷新的视口锚点（票 #158）", () => {
       failedPages: new Set(),
     };
     const trackScroll = vi.fn();
-    const paneFor = (next: BrowserState): PaneController => ({
+    const paneFor = (next: BrowserState): ListViewPane => ({
       ...paneWith(next, () => undefined),
       trackScroll,
     });

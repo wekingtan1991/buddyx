@@ -222,7 +222,7 @@ fn sample_app_preferences() -> AppPreferences {
         },
         language: AppLanguage::EnUs,
         sidebar_visible: false,
-        default_view: ViewModePreference::Grid,
+        default_view: ViewModePreference::Columns,
         parallel_copy: true,
         show_hidden: true,
     }
@@ -1640,7 +1640,7 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
         ),
         (
             "ViewModePreference".to_owned(),
-            enum_tags!(ViewModePreference: List, Grid),
+            enum_tags!(ViewModePreference: List, Grid, Columns),
         ),
         (
             "EntryKind".to_owned(),

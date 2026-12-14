@@ -15,6 +15,7 @@ import { currentTarget, entryAt, selectionIntent, singleSelectedIndex } from "./
 import { clipboardReducer } from "./clipboardState";
 import type { AddressResolution, ExternalLinkPrompt } from "./controllerTypes";
 import type { TabsAction, TabsState } from "./tabState";
+import type { ViewMode } from "./viewMode";
 
 /** 导航域的注入依赖：客户点、派发器、根登记与活动栏实时镜像。 */
 export interface NavigationDeps {
@@ -34,6 +35,8 @@ export interface NavigationDeps {
   targetRef: { current: DirTarget | null };
   /** 启动 nonce：失败后的 reload 递增重拉根清单。 */
   bootNonce: number;
+  /** 当前视图形态：列视图里打开文件夹 = 展开下一列，不再替换当前目录。 */
+  viewMode: ViewMode;
   /** 打开条目的可见反馈（noAssociation / needsDownload）。 */
   showNotice: (messageKey: string, renames: RestoreRename[], failures: OperationFailure[]) => void;
   /** 解析 / 打开 / 属性失败的统一错误出口。 */
@@ -54,6 +57,7 @@ export function useNavigation({
   stateRef,
   targetRef,
   bootNonce,
+  viewMode,
   showNotice,
   reportError,
   dispatchClipboard,
@@ -192,30 +196,15 @@ export function useNavigation({
     dispatch({ type: "filter", action: { type: "listFocus" } });
   }, [dispatch]);
 
-  /** 在指定栏里打开条目（票 188：目录进导航，文件交给系统默认动作）。 */
-  const openIndexAt = useCallback(
-    (tabId: string, index: number) => {
-      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
-      if (!tab) {
-        return;
-      }
-      const entry = entryAt(tab.browser.pages, index);
-      const tabTarget = currentTarget(tab.browser);
-      if (!entry || !tabTarget) {
-        return;
-      }
-      // EntrySummary.name 在 M0 就是磁盘上的名称（无 .lnk 显示名分离），
-      // 可以直接作为下一级片段；将来做显示名分离时必须改用独立 segment 字段。
-      if (entry.kind === "directory") {
-        dispatchAt(tabId, {
-          type: "navigate",
-          target: { rootId: tabTarget.rootId, segments: [...tabTarget.segments, entry.name] },
-        });
-        return;
-      }
-      // 文件（票 188）：双击 / Enter / 右键「打开」三条入口同一条命令。
-      // 过期 id、无关联、占位、.url 确认全部有可见反馈，不再静默 return。
-      const payload = { target: tabTarget, entry: { id: entry.id, name: entry.name } };
+  /**
+   * 按显式逻辑目标打开文件（票 #188 / #126）。
+   *
+   * 列视图的非活动列也能双击文件：目标与条目都由调用方带过来，不依赖
+   * 活动栏闭包；过期 id、无关联、占位、.url 确认仍走同一套可见反馈。
+   */
+  const openEntryAt = useCallback(
+    (target: DirTarget, entry: { id: string; name: string }) => {
+      const payload = { target, entry };
       void client
         .openEntry(payload)
         .then((outcome) => {
@@ -233,8 +222,8 @@ export function useNavigation({
               // 目标预览（票 #234）；拒绝停在原地，确认后带 allowExternal
               // 重发（confirmExternalOpen）。控制器只登记意图，不弹系统框。
               setExternalConfirmPrompt({
-                target: tabTarget,
-                entry: payload.entry,
+                target,
+                entry,
                 url: outcome.url ?? "",
               });
               break;
@@ -242,7 +231,44 @@ export function useNavigation({
         })
         .catch(reportError);
     },
-    [client, dispatchAt, reportError, showNotice, tabsStateRef],
+    [client, reportError, showNotice],
+  );
+
+  /** 在指定栏里打开条目（票 188：目录进导航，文件交给系统默认动作）。 */
+  const openIndexAt = useCallback(
+    (tabId: string, index: number) => {
+      const tab = tabsStateRef.current.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const entry = entryAt(tab.browser.pages, index);
+      const tabTarget = currentTarget(tab.browser);
+      if (!entry || !tabTarget) {
+        return;
+      }
+      // EntrySummary.name 在 M0 就是磁盘上的名称（无 .lnk 显示名分离），
+      // 可以直接作为下一级片段；将来做显示名分离时必须改用独立 segment 字段。
+      if (entry.kind === "directory") {
+        if (viewMode === "columns") {
+          // 列视图：Enter / 右键「打开」= 展开下一列；不再替换当前目录。
+          dispatchAt(tabId, {
+            type: "columnOpenFolder",
+            index: tab.browser.columns.before.length,
+            row: index,
+            entryId: entry.id,
+            entryName: entry.name,
+          });
+          return;
+        }
+        dispatchAt(tabId, {
+          type: "navigate",
+          target: { rootId: tabTarget.rootId, segments: [...tabTarget.segments, entry.name] },
+        });
+        return;
+      }
+      openEntryAt(tabTarget, { id: entry.id, name: entry.name });
+    },
+    [dispatchAt, openEntryAt, tabsStateRef, viewMode],
   );
 
   const openIndex = useCallback(
@@ -436,6 +462,7 @@ export function useNavigation({
     clearFilter,
     focusList,
     openIndexAt,
+    openEntryAt,
     openIndex,
     openRoot,
     goBack,

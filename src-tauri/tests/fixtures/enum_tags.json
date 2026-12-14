@@ -24,7 +24,8 @@
   },
   "ViewModePreference": {
     "List": "list",
-    "Grid": "grid"
+    "Grid": "grid",
+    "Columns": "columns"
   },
   "EntryKind": {
     "Directory": "directory",

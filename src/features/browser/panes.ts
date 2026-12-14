@@ -4,7 +4,25 @@ import type { IpcClient } from "../../ipc/client";
 import type { DirTarget, OperationKind, SortKey } from "../../ipc/contract";
 import type { BrowserAction, BrowserState, SelectionIntent } from "./browserState";
 import { currentTarget, selectedCount, selectionIntent } from "./browserState";
-import type { PaneController, PaneDropPayload, RenameTarget, TabSummary } from "./controllerTypes";
+import { columnPageRange } from "./columnCache";
+import {
+  EMPTY_INDEX_SET,
+  columnAt,
+  entryAtColumn,
+  filterFromApplied,
+  type ColumnRecord,
+} from "./columnsState";
+import type {
+  ColumnChainView,
+  ColumnView,
+  ListViewPane,
+  PaneController,
+  PaneDropPayload,
+  RenameTarget,
+  TabSummary,
+} from "./controllerTypes";
+import type { ColumnPageDescriptor } from "./paging";
+import type { ViewMode } from "./viewMode";
 import { destinationInsideDraggedEntries, type PaneDragEffect } from "./paneDrag";
 import { isSplit, paneTabIds, tabTitle, transferDestinationId } from "./tabState";
 import type { TabsAction, TabsState } from "./tabState";
@@ -20,8 +38,19 @@ export interface PanesDeps {
   /** 切换标签后的同目录刷新（后台标签可能落后于磁盘）。 */
   refreshTab: (tabId: string) => void;
   ensurePagesFor: (tabId: string, first: number, last: number, generation?: number) => void;
+  ensureColumnPagesFor: (
+    tabId: string,
+    descriptor: ColumnPageDescriptor,
+    first: number,
+    last: number,
+  ) => void;
   retryPagesFor: (tabId: string) => void;
+  retryColumnFor: (tabId: string, key: string) => void;
   retryNonce: number;
+  /** 当前视图形态：列视图里「打开」文件夹 = 展开下一列，不再是替换式导航。 */
+  viewMode: ViewMode;
+  /** 按显式目标打开文件（列视图的非活动列也能走系统默认动作）。 */
+  openEntryAt: (target: DirTarget, entry: { id: string; name: string }) => void;
   openIndexAt: (tabId: string, index: number) => void;
   /** 内联改名状态（只发生在活动栏）。 */
   renaming: RenameTarget | null;
@@ -41,6 +70,56 @@ export interface PanesDeps {
   targetRef: { current: DirTarget | null };
 }
 
+/** 列头目录名：逻辑目标尾段或根标签，前端不拼路径。 */
+function columnTitle(target: DirTarget, roots: BrowserState["roots"]): string {
+  const leaf = target.segments[target.segments.length - 1];
+  if (leaf !== undefined) {
+    return leaf;
+  }
+  return roots.find((root) => root.id === target.rootId)?.label ?? target.rootId;
+}
+
+/** 非活动列的合成浏览器状态：只给 FileList 渲染与选择判定用。 */
+function snapshotState(base: BrowserState, record: ColumnRecord): BrowserState {
+  return {
+    ...base,
+    history: [record.target],
+    historyIndex: 0,
+    addressText: "",
+    addressFocusRequest: null,
+    sort: record.sort,
+    generation: record.generation,
+    total: record.total,
+    revision: record.revision,
+    revisionGeneration: record.revisionGeneration,
+    pages: record.pages,
+    failedPages: record.failedPages,
+    phase: record.phase,
+    error: record.error,
+    // 非活动列不显示强选中；快照自己的 cursor/anchor 留给重新激活时恢复。
+    cursor: null,
+    anchor: null,
+    picked: EMPTY_INDEX_SET,
+    scrollToCursorNonce: 0,
+    revealName: null,
+    filter: filterFromApplied(record.filterApplied),
+  };
+}
+
+function descriptorFor(
+  record: ColumnRecord,
+  showHidden: boolean,
+  generation = record.generation,
+): ColumnPageDescriptor {
+  return {
+    target: record.target,
+    sort: record.sort,
+    filter: record.filterApplied,
+    showHidden,
+    generation,
+  };
+}
+
 /**
  * 标签 / 分屏域（票 #13 / #61）：标签与栏的动作、每栏滚动快照与
  * `PaneController` 投影——FileList 只依赖这个切面。
@@ -53,8 +132,12 @@ export function usePanes({
   dispatchAt,
   refreshTab,
   ensurePagesFor,
+  ensureColumnPagesFor,
   retryPagesFor,
+  retryColumnFor,
   retryNonce,
+  viewMode,
+  openEntryAt,
   openIndexAt,
   renaming,
   cancelRename,
@@ -67,6 +150,8 @@ export function usePanes({
 }: PanesDeps) {
   /** 每栏滚动位置的实时值；切换栏/标签时 reducer 侧再落一份快照。 */
   const scrollTopMapRef = useRef(new Map<string, number>());
+  /** 列视图每列自己的滚动位置：列卸载后仍能原位回来（票 #126）。 */
+  const columnScrollMapRef = useRef(new Map<string, number>());
 
   const newTab = useCallback(() => {
     cancelRename();
@@ -224,25 +309,216 @@ export function usePanes({
     [activeId, tabsState],
   );
 
+  /** 打开某列某行：文件夹展开/聚焦下一列；文件走既有 openEntry。 */
+  const openColumnEntry = useCallback(
+    (tabId: string, index: number, row: number) => {
+      const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const record = columnAt(tab.browser, index);
+      if (!record) {
+        return;
+      }
+      const entry = entryAtColumn(record, row);
+      if (!entry) {
+        return;
+      }
+      if (entry.kind === "directory") {
+        dispatchAt(tabId, {
+          type: "columnOpenFolder",
+          index,
+          row,
+          entryId: entry.id,
+          entryName: entry.name,
+        });
+        return;
+      }
+      if (!record.active) {
+        dispatchAt(tabId, { type: "columnActivate", index });
+      }
+      // 文件用显式 target 打开：不依赖切列后的顶层状态，双击/Enter 同一条路。
+      openEntryAt(record.target, { id: entry.id, name: entry.name });
+    },
+    [dispatchAt, openEntryAt, tabsState.tabs],
+  );
+
+  /** 行点击：普通文件夹单击 = 展开；文件 / Shift / Ctrl = 只改选区。 */
+  const selectColumnRow = useCallback(
+    (tabId: string, index: number, row: number, extend: boolean, toggle: boolean) => {
+      const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const record = columnAt(tab.browser, index);
+      if (!record) {
+        return;
+      }
+      if (!extend && !toggle) {
+        const entry = entryAtColumn(record, row);
+        if (entry?.kind === "directory") {
+          openColumnEntry(tabId, index, row);
+          return;
+        }
+      }
+      dispatchAt(tabId, { type: "columnSelect", index, row, extend, toggle });
+    },
+    [dispatchAt, openColumnEntry, tabsState.tabs],
+  );
+
+  /** 右键非活动列：先原子激活 + 选中，App 的菜单命令才落到用户点的那一列。 */
+  const prepareColumnContextMenu = useCallback(
+    (tabId: string, index: number, row: number | undefined, isPaneActive: boolean) => {
+      const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const record = columnAt(tab.browser, index);
+      if (!record) {
+        return;
+      }
+      if (!isPaneActive) {
+        activateTab(tabId);
+      }
+      if (record.active) {
+        return;
+      }
+      dispatchAt(tabId, {
+        type: "columnSelect",
+        index,
+        row: row ?? record.cursor ?? 0,
+        extend: false,
+        toggle: false,
+      });
+    },
+    [activateTab, dispatchAt, tabsState.tabs],
+  );
+
+  /** 视口可见性上报：只影响 P1/P2 缓存优先级，活动列恒 P0。 */
+  const setColumnVisible = useCallback(
+    (tabId: string, key: string, visible: boolean) => {
+      dispatchAt(tabId, { type: "columnVisibility", targetKey: key, visible });
+    },
+    [dispatchAt],
+  );
+
+  const readPaneScroll = useCallback((tabId: string) => scrollTopMapRef.current.get(tabId), []);
+  const writePaneScroll = useCallback((tabId: string, offset: number) => {
+    scrollTopMapRef.current.set(tabId, offset);
+  }, []);
+  const readColumnScroll = useCallback((key: string) => columnScrollMapRef.current.get(key), []);
+  const writeColumnScroll = useCallback((key: string, offset: number) => {
+    columnScrollMapRef.current.set(key, offset);
+  }, []);
+
   const panes = useMemo<PaneController[]>(() => {
+    // 滚动位置是事件期读写的可变镜像，不在渲染期求值；编译器无法证明，故豁免。
+    // eslint-disable-next-line react-hooks/refs
     return paneTabIds(tabsState).flatMap((tabId) => {
       const tab = tabsState.tabs.find((candidate) => candidate.id === tabId);
       if (!tab) {
         return [];
       }
-      const isActive = tabId === activeId;
+      const isPaneActive = tabId === activeId;
+
+      const buildColumnView = (index: number, columnActive: boolean): ColumnView | null => {
+        const record = columnAt(tab.browser, index);
+        if (!record) {
+          return null;
+        }
+        const scrollKey = `${tabId}:${record.key}`;
+        const fallbackRow = record.childAnchor?.index ?? record.cursor ?? 0;
+        const adapter: ListViewPane = {
+          tabId,
+          // active 只控制「抢焦点 / 可改名」；非活动 pane 的活动列不高亮选中项。
+          active: columnActive && isPaneActive,
+          state: columnActive ? tab.browser : snapshotState(tab.browser, record),
+          target: record.target,
+          renaming: columnActive && isPaneActive ? renaming : null,
+          retryNonce,
+          readScroll: () => readColumnScroll(scrollKey) ?? fallbackRow,
+          trackScroll: (offset) => {
+            writeColumnScroll(scrollKey, offset);
+          },
+          ensurePages: (first: number, last: number, generation?: number) => {
+            // 清页列重入视口：首拉只取展开源页，禁止从第 0 页重拉。
+            const range = columnPageRange(record, first, last);
+            ensureColumnPagesFor(
+              tabId,
+              descriptorFor(record, tab.browser.showHidden, generation),
+              range.first,
+              range.last,
+            );
+          },
+          retryPages: () => retryColumnFor(tabId, record.key),
+          selectIndex: (row, extend) => selectColumnRow(tabId, index, row, extend, false),
+          toggleIndex: (row) => selectColumnRow(tabId, index, row, false, true),
+          pickIndices: (indices, additive) => {
+            dispatchAt(tabId, { type: "columnPick", index, indices, additive });
+          },
+          openIndex: (row) => openColumnEntry(tabId, index, row),
+          sortBy: (sortKey) => {
+            dispatchAt(tabId, { type: "columnSort", index, key: sortKey });
+          },
+          commitRename,
+          cancelRename,
+          activate: () => {
+            if (!isPaneActive) {
+              activateTab(tabId);
+            }
+            if (!columnActive) {
+              dispatchAt(tabId, { type: "columnActivate", index });
+            }
+          },
+          dragOver: columnActive && dragOverTabId === tabId,
+        };
+        return {
+          index,
+          key: record.key,
+          target: record.target,
+          title: columnTitle(record.target, tab.browser.roots),
+          active: columnActive,
+          expandedIndex: record.childAnchor?.index ?? null,
+          pane: adapter,
+        };
+      };
+
+      const activeIndex = tab.browser.columns.before.length;
+      const items: ColumnView[] = [];
+      for (let index = 0; index < activeIndex; index += 1) {
+        const view = buildColumnView(index, false);
+        if (view) {
+          items.push(view);
+        }
+      }
+      const activeView = buildColumnView(activeIndex, true);
+      if (activeView) {
+        items.push(activeView);
+      }
+      for (
+        let index = activeIndex + 1;
+        index < activeIndex + 1 + tab.browser.columns.after.length;
+        index += 1
+      ) {
+        const view = buildColumnView(index, false);
+        if (view) {
+          items.push(view);
+        }
+      }
+      const columnChain: ColumnChainView = { items, activeIndex };
+
       const pane: PaneController = {
         tabId,
-        active: isActive,
+        active: isPaneActive,
         state: tab.browser,
         target: currentTarget(tab.browser),
         addressText: tab.browser.addressText,
         selected: selectedCount(tab.browser),
-        renaming: isActive ? renaming : null,
+        renaming: isPaneActive ? renaming : null,
         retryNonce,
-        readScroll: () => scrollTopMapRef.current.get(tabId) ?? 0,
+        readScroll: () => readPaneScroll(tabId) ?? 0,
         trackScroll: (offset: number) => {
-          scrollTopMapRef.current.set(tabId, offset);
+          writePaneScroll(tabId, offset);
         },
         ensurePages: (first: number, last: number, generation?: number) =>
           ensurePagesFor(tabId, first, last, generation),
@@ -256,7 +532,10 @@ export function usePanes({
         pickIndices: (indices: readonly number[], additive: boolean) => {
           dispatchAt(tabId, { type: "setPicked", indices, additive });
         },
-        openIndex: (index: number) => openIndexAt(tabId, index),
+        openIndex: (index: number) =>
+          viewMode === "columns"
+            ? openColumnEntry(tabId, activeIndex, index)
+            : openIndexAt(tabId, index),
         sortBy: (key: SortKey) => {
           dispatchAt(tabId, { type: "setSort", key });
         },
@@ -264,6 +543,10 @@ export function usePanes({
         cancelRename,
         activate: () => activateTab(tabId),
         dragOver: dragOverTabId === tabId,
+        columns: columnChain,
+        setColumnVisible: (key, visible) => setColumnVisible(tabId, key, visible),
+        prepareColumnContextMenu: (index, row) =>
+          prepareColumnContextMenu(tabId, index, row, isPaneActive),
       };
       return [pane];
     });
@@ -274,12 +557,23 @@ export function usePanes({
     commitRename,
     dispatchAt,
     dragOverTabId,
+    ensureColumnPagesFor,
     ensurePagesFor,
+    openColumnEntry,
     openIndexAt,
+    prepareColumnContextMenu,
+    readColumnScroll,
+    readPaneScroll,
     renaming,
+    retryColumnFor,
     retryNonce,
     retryPagesFor,
+    selectColumnRow,
+    setColumnVisible,
     tabsState,
+    viewMode,
+    writeColumnScroll,
+    writePaneScroll,
   ]);
 
   const copySelectionToOtherPane = useCallback(

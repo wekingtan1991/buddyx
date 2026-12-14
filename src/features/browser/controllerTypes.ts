@@ -61,16 +61,13 @@ export interface TabSummary {
  * 红线在分屏下同样成立），分页请求也按栏各自发起。顶栏组件
  * （地址栏/工具栏/侧栏）仍走 `BrowserController`——它们作用于活动栏。
  */
-export interface PaneController {
+export interface ListViewPane {
   /** 该栏渲染的标签 id；分屏内容交换时组件用它识别「内容换了」。 */
   tabId: string;
   /** 是否为活动栏（高亮与焦点归属）。 */
   active: boolean;
   state: BrowserState;
   target: DirTarget | null;
-  /** 后端生成的当前位置文本；前端不自行拼路径。 */
-  addressText: string;
-  selected: number;
   /** 正在内联重命名的条目；重命名只发生在活动栏。 */
   renaming: RenameTarget | null;
   /** 重试计数：变化时让可见窗口重新触发分页请求。 */
@@ -100,6 +97,40 @@ export interface PaneController {
   activate: () => void;
   /** 外部拖入悬停命中本栏（票 225）：列表/网格据此做落点高亮。 */
   dragOver: boolean;
+}
+
+/** 列视图的一列（票 #126）：链索引 + 展示身份 + 可交给 FileList 的适配器。 */
+export interface ColumnView {
+  index: number;
+  /** targetKey；React key 与滚动位置映射身份。 */
+  key: string;
+  target: DirTarget;
+  /** 列头目录名：逻辑目标尾段或根标签，不拼路径。 */
+  title: string;
+  active: boolean;
+  /** 本列展开成下一列的行号；活动列没有右侧列时为 null。 */
+  expandedIndex: number | null;
+  pane: ListViewPane;
+}
+
+export interface ColumnChainView {
+  items: ColumnView[];
+  activeIndex: number;
+}
+
+export interface PaneController extends ListViewPane {
+  /** 后端生成的当前位置文本；前端不自行拼路径。 */
+  addressText: string;
+  selected: number;
+  /** 列链读取视图；列表 / 网格态也保持（空链或单列）。 */
+  columns: ColumnChainView;
+  /** 视口可见性上报：影响 P1/P2 缓存优先级（按 targetKey，列链索引变化不串列）。 */
+  setColumnVisible: (key: string, visible: boolean) => void;
+  /**
+   * 右键非活动列：原子地激活该列并选中该行（不展开文件夹），
+   * 让随后打开的菜单命令作用于用户真正点的那一列。
+   */
+  prepareColumnContextMenu: (index: number, row: number | undefined) => void;
 }
 
 /**
@@ -330,6 +361,8 @@ export interface BrowserController {
   refreshRoots: () => void;
   /** 活动栏的过滤状态（草稿 + 已生效词 + 焦点请求，票 #14）。 */
   filter: FilterState;
+  /** 留下列视图时清空非活动列页缓存（活动列 listing 原样保留，票 #126）。 */
+  clearColumns: () => void;
   /** 击键：只更新草稿，去抖到期才真正筛选。 */
   setFilterDraft: (text: string) => void;
   /** 提交草稿（去抖到期 / Enter）。 */

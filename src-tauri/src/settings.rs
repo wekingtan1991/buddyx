@@ -363,7 +363,7 @@ mod tests {
             "defaultSort": { "key": "modified", "direction": "desc" },
             "language": "en-US",
             "sidebarVisible": false,
-            "defaultView": "grid",
+            "defaultView": "columns",
             "parallelCopy": true,
             "showHidden": true,
         });

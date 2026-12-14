@@ -225,6 +225,7 @@ pub enum ViewModePreference {
     #[default]
     List,
     Grid,
+    Columns,
 }
 
 /// 写盘的应用级偏好：只有这七项，per-tab 会话态一律不在其中（ADR-0003）。

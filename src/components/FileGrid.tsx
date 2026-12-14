@@ -12,7 +12,7 @@ import type { EntryIcon, EntrySummary, EntryThumbnail } from "../ipc/contract";
 import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
 import { useEntryEntrance } from "../features/browser/useEntryEntrance";
 import { usePaneDrag } from "../features/browser/paneDragContext";
-import type { PaneController, RenameTarget } from "../features/browser/useDirectoryBrowser";
+import type { ListViewPane, RenameTarget } from "../features/browser/useDirectoryBrowser";
 import { CSS_GRID_ROW_HEIGHT, readGridRowHeight } from "../lib/rowHeight";
 import type { ContextMenuRequest } from "./ContextMenu";
 import { EntryGlyph, EntryNameCell } from "./fileView/EntryNameCell";
@@ -86,7 +86,7 @@ export function FileGrid({
   thumbnailReloadNonce = 0,
   onColumnsChange,
 }: {
-  pane: PaneController;
+  pane: ListViewPane;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：按条目 id 取 Shell 图标；不传时名称行保持类型映射字形。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;

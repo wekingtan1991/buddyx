@@ -21,7 +21,7 @@ import { Dialog } from "./ui/Dialog";
 
 const DENSITIES: readonly DensityPreference[] = ["compact", "comfortable", "spacious"];
 const LANGUAGES: readonly AppLanguage[] = ["zh-CN", "en-US"];
-const VIEWS: readonly ViewModePreference[] = ["list", "grid"];
+const VIEWS: readonly ViewModePreference[] = ["list", "grid", "columns"];
 
 const SELECT_CLASS =
   "min-h-8 rounded-md border border-border bg-surface px-2 text-body text-text transition-[border-color,background-color] duration-[var(--motion-fast)] hover:border-border-strong motion-reduce:transition-none focus-visible:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong";
