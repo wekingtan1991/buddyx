@@ -8,8 +8,8 @@ Windows 文件管理器（BuddyX）——类 Explorer。Tauri 2 + React 19 + Rus
 
 ## 现在做什么
 
-- 执行序唯一真相源：**Projects 表 `BuddyX Roadmap` 的 Queue 视图**（`Status=Todo` 按 `Rank` 升序）。定位本轮票读 Queue，不是读 issue 正文「建议执行序」——母票 #54 已于 v1.0 收口关闭，不再承载执行序（纪律见 `docs/project-management.md`）。
-- 阶段范围：Milestone（`M3` 为当前冻结轮，14 张）；新票进下一个 Milestone/Backlog，不插当前范围。
+- 执行序唯一真相源：**Projects 表 `BuddyX Roadmap` 的 Queue 视图**（`Status=Todo` 且 `Phase` 非空，按 `Rank` 升序）。定位本轮票读 Queue，不是读 issue 正文「建议执行序」——母票 #54 已于 v1.0 收口关闭，不再承载执行序（纪律见 `docs/project-management.md`）。
+- 阶段范围：当前 Milestone 开工时冻结票集；开发中新票一律进 Backlog（`Phase` 留空），不插当前范围、不直接指定下一批（`docs/project-management.md` 原则 2）。
 - 离线快照：`docs/specs/`（活规格在 GitHub，冲突以 issue 为准）。
 
 ## 硬红线（违约 = 架构事故，动手前先读）
@@ -21,11 +21,11 @@ Windows 文件管理器（BuddyX）——类 Explorer。Tauri 2 + React 19 + Rus
 5. **禁代拍闸门**——「进里程碑 / 改 wedge / 止损」只有用户能拍。
 6. **三盏红灯，撞灯即停**——留存反面证据（改 wedge 不堆功能）/ alpha 依赖 / 需改 ADR 或预算。留痕 `docs/reports/闸门B-留存判定.md`。
 7. **顺序是状态，不是文档**——执行序只存在于 Projects 表 `Rank` 字段（靠拖拽），禁写散文式「执行序 / 修订 N」。写进 issue 正文或评论即违规（`docs/project-management.md` 原则 1）。
-8. **范围冻结**——Milestone 开工时锁定票集，新票默认进下一个 Milestone/Backlog，不插当前范围（`docs/project-management.md` 原则 2）。
+8. **范围冻结**——Milestone 开工时锁定票集，新票一律进 Backlog，当前轮收口前不得开工下一批（`docs/project-management.md` 原则 2）。
 
 ## 冷启动 60 秒
 
-读 Projects 表 Queue 视图（`Rank` 升序）定位本轮票 → 读对应 ADR / 规格 / 规范 → 核对 git 与开放 PR（确认没人正在做）→ 动手。
+读 Projects 表 Queue 视图（`Status=Todo` 且 `Phase` 非空，`Rank` 升序）定位本轮票 → 读对应 ADR / 规格 / 规范 → 核对 git 与开放 PR（确认没人正在做）→ 动手。
 
 ## 常用命令
 
