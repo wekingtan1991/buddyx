@@ -88,6 +88,39 @@ export interface AppPreferences {
   showHidden: boolean;
 }
 
+/**
+ * 外部工具清单上限（票 #120 用户拍板：5 个），对应 Rust
+ * `contract::MAX_EXTERNAL_TOOLS`。
+ */
+export const MAX_EXTERNAL_TOOLS = 5;
+
+/**
+ * 外部工具视图（票 #120）：对应 Rust `ExternalToolView`，**没有程序路径**。
+ *
+ * `programRef` 是后端铸造的不透明引用；真实路径留在 Rust 私有映射，前端只
+ * 回传它表达「用哪个程序」（§7）。
+ */
+export interface ExternalToolView {
+  programRef: string;
+  displayName: string;
+  /** 只认 `{dir}` / `{file}` 两个受控占位。 */
+  argTemplate: string;
+}
+
+/** 选程序回执（票 #120），对应 Rust `PickProgramOutcome`。 */
+export interface PickProgramOutcome {
+  programRef: string;
+  /** 仅文件名，不含目录。 */
+  displayName: string;
+}
+
+/** 启动外部工具请求（票 #120），对应 Rust `LaunchExternalToolRequest`。 */
+export interface LaunchExternalToolRequest {
+  programRef: string;
+  target: DirTarget;
+  entries: OperationEntry[];
+}
+
 export interface PageRequest {
   /** 从 0 开始的条目偏移。 */
   offset: number;

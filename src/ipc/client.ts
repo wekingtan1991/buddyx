@@ -24,11 +24,14 @@ import type {
   EntryPropertiesRequest,
   EntryThumbnail,
   EntryThumbnailRequest,
+  ExternalToolView,
   FileOperationRequest,
+  LaunchExternalToolRequest,
   MutationOutcome,
   NavigationTargetView,
   OpenEntryRequest,
   OpenOutcome,
+  PickProgramOutcome,
   PropertiesAccepted,
   OperationAccepted,
   OperationProgress,
@@ -126,6 +129,14 @@ export interface IpcClient {
   getAppPreferences(): Promise<AppPreferences>;
   /** 整份写盘六项偏好；调用方在控件变化时立即调用。 */
   updateAppPreferences(preferences: AppPreferences): Promise<void>;
+  /** 票 #120：读取外部工具清单（只有视图，无路径）。 */
+  getExternalTools(): Promise<ExternalToolView[]>;
+  /** 票 #120：整份写盘外部工具清单；上限 5 由后端复核。 */
+  updateExternalTools(tools: ExternalToolView[]): Promise<void>;
+  /** 票 #120：Rust 侧弹系统对话框选程序，只回不透明引用 + 文件名；取消回 null。 */
+  pickExternalProgram(): Promise<PickProgramOutcome | null>;
+  /** 票 #120：按引用启动工具；只传逻辑标识，路径解析与 spawn 全在 Rust。 */
+  launchExternalTool(request: LaunchExternalToolRequest): Promise<void>;
   /**
    * 启动一次对外拖出（票 #205）：源选择交给 Rust 的 OLE 拖出，独立 STA
    * 线程执行、立即回执；恒声明 COPY，不进撤销栈、不改选中态（票 #205 AC7）。
@@ -326,6 +337,27 @@ export const ipcClient: IpcClient = {
   updateAppPreferences(preferences: AppPreferences): Promise<void> {
     return invoke<void>(IPC_COMMANDS.updateAppPreferences.name, {
       [IPC_ARGS.preferences]: preferences,
+    });
+  },
+
+  getExternalTools(): Promise<ExternalToolView[]> {
+    return invoke<ExternalToolView[]>(IPC_COMMANDS.getExternalTools.name);
+  },
+
+  updateExternalTools(tools: ExternalToolView[]): Promise<void> {
+    return invoke<void>(IPC_COMMANDS.updateExternalTools.name, {
+      [IPC_ARGS.tools]: tools,
+    });
+  },
+
+  pickExternalProgram(): Promise<PickProgramOutcome | null> {
+    return invoke<PickProgramOutcome | null>(IPC_COMMANDS.pickExternalProgram.name);
+  },
+
+  launchExternalTool(request: LaunchExternalToolRequest): Promise<void> {
+    // 只传程序引用 + 逻辑标识；路径解析、占位展开与 spawn 全在 Rust（§7）。
+    return invoke<void>(IPC_COMMANDS.launchExternalTool.name, {
+      [IPC_ARGS.request]: request,
     });
   },
 

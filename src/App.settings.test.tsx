@@ -108,4 +108,47 @@ describe("应用级偏好与设置入口（票 #60；主题字段已随 #244 删
     const first = stub.calls[0];
     expect(first?.showHidden).toBe(false);
   });
+
+  it("票 #120：外部工具无内置预设，添加/删除即写盘，上限 5 个", async () => {
+    const stub = createBrowserStub();
+    stub.pickProgramOutcome = { programRef: "prog-19ab3c4d", displayName: "编辑器.exe" };
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.click(screen.getByRole("button", { name: "设置（Ctrl+,）" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+
+    // 出厂清单为空：没有内置预设，添加按钮显示 0/5。
+    expect(within(dialog).getByRole("button", { name: /添加程序.*0\/5/ })).toBeDefined();
+    expect(stub.externalTools).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /添加程序.*0\/5/ }));
+    await waitFor(() => expect(stub.externalTools).toHaveLength(1));
+    expect(stub.externalTools[0]).toEqual({
+      programRef: "prog-19ab3c4d",
+      displayName: "编辑器.exe",
+      argTemplate: "",
+    });
+    expect(within(dialog).getByRole("button", { name: /添加程序.*1\/5/ })).toBeDefined();
+
+    // 删除后回到空清单。
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(stub.externalTools).toHaveLength(0));
+  });
+
+  it("票 #120：满 5 个工具时添加按钮禁用", async () => {
+    const stub = createBrowserStub();
+    stub.externalTools = Array.from({ length: 5 }, (_, index) => ({
+      programRef: `prog-${index + 1}`,
+      displayName: `工具 ${index + 1}`,
+      argTemplate: "",
+    }));
+    render(<App client={stub} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.click(screen.getByRole("button", { name: "设置（Ctrl+,）" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    const addButton = within(dialog).getByRole("button", { name: /添加程序.*5\/5/ });
+    expect(addButton).toHaveProperty("disabled", true);
+  });
 });

@@ -14,6 +14,8 @@ export const IPC_ARGS = {
   operationId: "operationId",
   targets: "targets",
   preferences: "preferences",
+  /** 票 #120：外部工具清单的参数键。 */
+  tools: "tools",
   /** 票 #198：Rust `Channel<UpdateDownloadEvent>` 的 IPC 参数键。 */
   onEvent: "onEvent",
 } as const;
@@ -50,6 +52,11 @@ export const IPC_COMMANDS = {
   getUndoState: { name: "get_undo_state", args: [] },
   getAppPreferences: { name: "get_app_preferences", args: [] },
   updateAppPreferences: { name: "update_app_preferences", args: [IPC_ARGS.preferences] },
+  /** 票 #120：外部工具清单；选程序只在 Rust 侧弹窗，启动只传逻辑标识。 */
+  getExternalTools: { name: "get_external_tools", args: [] },
+  updateExternalTools: { name: "update_external_tools", args: [IPC_ARGS.tools] },
+  pickExternalProgram: { name: "pick_external_program", args: [] },
+  launchExternalTool: { name: "launch_external_tool", args: [IPC_ARGS.request] },
   /** 票 #198：更新三段命令；download 只推进度，install 由用户显式触发。 */
   checkUpdate: { name: "check_update", args: [] },
   downloadUpdate: { name: "download_update", args: [IPC_ARGS.onEvent] },

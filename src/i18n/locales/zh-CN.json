@@ -51,7 +51,8 @@
       "delete": "删除",
       "paste": "粘贴",
       "newFolder": "新建文件夹",
-      "refresh": "刷新"
+      "refresh": "刷新",
+      "externalTools": "在此处打开外部工具"
     },
     "nav": {
       "group": "浏览导航",
@@ -298,7 +299,14 @@
       "updateNotDownloaded": "更新包尚未下载完成，请先下载。",
       "updateCancelled": "更新下载已取消。",
       "updateOperationActive": "还有文件操作正在进行，完成后再安装更新。",
-      "updateNoDownload": "当前没有正在进行的下载。"
+      "updateNoDownload": "当前没有正在进行的下载。",
+      "externalToolsLimit": "外部工具最多可配置 {{max}} 个。",
+      "externalToolNameInvalid": "请填写显示名称。",
+      "externalToolTemplateInvalid": "参数模板不合法：只允许 {dir} 和 {file} 两个占位。",
+      "externalToolRefInvalid": "程序引用无效，请重新添加该工具。",
+      "externalProgramInvalid": "所选的不是有效的程序文件。",
+      "externalProgramMissing": "找不到该程序，可能已被移动或删除，请在设置中重新添加。",
+      "externalToolLaunchFailed": "启动外部程序失败，请重试。"
     }
   },
   "settings": {
@@ -344,6 +352,15 @@
     "showHidden": {
       "label": "显示隐藏文件",
       "hint": "受保护的操作系统文件仍然隐藏"
+    },
+    "externalTools": {
+      "label": "外部工具",
+      "hint": "添加一个程序，右键菜单即可按当前目录或选中项启动它。路径只保存在本机。",
+      "nameLabel": "显示名称",
+      "templateLabel": "参数模板",
+      "templatePlaceholder": "例如：--folder {dir} {file}",
+      "remove": "删除",
+      "add": "添加程序"
     }
   },
   "update": {

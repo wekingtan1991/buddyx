@@ -26,6 +26,11 @@ export interface ContextMenuRequest {
 export interface ContextMenuAction {
   id: string;
   labelKey: string;
+  /**
+   * 直接文案（票 #120 外部工具的用户自定义显示名）；给定时优先于 `labelKey`。
+   * 只用于用户自配内容，内建命令一律走 `labelKey` 保持 i18n。
+   */
+  label?: string;
   /** 键盘等价项；无快捷键的命令（如属性对话框）缺省时不渲染 Kbd（票 200）。 */
   shortcut?: string;
   disabled?: boolean;
@@ -132,7 +137,7 @@ export function ContextMenu({
             data-context-action={action.id}
             onSelect={() => onAction(action.id)}
           >
-            <span className="min-w-0 flex-1 truncate">{t(action.labelKey)}</span>
+            <span className="min-w-0 flex-1 truncate">{action.label ?? t(action.labelKey)}</span>
             {action.shortcut ? <Kbd className="shrink-0">{action.shortcut}</Kbd> : null}
           </ContextMenuItem>
         ))}

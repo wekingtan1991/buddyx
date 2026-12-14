@@ -51,7 +51,8 @@
       "delete": "Delete",
       "paste": "Paste",
       "newFolder": "New folder",
-      "refresh": "Refresh"
+      "refresh": "Refresh",
+      "externalTools": "Open with external tool"
     },
     "nav": {
       "group": "Navigation",
@@ -298,7 +299,14 @@
       "updateNotDownloaded": "The update package is not downloaded yet. Download it first.",
       "updateCancelled": "Update download cancelled.",
       "updateOperationActive": "A file operation is still running. Finish it before installing.",
-      "updateNoDownload": "There is no download in progress."
+      "updateNoDownload": "There is no download in progress.",
+      "externalToolsLimit": "You can configure at most {{max}} external tools.",
+      "externalToolNameInvalid": "Please enter a display name.",
+      "externalToolTemplateInvalid": "Invalid argument template: only {dir} and {file} placeholders are allowed.",
+      "externalToolRefInvalid": "Invalid program reference. Please add the tool again.",
+      "externalProgramInvalid": "The selected item is not a valid program file.",
+      "externalProgramMissing": "Program not found. It may have been moved or deleted; please add it again in settings.",
+      "externalToolLaunchFailed": "Failed to launch the external program. Please try again."
     }
   },
   "settings": {
@@ -344,6 +352,15 @@
     "showHidden": {
       "label": "Show hidden files",
       "hint": "Protected operating system files stay hidden"
+    },
+    "externalTools": {
+      "label": "External tools",
+      "hint": "Add a program to launch it from the context menu with the current folder or selection. Paths stay local.",
+      "nameLabel": "Display name",
+      "templateLabel": "Argument template",
+      "templatePlaceholder": "e.g. --folder {dir} {file}",
+      "remove": "Remove",
+      "add": "Add program"
     }
   },
   "update": {

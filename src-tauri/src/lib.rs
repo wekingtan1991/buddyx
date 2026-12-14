@@ -175,6 +175,27 @@ define_ipc_surface![
         commands::settings::update_app_preferences,
         ["preferences"]
     ),
+    // 票 #120：外部工具清单 + Rust 侧选程序 + 启动；路径不越过 IPC。
+    (
+        "get_external_tools",
+        commands::external_tools::get_external_tools,
+        []
+    ),
+    (
+        "update_external_tools",
+        commands::external_tools::update_external_tools,
+        ["tools"]
+    ),
+    (
+        "pick_external_program",
+        commands::external_tools::pick_external_program,
+        []
+    ),
+    (
+        "launch_external_tool",
+        commands::external_tools::launch_external_tool,
+        ["request"]
+    ),
     ("check_update", commands::updater::check_update, []),
     (
         "download_update",
@@ -270,6 +291,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // process 插件保留给「装完自动重启」的兜底路径；NSIS 的 `/R` 是主路径。
         .plugin(tauri_plugin_process::init())
+        // 票 #120：选程序对话框只在 Rust 侧调用；前端权限显式 deny，拿不到路径。
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .append_invoke_initialization_script(icon_bootstrap)
         .setup(move |app| {

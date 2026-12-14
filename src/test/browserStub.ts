@@ -21,12 +21,15 @@ import type {
   EntrySummary,
   EntryThumbnail,
   EntryThumbnailRequest,
+  ExternalToolView,
   FileOperationRequest,
   IpcError,
+  LaunchExternalToolRequest,
   MutationOutcome,
   NavigationTargetView,
   OpenEntryRequest,
   OpenOutcome,
+  PickProgramOutcome,
   PropertiesAccepted,
   OperationAccepted,
   OperationProgress,
@@ -125,6 +128,12 @@ export class StubIpcClient implements IpcClient {
   };
   /** 每次控件变化写回的整份偏好，供断言「改动即存」。 */
   readonly preferenceUpdates: AppPreferences[] = [];
+  /** 票 #120：外部工具清单测试替身（只有视图，无路径）。 */
+  externalTools: ExternalToolView[] = [];
+  /** 票 #120：记录启动请求，供断言只传逻辑标识。 */
+  readonly launchExternalToolRequests: LaunchExternalToolRequest[] = [];
+  /** 票 #120：pickExternalProgram 的模拟返回；缺省 null 表示用户取消。 */
+  pickProgramOutcome: PickProgramOutcome | null = null;
 
   constructor(
     /** 启动信息；测试可改写它来模拟「运行期插拔盘符后后端给出新根」（票 #143）。 */
@@ -154,6 +163,25 @@ export class StubIpcClient implements IpcClient {
   updateAppPreferences(preferences: AppPreferences): Promise<void> {
     this.preferenceUpdates.push(preferences);
     this.appPreferences = preferences;
+    return Promise.resolve();
+  }
+
+  getExternalTools(): Promise<ExternalToolView[]> {
+    return Promise.resolve(this.externalTools);
+  }
+
+  updateExternalTools(tools: ExternalToolView[]): Promise<void> {
+    this.externalTools = tools;
+    return Promise.resolve();
+  }
+
+  pickExternalProgram(): Promise<PickProgramOutcome | null> {
+    // 测试替身不弹真对话框；用例预置 pickProgramOutcome 来模拟选中结果。
+    return Promise.resolve(this.pickProgramOutcome);
+  }
+
+  launchExternalTool(request: LaunchExternalToolRequest): Promise<void> {
+    this.launchExternalToolRequests.push(request);
     return Promise.resolve();
   }
 
