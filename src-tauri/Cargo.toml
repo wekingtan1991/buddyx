@@ -53,7 +53,7 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "0.61"
+windows-core = "0.62"
 trash = "5.4.0"
 
 [dev-dependencies]
