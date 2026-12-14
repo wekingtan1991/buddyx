@@ -307,4 +307,49 @@ describe("全自绘右键菜单（票 #68）", () => {
     fireEvent.scroll(listbox());
     expect(screen.queryByRole("menu")).toBeNull();
   });
+
+  it("票 #120：外部工具按配置渲染，点击只传程序引用 + 逻辑标识，不带路径", async () => {
+    const client = createBrowserStub();
+    client.externalTools = [
+      {
+        programRef: "prog-19ab3c4d",
+        displayName: "我的编辑器.exe",
+        argTemplate: "--folder {dir} {file}",
+      },
+    ];
+    render(<App client={client} />);
+    await screen.findByText("共 3 项");
+
+    fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
+    const menu = screen.getByRole("menu");
+    await waitFor(() => expect(within(menu).getByText("我的编辑器.exe")).toBeDefined());
+
+    // 用户自配显示名作为菜单文案；点击后只发逻辑请求。
+    const action = menu.querySelector('[data-context-action="external:prog-19ab3c4d"]');
+    expect(action).not.toBeNull();
+    fireEvent.click(action!);
+
+    expect(client.launchExternalToolRequests).toHaveLength(1);
+    const request = client.launchExternalToolRequests[0];
+    expect(request.programRef).toBe("prog-19ab3c4d");
+    expect(request.target).toEqual(USERS);
+    expect(request.entries).toHaveLength(1);
+    expect(request.entries[0]?.name).toBe("a.txt");
+    expect(typeof request.entries[0]?.id).toBe("string");
+    // 红线：请求里不得出现完整路径或程序路径字段。
+    const serialized = JSON.stringify(request);
+    expect(serialized).not.toContain("C:\\");
+    expect(serialized).not.toContain("programPath");
+  });
+
+  it("票 #120：未配置外部工具时菜单不出现外部工具分组", async () => {
+    await mount();
+    fireEvent.contextMenu(row("a.txt"), { clientX: 40, clientY: 60 });
+    const menu = screen.getByRole("menu");
+    expect(
+      Array.from(menu.querySelectorAll("[data-context-action]")).some((node) =>
+        node.getAttribute("data-context-action")?.startsWith("external:"),
+      ),
+    ).toBe(false);
+  });
 });

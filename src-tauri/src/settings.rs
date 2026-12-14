@@ -5,13 +5,17 @@
 //! 标签页 / 分屏 / 选区 / 撤销栈写进来（ADR-0003 的 Undo Scope 是会话态）。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
 use tauri::Wry;
 use tauri_plugin_store::{DeserializeFn, Store};
 
-use crate::contract::{AppPreferences, IpcError, UpdateFailure, UpdateFailureStage};
+use crate::contract::{
+    AppPreferences, ExternalToolView, IpcError, UpdateFailure, UpdateFailureStage,
+    validate_external_tool_ref, validate_external_tools,
+};
 
 /// 存储文件相对应用数据目录的名字；只有后端知道，前端不传路径。
 pub const STORE_PATH: &str = "settings.json";
@@ -21,6 +25,15 @@ pub const PREFERENCES_KEY: &str = "preferences";
 
 /// 更新失败留痕的键（票 #198）：下次启动读一次并清除。
 pub const UPDATE_FAILURE_KEY: &str = "updateFailure";
+
+/// 外部工具清单的键（票 #120）：只存不透明视图，不含程序路径。
+pub const EXTERNAL_TOOLS_KEY: &str = "externalTools";
+
+/// 程序引用 → 真实路径的私有映射键（票 #120）。
+///
+/// 与清单分开存：清单可安全回传前端，这份映射只经 Rust 命令读写，
+/// 绝不进任何 IPC 响应（§7）。前端也没有 store 插件权限，读不到它。
+pub const EXTERNAL_TOOL_PATHS_KEY: &str = "externalToolPaths";
 
 /// 设置命令的后端服务；经 Tauri `State` 注入，不跨进程暴露存储路径。
 pub struct SettingsService {
@@ -49,6 +62,68 @@ impl SettingsService {
             buddyx_diag!("[buddyx][settings] 偏好写盘失败：{error}");
             IpcError::io_error("ipc.error.settingsSaveFailed")
         })
+    }
+
+    /// 读取外部工具清单（票 #120）：只回视图，不含任何程序路径。
+    pub fn get_external_tools(&self) -> Vec<ExternalToolView> {
+        self.store
+            .get(EXTERNAL_TOOLS_KEY)
+            .as_ref()
+            .and_then(|raw| serde_json::from_value::<Vec<ExternalToolView>>(raw.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    /// 写入外部工具清单：上限 5、显示名非空、引用与模板形状合法。
+    ///
+    /// 只写视图到 store；程序路径由 `register_external_program` 单独落在私有
+    /// 映射键里，两者不混在一起，回传清单时不会带出路径。
+    pub fn update_external_tools(&self, tools: Vec<ExternalToolView>) -> Result<(), IpcError> {
+        validate_external_tools(&tools)?;
+        let value = serde_json::to_value(&tools).map_err(|error| {
+            buddyx_diag!("[buddyx][settings] 外部工具清单序列化失败：{error}");
+            IpcError::io_error("ipc.error.settingsSaveFailed")
+        })?;
+        self.store.set(EXTERNAL_TOOLS_KEY, value);
+        self.store.save().map_err(|error| {
+            buddyx_diag!("[buddyx][settings] 外部工具清单写盘失败：{error}");
+            IpcError::io_error("ipc.error.settingsSaveFailed")
+        })
+    }
+
+    /// 登记一个程序引用 → 真实路径（票 #120）：路径只在 Rust 私有映射里。
+    pub fn register_external_program(
+        &self,
+        program_ref: &str,
+        path: &Path,
+    ) -> Result<(), IpcError> {
+        validate_external_tool_ref(program_ref)?;
+        let mut paths: HashMap<String, String> = self
+            .store
+            .get(EXTERNAL_TOOL_PATHS_KEY)
+            .as_ref()
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok())
+            .unwrap_or_default();
+        // 只存字符串形式的路径；读写全在 Rust，前端拿不到这个键的值。
+        paths.insert(program_ref.to_owned(), path.to_string_lossy().into_owned());
+        let value = serde_json::to_value(&paths).map_err(|error| {
+            buddyx_diag!("[buddyx][settings] 程序映射序列化失败：{error}");
+            IpcError::io_error("ipc.error.settingsSaveFailed")
+        })?;
+        self.store.set(EXTERNAL_TOOL_PATHS_KEY, value);
+        self.store.save().map_err(|error| {
+            buddyx_diag!("[buddyx][settings] 程序映射写盘失败：{error}");
+            IpcError::io_error("ipc.error.settingsSaveFailed")
+        })
+    }
+
+    /// 按引用反查真实程序路径；引用未登记时返回 `None`（清单残留/换机场景）。
+    pub fn resolve_external_program(&self, program_ref: &str) -> Option<PathBuf> {
+        let paths: HashMap<String, String> = self
+            .store
+            .get(EXTERNAL_TOOL_PATHS_KEY)
+            .as_ref()
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok())?;
+        paths.get(program_ref).map(PathBuf::from)
     }
 
     /// 记录一次更新失败：只有阶段分类，原始错误与路径只进本地日志。

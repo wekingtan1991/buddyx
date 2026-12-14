@@ -5,8 +5,11 @@ import type {
   AppLanguage,
   AppPreferences,
   DensityPreference,
+  ExternalToolView,
+  PickProgramOutcome,
   ViewModePreference,
 } from "../ipc/contract";
+import { MAX_EXTERNAL_TOOLS } from "../ipc/contract";
 import {
   SORT_OPTIONS,
   parseSortOption,
@@ -33,6 +36,9 @@ export function SettingsDialog({
   onChange,
   onClose,
   onCheckUpdate,
+  externalTools,
+  onExternalToolsChange,
+  onPickProgram,
 }: {
   open: boolean;
   preferences: AppPreferences;
@@ -40,6 +46,11 @@ export function SettingsDialog({
   onClose: () => void;
   /** 票 #198：设置页的键盘可达更新入口；点击后由上层打开更新对话框。 */
   onCheckUpdate: () => void;
+  /** 票 #120：外部工具清单（只有视图，无路径）。 */
+  externalTools: ExternalToolView[];
+  onExternalToolsChange: (next: ExternalToolView[]) => void;
+  /** 票 #120：Rust 侧选程序；取消回 null 表示不改动清单。 */
+  onPickProgram: () => Promise<PickProgramOutcome | null>;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -181,6 +192,77 @@ export function SettingsDialog({
             ))}
           </select>
         </Field>
+
+        <div className="grid gap-2 border-t border-border pt-3">
+          <span className="text-meta font-medium text-text-muted">
+            {t("settings.externalTools.label")}
+          </span>
+          <span className="text-meta text-text-muted">{t("settings.externalTools.hint")}</span>
+          {externalTools.map((tool, index) => (
+            <div key={tool.programRef} className="grid gap-1 rounded-md border border-border p-2">
+              <div className="flex items-center gap-2">
+                <input
+                  aria-label={t("settings.externalTools.nameLabel")}
+                  className={SELECT_CLASS}
+                  value={tool.displayName}
+                  onChange={(event) =>
+                    onExternalToolsChange(
+                      externalTools.map((item, position) =>
+                        position === index
+                          ? { ...item, displayName: event.currentTarget.value }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    onExternalToolsChange(externalTools.filter((_, position) => position !== index))
+                  }
+                >
+                  {t("settings.externalTools.remove")}
+                </Button>
+              </div>
+              <input
+                aria-label={t("settings.externalTools.templateLabel")}
+                className={SELECT_CLASS}
+                placeholder={t("settings.externalTools.templatePlaceholder")}
+                value={tool.argTemplate}
+                onChange={(event) =>
+                  onExternalToolsChange(
+                    externalTools.map((item, position) =>
+                      position === index
+                        ? { ...item, argTemplate: event.currentTarget.value }
+                        : item,
+                    ),
+                  )
+                }
+              />
+              <span className="text-meta text-text-muted">{tool.displayName}</span>
+            </div>
+          ))}
+          <Button
+            variant="secondary"
+            disabled={externalTools.length >= MAX_EXTERNAL_TOOLS}
+            onClick={() => {
+              void onPickProgram().then((picked) => {
+                if (picked) {
+                  onExternalToolsChange([
+                    ...externalTools,
+                    {
+                      programRef: picked.programRef,
+                      displayName: picked.displayName,
+                      argTemplate: "",
+                    },
+                  ]);
+                }
+              });
+            }}
+          >
+            {t("settings.externalTools.add")}（{externalTools.length}/{MAX_EXTERNAL_TOOLS}）
+          </Button>
+        </div>
 
         <div className="grid gap-1 border-t border-border pt-3">
           <span className="text-meta font-medium text-text-muted">

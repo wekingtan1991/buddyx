@@ -1,0 +1,5 @@
+{
+  "programRef": "prog-19ab3c4d5e6f0123",
+  "displayName": "代码编辑器.exe",
+  "argTemplate": "--folder {dir} {file}"
+}

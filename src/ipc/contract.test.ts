@@ -22,6 +22,9 @@ import startDragAcceptedFixture from "../../src-tauri/tests/fixtures/start_drag_
 import openEntryRequestFixture from "../../src-tauri/tests/fixtures/open_entry_request.json";
 import openEntryRequestExternalFixture from "../../src-tauri/tests/fixtures/open_entry_request_external.json";
 import openOutcomeFixture from "../../src-tauri/tests/fixtures/open_outcome.json";
+import externalToolViewFixture from "../../src-tauri/tests/fixtures/external_tool_view.json";
+import pickProgramOutcomeFixture from "../../src-tauri/tests/fixtures/pick_program_outcome.json";
+import launchExternalToolRequestFixture from "../../src-tauri/tests/fixtures/launch_external_tool_request.json";
 import entryPropertiesRequestFixture from "../../src-tauri/tests/fixtures/entry_properties_request.json";
 import propertiesAcceptedFixture from "../../src-tauri/tests/fixtures/properties_accepted.json";
 import entryPathsOutcomeFixture from "../../src-tauri/tests/fixtures/entry_paths_outcome.json";
@@ -79,12 +82,15 @@ import {
   type EntryPropertiesRequest,
   type EntryThumbnail,
   type EntryThumbnailRequest,
+  type ExternalToolView,
   type FileOperationRequest,
   type IpcError,
+  type LaunchExternalToolRequest,
   type MutationOutcome,
   type NavigationTargetView,
   type OpenEntryRequest,
   type OpenOutcome,
+  type PickProgramOutcome,
   type PropertiesAccepted,
   type OpenOutcomeKind,
   type OperationAccepted,
@@ -279,6 +285,24 @@ const sampleThumbnail: EntryThumbnail = {
   height: 2,
   rgba: [0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255],
   isFallback: false,
+};
+
+/** 票 #120：外部工具视图只有不透明引用，没有路径字段。 */
+const sampleExternalToolView: ExternalToolView = {
+  programRef: "prog-19ab3c4d5e6f0123",
+  displayName: "代码编辑器.exe",
+  argTemplate: "--folder {dir} {file}",
+};
+
+const samplePickProgramOutcome: PickProgramOutcome = {
+  programRef: "prog-19ab3c4d5e6f0124",
+  displayName: "终端.exe",
+};
+
+const sampleLaunchExternalToolRequest: LaunchExternalToolRequest = {
+  programRef: "prog-19ab3c4d5e6f0123",
+  target: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+  entries: [{ id: "a1b2c3d4e5f60718", name: "季度汇报.docx" }],
 };
 
 const sampleHome: BrowserHome = {
@@ -541,6 +565,20 @@ describe("IPC 契约镜像", () => {
 
   it("打开回执形状与 Rust 快照一致", () => {
     expect(sampleOpenOutcome).toEqual(openOutcomeFixture);
+  });
+
+  it("外部工具视图形状与 Rust 快照一致，且不含路径字段", () => {
+    expect(sampleExternalToolView).toEqual(externalToolViewFixture);
+    expect(Object.keys(sampleExternalToolView)).not.toContain("programPath");
+  });
+
+  it("选程序回执形状与 Rust 快照一致，且不含路径字段", () => {
+    expect(samplePickProgramOutcome).toEqual(pickProgramOutcomeFixture);
+    expect(Object.keys(samplePickProgramOutcome)).not.toContain("path");
+  });
+
+  it("启动外部工具请求形状与 Rust 快照一致", () => {
+    expect(sampleLaunchExternalToolRequest).toEqual(launchExternalToolRequestFixture);
   });
 
   it("属性请求形状与 Rust 快照一致（票 #200）", () => {

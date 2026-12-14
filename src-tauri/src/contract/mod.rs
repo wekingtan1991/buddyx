@@ -270,6 +270,135 @@ impl Default for AppPreferences {
     }
 }
 
+/// 外部工具清单上限（票 #120 用户拍板：5 个）。
+pub const MAX_EXTERNAL_TOOLS: usize = 5;
+
+/// 参数模板的字符上限；只防御超长载荷，不解析路径。
+pub const MAX_EXTERNAL_TOOL_TEMPLATE_LEN: usize = 512;
+
+/// 外部工具清单条目（票 #120）：前端可见形状，**没有程序路径**。
+///
+/// `program_ref` 是后端铸造的不透明引用，指向 Rust 私有映射里的真实程序路径；
+/// 前端只回传它来表达「用哪个程序」，路径永不越过 IPC 边界（§7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalToolView {
+    /// 不透明程序引用；形状由后端校验，前端不解析。
+    pub program_ref: String,
+    /// 用户填的显示名（菜单文案）。
+    pub display_name: String,
+    /// 参数模板，只允许 `{dir}` / `{file}` 两个受控占位。
+    pub arg_template: String,
+}
+
+/// 选程序回执（票 #120）：Rust 侧弹对话框选文件，只回不透明引用 + 文件名。
+///
+/// 真实路径留在 Rust 私有映射，不进 IPC、不进 store 可见键（§7 / §6 目标分离）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickProgramOutcome {
+    pub program_ref: String,
+    /// 仅文件名，不含目录；供菜单/设置页展示，不参与路径拼接。
+    pub display_name: String,
+}
+
+/// 参数模板校验（票 #120）：只认 `{dir}` / `{file}` 两个受控占位。
+///
+/// 任何其它花括号组合都拒绝——避免用户写出 `{evil}` 这类占位却在展开时被
+/// 当成特殊语义。模板本身不做 shell 解析，逐 token 展开成独立 argv。
+pub fn validate_external_tool_template(template: &str) -> Result<(), IpcError> {
+    if template.is_empty() || template.len() > MAX_EXTERNAL_TOOL_TEMPLATE_LEN {
+        return Err(IpcError::contract_violation(
+            "ipc.error.externalToolTemplateInvalid",
+        ));
+    }
+    let bytes = template.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => {
+                let rest = &template[index..];
+                if rest.starts_with("{dir}") {
+                    index += "{dir}".len();
+                } else if rest.starts_with("{file}") {
+                    index += "{file}".len();
+                } else {
+                    return Err(IpcError::contract_violation(
+                        "ipc.error.externalToolTemplateInvalid",
+                    ));
+                }
+            }
+            b'}' => {
+                return Err(IpcError::contract_violation(
+                    "ipc.error.externalToolTemplateInvalid",
+                ));
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(())
+}
+
+/// 整份工具清单校验：上限 5 + 每条的引用 / 模板 / 显示名形状（票 #120）。
+pub fn validate_external_tools(tools: &[ExternalToolView]) -> Result<(), IpcError> {
+    if tools.len() > MAX_EXTERNAL_TOOLS {
+        return Err(IpcError::contract_violation("ipc.error.externalToolsLimit")
+            .with_param("max", MAX_EXTERNAL_TOOLS.to_string()));
+    }
+    for tool in tools {
+        validate_external_tool_ref(&tool.program_ref)?;
+        validate_external_tool_template(&tool.arg_template)?;
+        if tool.display_name.trim().is_empty() {
+            return Err(IpcError::contract_violation(
+                "ipc.error.externalToolNameInvalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 程序引用形状校验：`prog-<小写 hex>`，长度受限（不透明句柄，不含路径）。
+pub fn validate_external_tool_ref(reference: &str) -> Result<(), IpcError> {
+    let Some(hex) = reference.strip_prefix("prog-") else {
+        return Err(IpcError::contract_violation(
+            "ipc.error.externalToolRefInvalid",
+        ));
+    };
+    if hex.is_empty()
+        || hex.len() > 32
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(IpcError::contract_violation(
+            "ipc.error.externalToolRefInvalid",
+        ));
+    }
+    Ok(())
+}
+
+/// 启动外部工具请求（票 #120）：只带程序引用与当前目录/选中项的逻辑标识。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaunchExternalToolRequest {
+    /// 指向私有映射里的程序路径。
+    pub program_ref: String,
+    /// 当前目录：`{dir}` 占位解析成它对应的真实路径。
+    pub target: DirTarget,
+    /// 选中项：`{file}` 占位逐条解析成真实路径；空白右键时为空。
+    #[serde(default)]
+    pub entries: Vec<OperationEntry>,
+}
+
+impl LaunchExternalToolRequest {
+    /// 校验只含逻辑标识：目标合法、条目合法、引用非空。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_external_tool_ref(&self.program_ref)?;
+        validate_target(&self.target)?;
+        validate_entries(&self.entries)
+    }
+}
+
 /// 条目种类。junction / 符号链接按链接**指向的目标**归类（跟随链接），
 /// 独立标记见 [`EntrySummary::is_symlink`]（票 #132）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2051,5 +2180,76 @@ mod tests {
         let mut smuggled = valid;
         smuggled.source.segments = vec!["..".to_owned()];
         assert!(smuggled.validate().is_err(), "来源目标越界片段必须被拒");
+    }
+
+    #[test]
+    fn external_tools_list_is_capped_at_five() {
+        let tool = |index: usize| ExternalToolView {
+            program_ref: format!("prog-{index:x}"),
+            display_name: format!("工具 {index}"),
+            arg_template: "{dir}".to_owned(),
+        };
+        let five: Vec<ExternalToolView> = (0..5).map(tool).collect();
+        assert!(validate_external_tools(&five).is_ok(), "5 个是上限内");
+
+        let mut six = five;
+        six.push(tool(6));
+        assert_eq!(
+            validate_external_tools(&six).map_err(|err| err.message_key),
+            Err("ipc.error.externalToolsLimit".to_owned()),
+            "第 6 个必须被拒"
+        );
+    }
+
+    #[test]
+    fn external_tool_template_only_accepts_controlled_placeholders() {
+        for valid in ["{dir}", "{file}", "--folder {dir} {file}", "plain args"] {
+            assert!(
+                validate_external_tool_template(valid).is_ok(),
+                "受控模板必须接受：{valid}"
+            );
+        }
+        for invalid in ["{evil}", "--folder {unknown}", "unclosed {", "stray }", ""] {
+            assert!(
+                validate_external_tool_template(invalid).is_err(),
+                "未知占位 / 孤立花括号 / 空模板必须拒绝：{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_tool_ref_shape_rejects_paths_and_uppercase() {
+        assert!(validate_external_tool_ref("prog-19ab3c4d").is_ok());
+        for invalid in [
+            "C:\\Program Files\\app.exe",
+            "prog-",
+            "prog-ABCDE",
+            "prog-xyz",
+            "prog-19ab3c4d5e6f012345678901234567890",
+        ] {
+            assert!(
+                validate_external_tool_ref(invalid).is_err(),
+                "程序引用不得是路径 / 大写 / 超长：{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_external_tool_request_rejects_path_smuggling() {
+        let mut request = LaunchExternalToolRequest {
+            program_ref: "prog-19ab3c4d".to_owned(),
+            target: DirTarget {
+                root_id: "drive-c".to_owned(),
+                segments: vec!["Users".to_owned()],
+            },
+            entries: Vec::new(),
+        };
+        assert!(request.validate().is_ok(), "空白右键的合法请求应通过");
+
+        request.program_ref = "C:\\app.exe".to_owned();
+        assert!(request.validate().is_err(), "程序引用夹带路径必须被拒");
+        request.program_ref = "prog-19ab3c4d".to_owned();
+        request.target.segments = vec!["..".to_owned()];
+        assert!(request.validate().is_err(), "目标越界片段必须被拒");
     }
 }

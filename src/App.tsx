@@ -27,7 +27,12 @@ import { TabStrip } from "./components/TabStrip";
 import { Toast, type ToastTone } from "./components/Toast";
 import { Button } from "./components/ui/Button";
 import { Toolbar } from "./components/Toolbar";
-import { isIndexSelected, requestEntryCount, selectedCount } from "./features/browser/browserState";
+import {
+  isIndexSelected,
+  requestEntryCount,
+  selectedCount,
+  selectionIntent,
+} from "./features/browser/browserState";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
 import { PaneDragProvider } from "./features/browser/paneDragContext";
 import { TAB_PANEL_ID, tabTriggerId } from "./features/browser/tabA11y";
@@ -36,11 +41,17 @@ import type { BrowserNotice } from "./features/browser/useDirectoryBrowser";
 import { DEFAULT_LANGUAGE } from "./i18n";
 import { DEFAULT_VIEW_MODE, type ViewMode } from "./features/browser/viewMode";
 import { useAppPreferences } from "./features/settings/useAppPreferences";
+import { useExternalTools } from "./features/settings/useExternalTools";
 import { updateFailureMessageKey } from "./features/update/updateState";
 import { useUpdateFlow } from "./features/update/useUpdateFlow";
 import { ipcClient, type IpcClient } from "./ipc/client";
-import type { AppPreferences, IpcError, UpdateFailure } from "./ipc/contract";
-import { fallbackMessageKey } from "./ipc/errors";
+import type {
+  AppPreferences,
+  IpcError,
+  LaunchExternalToolRequest,
+  UpdateFailure,
+} from "./ipc/contract";
+import { fallbackMessageKey, toIpcError } from "./ipc/errors";
 import "./App.css";
 
 interface AppProps {
@@ -88,10 +99,13 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   const browser = useDirectoryBrowser(client, preferences.defaultSort, preferences.showHidden);
   const { onKeyDown } = browser;
   const updateFlow = useUpdateFlow(client);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const externalTools = useExternalTools(client);
   const [startupUpdateFailure, setStartupUpdateFailure] = useState<UpdateFailure | null>(
     initialUpdateFailure ?? null,
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 票 #120：启动外部工具失败的错误提示；不暴露后端路径细节。 */
+  const [externalToolError, setExternalToolError] = useState<IpcError | null>(null);
   /** 测试或宿主可在偏好读回前切语言；那次显式切换优先于磁盘默认值。 */
   const languageTouchedRef = useRef(false);
   const viewTouchedRef = useRef(false);
@@ -352,6 +366,15 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           shortcut: "Del",
           danger: true,
         },
+        // 票 #120：外部工具按配置追加；显示名是用户自配文本，不走 i18n。
+        // 没有目录上下文（pane.target=null）时不渲染，避免伪造根 id 给后端。
+        ...(pane.target
+          ? externalTools.tools.map((tool) => ({
+              id: `external:${tool.programRef}`,
+              labelKey: "browser.contextMenu.externalTools",
+              label: tool.displayName,
+            }))
+          : []),
       ];
     }
     return [
@@ -363,8 +386,17 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
       },
       { id: "newFolder", labelKey: "browser.contextMenu.newFolder", shortcut: "Ctrl+Shift+N" },
       { id: "refresh", labelKey: "browser.contextMenu.refresh", shortcut: "Ctrl+R" },
+      // 票 #120：空白右键也渲染外部工具，此时参数模板的文件占位展开为空；
+      // 无目录上下文时不渲染，避免伪造根 id。
+      ...(pane.target
+        ? externalTools.tools.map((tool) => ({
+            id: `external:${tool.programRef}`,
+            labelKey: "browser.contextMenu.externalTools",
+            label: tool.displayName,
+          }))
+        : []),
     ];
-  }, [browser, contextMenu]);
+  }, [browser, contextMenu, externalTools.tools]);
 
   /** 菜单项只调用既有命令函数，不另写提交路径、不新增 IPC。 */
   const runContextMenuAction = useCallback(
@@ -420,10 +452,26 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           view.refresh();
           break;
         default:
+          if (id.startsWith("external:")) {
+            // 票 #120：只传程序引用 + 逻辑标识；选区取当前可见窗口，路径全在 Rust。
+            const programRef = id.slice("external:".length);
+            if (!pane.target) {
+              return;
+            }
+            const intent = selectionIntent(pane.state);
+            const launchRequest: LaunchExternalToolRequest = {
+              programRef,
+              target: pane.target,
+              entries: intent?.entries ?? [],
+            };
+            void client.launchExternalTool(launchRequest).catch((cause: unknown) => {
+              setExternalToolError(toIpcError(cause));
+            });
+          }
           break;
       }
     },
-    [browser, closeContextMenu, contextMenu],
+    [browser, closeContextMenu, contextMenu, client],
   );
 
   const error = browser.state.bootError ?? browser.state.error;
@@ -520,6 +568,30 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
             title={t(updateFailureMessageKey(startupUpdateFailure.stage))}
             dismissLabel={t("browser.notice.dismiss")}
             onDismiss={() => setStartupUpdateFailure(null)}
+          />
+        ) : null}
+        {externalToolError ? (
+          <Toast
+            key="external-tool-launch-error"
+            tone="danger"
+            title={t(externalToolError.messageKey, {
+              defaultValue: fallbackMessageKey(externalToolError.code),
+              ...externalToolError.params,
+            })}
+            dismissLabel={t("browser.notice.dismiss")}
+            onDismiss={() => setExternalToolError(null)}
+          />
+        ) : null}
+        {externalTools.error ? (
+          <Toast
+            key="external-tool-settings-error"
+            tone="danger"
+            title={t(externalTools.error.messageKey, {
+              defaultValue: fallbackMessageKey(externalTools.error.code),
+              ...externalTools.error.params,
+            })}
+            dismissLabel={t("browser.notice.dismiss")}
+            onDismiss={externalTools.dismissError}
           />
         ) : null}
       </NotificationStack>
@@ -630,6 +702,9 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           setSettingsOpen(false);
           void updateFlow.check();
         }}
+        externalTools={externalTools.tools}
+        onExternalToolsChange={externalTools.update}
+        onPickProgram={() => client.pickExternalProgram()}
       />
 
       {updateFlow.open ? (

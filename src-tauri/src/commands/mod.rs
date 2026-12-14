@@ -5,6 +5,7 @@ use crate::contract::IpcError;
 pub mod clipboard;
 pub mod directory;
 pub mod drag;
+pub mod external_tools;
 pub mod icons;
 pub mod mutations;
 pub mod open;

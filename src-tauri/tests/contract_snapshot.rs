@@ -10,16 +10,17 @@ use buddyx_lib::contract::{
     DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest, DensityPreference, DirListingPage,
     DirListingRequest, DirTarget, DirectoryChange, DragDropPosition, DragEffect, DragInSummary,
     DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntryPathsOutcome,
-    EntryPropertiesRequest, EntrySummary, EntryThumbnail, EntryThumbnailRequest, FailureKind,
-    FileOperationRequest, IpcError, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
-    MutationOutcome, NavigationTargetView, OpenEntryRequest, OpenOutcome, OpenOutcomeKind,
-    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
-    PageRequest, PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename,
-    RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS,
-    SortDirection, SortKey, SortSpec, SourceSelectionRequest, StartDragAccepted, StorageMedium,
-    TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState,
-    UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent, UpdateDownloadEventKind,
-    UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
+    EntryPropertiesRequest, EntrySummary, EntryThumbnail, EntryThumbnailRequest, ExternalToolView,
+    FailureKind, FileOperationRequest, IpcError, LaunchExternalToolRequest, MAX_FILTER_LEN,
+    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
+    OpenEntryRequest, OpenOutcome, OpenOutcomeKind, OperationAccepted, OperationEntry,
+    OperationFailure, OperationKind, OperationProgress, PageRequest, PickProgramOutcome,
+    PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
+    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
+    SourceSelectionRequest, StartDragAccepted, StorageMedium, TransactionState,
+    UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, UpdateAvailability,
+    UpdateCheckResult, UpdateDownloadEvent, UpdateDownloadEventKind, UpdateFailure,
+    UpdateFailureStage, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -44,6 +45,10 @@ const OPEN_ENTRY_REQUEST_FIXTURE: &str = include_str!("fixtures/open_entry_reque
 const OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE: &str =
     include_str!("fixtures/open_entry_request_external.json");
 const OPEN_OUTCOME_FIXTURE: &str = include_str!("fixtures/open_outcome.json");
+const EXTERNAL_TOOL_VIEW_FIXTURE: &str = include_str!("fixtures/external_tool_view.json");
+const PICK_PROGRAM_OUTCOME_FIXTURE: &str = include_str!("fixtures/pick_program_outcome.json");
+const LAUNCH_EXTERNAL_TOOL_REQUEST_FIXTURE: &str =
+    include_str!("fixtures/launch_external_tool_request.json");
 const ENTRY_PROPERTIES_REQUEST_FIXTURE: &str =
     include_str!("fixtures/entry_properties_request.json");
 const PROPERTIES_ACCEPTED_FIXTURE: &str = include_str!("fixtures/properties_accepted.json");
@@ -318,6 +323,35 @@ fn sample_open_entry_request() -> OpenEntryRequest {
             name: "季度汇报.docx".to_owned(),
         },
         allow_external: false,
+    }
+}
+
+/// 外部工具视图（票 #120）：只有不透明引用 + 展示名 + 模板，没有路径。
+fn sample_external_tool_view() -> ExternalToolView {
+    ExternalToolView {
+        program_ref: "prog-19ab3c4d5e6f0123".to_owned(),
+        display_name: "代码编辑器.exe".to_owned(),
+        arg_template: "--folder {dir} {file}".to_owned(),
+    }
+}
+
+/// 选程序回执（票 #120）：真实路径留在 Rust，不进这个结构。
+fn sample_pick_program_outcome() -> PickProgramOutcome {
+    PickProgramOutcome {
+        program_ref: "prog-19ab3c4d5e6f0124".to_owned(),
+        display_name: "终端.exe".to_owned(),
+    }
+}
+
+/// 启动请求（票 #120）：只带引用与目标/条目逻辑标识。
+fn sample_launch_external_tool_request() -> LaunchExternalToolRequest {
+    LaunchExternalToolRequest {
+        program_ref: "prog-19ab3c4d5e6f0123".to_owned(),
+        target: sample_target(),
+        entries: vec![OperationEntry {
+            id: "a1b2c3d4e5f60718".to_owned(),
+            name: "季度汇报.docx".to_owned(),
+        }],
     }
 }
 
@@ -650,6 +684,47 @@ fn open_entry_request_external_serialization_matches_snapshot() {
         &format!("{json}\n"),
         OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE,
         "open_entry_request_external.json",
+    );
+}
+
+#[test]
+fn external_tool_view_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_external_tool_view()).expect("视图必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        EXTERNAL_TOOL_VIEW_FIXTURE,
+        "external_tool_view.json",
+    );
+    assert!(
+        !json.contains("programPath") && !json.contains("path"),
+        "红线：外部工具视图不得出现程序路径（coding-standards §7）"
+    );
+}
+
+#[test]
+fn pick_program_outcome_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_pick_program_outcome())
+        .expect("选程序回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        PICK_PROGRAM_OUTCOME_FIXTURE,
+        "pick_program_outcome.json",
+    );
+    assert!(
+        !json.contains("path"),
+        "红线：选程序回执不得带出路径（§6 目标分离 / §7）"
+    );
+}
+
+#[test]
+fn launch_external_tool_request_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_launch_external_tool_request())
+        .expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        LAUNCH_EXTERNAL_TOOL_REQUEST_FIXTURE,
+        "launch_external_tool_request.json",
     );
 }
 
