@@ -43,7 +43,7 @@ windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win3
 # `windows` crate 接口写（票面备注拍板）；与 windows-sys 同为稳定版（ADR-0001）。
 # `implement` 宏（COM 类实现）由 windows::core 无条件再导出；其展开引用
 # `::windows_core`，所以 windows-core 必须是本 crate 的直接依赖。
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_System_Com",
