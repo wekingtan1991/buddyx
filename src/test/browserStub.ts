@@ -39,6 +39,8 @@ import type {
   SourceSelectionRequest,
   StartDragAccepted,
   ClipboardCopyOutcome,
+  ClipboardPasteOutcome,
+  ClipboardPasteRequest,
   UndoOutcome,
   UndoState,
   UpdateCheckResult,
@@ -316,6 +318,32 @@ export class StubIpcClient implements IpcClient {
   dropPaths(request: DropPathsRequest): Promise<OperationAccepted> {
     this.dropPathsRequests.push(request);
     return Promise.resolve({ operationId: request.operationId, total: request.handles.length });
+  }
+
+  /** 票 #336：粘贴请求记录，供断言只带 Transaction 标识与逻辑目标、无路径。 */
+  readonly pasteRequests: ClipboardPasteRequest[] = [];
+  /** 票 #336：预置粘贴回执；null 表示 OS 剪贴板没有文件内容（回 total=0）。 */
+  clipboardPasteOutcome: ClipboardPasteOutcome | null = null;
+  /** 票 #336：模拟「OS 剪贴板挂着文件载荷」的快查结果。 */
+  osClipboardHasFiles = false;
+  /** 设为非空时 paste_entries_from_clipboard 一律失败。 */
+  failClipboardPaste: IpcError | null = null;
+
+  pasteEntriesFromClipboard(request: ClipboardPasteRequest): Promise<ClipboardPasteOutcome> {
+    this.pasteRequests.push(request);
+    if (this.failClipboardPaste) {
+      return Promise.reject(
+        Object.assign(new Error(this.failClipboardPaste.messageKey), this.failClipboardPaste),
+      );
+    }
+    if (!this.clipboardPasteOutcome) {
+      return Promise.resolve({ operationId: request.operationId, total: 0, effect: "copy" });
+    }
+    return Promise.resolve(this.clipboardPasteOutcome);
+  }
+
+  clipboardHasFiles(): Promise<boolean> {
+    return Promise.resolve(this.osClipboardHasFiles);
   }
 
   /** 模拟后端推送一次操作进度（票 #44：删除也走同一条事件通道）。 */

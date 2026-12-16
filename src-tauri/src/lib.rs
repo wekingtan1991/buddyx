@@ -129,6 +129,17 @@ define_ipc_surface![
         commands::clipboard::copy_entries_to_clipboard,
         ["request"]
     ),
+    // 票 #336：粘贴自读 OS 剪贴板（CF_HDROP）落共用管线；可用性快查供右键菜单。
+    (
+        "paste_entries_from_clipboard",
+        commands::clipboard::paste_entries_from_clipboard,
+        ["request"]
+    ),
+    (
+        "clipboard_has_files",
+        commands::clipboard::clipboard_has_files,
+        []
+    ),
     ("open_entry", commands::open::open_entry, ["request"]),
     // 票 #200：右键基础三项中的两项——复制路径写 OS 剪贴板文本，属性走
     // SHObjectProperties（独立 STA 线程）；「打开文件所在位置」是纯前端

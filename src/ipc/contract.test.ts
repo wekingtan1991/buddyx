@@ -16,6 +16,8 @@ import directoryChangeFixture from "../../src-tauri/tests/fixtures/directory_cha
 import dragInSummaryFixture from "../../src-tauri/tests/fixtures/drag_in_summary.json";
 import dropPathsRequestFixture from "../../src-tauri/tests/fixtures/drop_paths_request.json";
 import clipboardCopyOutcomeFixture from "../../src-tauri/tests/fixtures/clipboard_copy_outcome.json";
+import clipboardPasteOutcomeFixture from "../../src-tauri/tests/fixtures/clipboard_paste_outcome.json";
+import clipboardPasteRequestFixture from "../../src-tauri/tests/fixtures/clipboard_paste_request.json";
 import sourceSelectionRequestFixture from "../../src-tauri/tests/fixtures/source_selection_request.json";
 import sourceSelectionRequestRangeFixture from "../../src-tauri/tests/fixtures/source_selection_request_range.json";
 import startDragAcceptedFixture from "../../src-tauri/tests/fixtures/start_drag_accepted.json";
@@ -64,6 +66,8 @@ import {
   type AppPreferences,
   type BrowserHome,
   type ClipboardCopyOutcome,
+  type ClipboardPasteOutcome,
+  type ClipboardPasteRequest,
   type ConflictProbe,
   type CreateFolderRequest,
   type DeleteProbe,
@@ -184,6 +188,18 @@ const sampleSourceSelectionRange: SourceSelectionRequest = {
 const sampleStartDragAccepted: StartDragAccepted = { total: 2 };
 
 const sampleClipboardCopyOutcome: ClipboardCopyOutcome = { total: 2, osClipboard: true };
+
+// 票 #336：粘贴请求只带 Transaction 标识与逻辑目标，路径不出 Rust。
+const sampleClipboardPasteRequest: ClipboardPasteRequest = {
+  operationId: "op-paste-1",
+  destination: { rootId: "drive-c", segments: ["Users", "示例 用户", "Documents"] },
+};
+
+const sampleClipboardPasteOutcome: ClipboardPasteOutcome = {
+  operationId: "op-paste-1",
+  total: 2,
+  effect: "move" satisfies DragEffect,
+};
 
 // 票 #188：文件打开的两跳请求——首跳未确认，确认后带 allowExternal 重发。
 const sampleOpenEntryRequest: OpenEntryRequest = {
@@ -553,6 +569,15 @@ describe("IPC 契约镜像", () => {
 
   it("剪贴板复制回执形状与 Rust 快照一致", () => {
     expect(sampleClipboardCopyOutcome).toEqual(clipboardCopyOutcomeFixture);
+  });
+
+  it("剪贴板粘贴请求形状与 Rust 快照一致，且不含路径字段", () => {
+    expect(sampleClipboardPasteRequest).toEqual(clipboardPasteRequestFixture);
+    expect(JSON.stringify(sampleClipboardPasteRequest)).not.toContain("path");
+  });
+
+  it("剪贴板粘贴回执形状与 Rust 快照一致", () => {
+    expect(sampleClipboardPasteOutcome).toEqual(clipboardPasteOutcomeFixture);
   });
 
   it("打开请求的默认形态与 Rust 快照一致", () => {

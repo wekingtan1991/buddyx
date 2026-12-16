@@ -14,6 +14,8 @@
     "drop_paths": ["request"],
     "start_drag": ["request"],
     "copy_entries_to_clipboard": ["request"],
+    "paste_entries_from_clipboard": ["request"],
+    "clipboard_has_files": [],
     "open_entry": ["request"],
     "copy_entry_paths": ["request"],
     "show_entry_properties": ["request"],

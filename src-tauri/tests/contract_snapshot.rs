@@ -5,22 +5,22 @@
 //! 契约变更是主动决策，两步都要走。
 
 use buddyx_lib::contract::{
-    AppLanguage, AppPreferences, BrowserHome, ClipboardCopyOutcome, ConflictEntry, ConflictProbe,
-    ConflictResolution, CreateFolderRequest, DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY,
-    DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest, DensityPreference, DirListingPage,
-    DirListingRequest, DirTarget, DirectoryChange, DragDropPosition, DragEffect, DragInSummary,
-    DropPathsRequest, EntryIcon, EntryIconRequest, EntryKind, EntryPathsOutcome,
-    EntryPropertiesRequest, EntrySummary, EntryThumbnail, EntryThumbnailRequest, ExternalToolView,
-    FailureKind, FileOperationRequest, IpcError, LaunchExternalToolRequest, MAX_FILTER_LEN,
-    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
-    OpenEntryRequest, OpenOutcome, OpenOutcomeKind, OperationAccepted, OperationEntry,
-    OperationFailure, OperationKind, OperationProgress, PageRequest, PickProgramOutcome,
-    PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
-    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
-    SourceSelectionRequest, StartDragAccepted, StorageMedium, TransactionState,
-    UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, UpdateAvailability,
-    UpdateCheckResult, UpdateDownloadEvent, UpdateDownloadEventKind, UpdateFailure,
-    UpdateFailureStage, ViewModePreference, ViewRange,
+    AppLanguage, AppPreferences, BrowserHome, ClipboardCopyOutcome, ClipboardPasteOutcome,
+    ClipboardPasteRequest, ConflictEntry, ConflictProbe, ConflictResolution, CreateFolderRequest,
+    DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY, DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest,
+    DensityPreference, DirListingPage, DirListingRequest, DirTarget, DirectoryChange,
+    DragDropPosition, DragEffect, DragInSummary, DropPathsRequest, EntryIcon, EntryIconRequest,
+    EntryKind, EntryPathsOutcome, EntryPropertiesRequest, EntrySummary, EntryThumbnail,
+    EntryThumbnailRequest, ExternalToolView, FailureKind, FileOperationRequest, IpcError,
+    LaunchExternalToolRequest, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OpenEntryRequest, OpenOutcome, OpenOutcomeKind,
+    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
+    PageRequest, PickProgramOutcome, PropertiesAccepted, QuickAccessEntry, RenameRequest,
+    RestoreRename, RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES,
+    STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, SourceSelectionRequest, StartDragAccepted,
+    StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind,
+    UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent,
+    UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
@@ -41,6 +41,8 @@ const SOURCE_SELECTION_REQUEST_RANGE_FIXTURE: &str =
     include_str!("fixtures/source_selection_request_range.json");
 const START_DRAG_ACCEPTED_FIXTURE: &str = include_str!("fixtures/start_drag_accepted.json");
 const CLIPBOARD_COPY_OUTCOME_FIXTURE: &str = include_str!("fixtures/clipboard_copy_outcome.json");
+const CLIPBOARD_PASTE_REQUEST_FIXTURE: &str = include_str!("fixtures/clipboard_paste_request.json");
+const CLIPBOARD_PASTE_OUTCOME_FIXTURE: &str = include_str!("fixtures/clipboard_paste_outcome.json");
 const OPEN_ENTRY_REQUEST_FIXTURE: &str = include_str!("fixtures/open_entry_request.json");
 const OPEN_ENTRY_REQUEST_EXTERNAL_FIXTURE: &str =
     include_str!("fixtures/open_entry_request_external.json");
@@ -311,6 +313,23 @@ fn sample_clipboard_copy_outcome() -> ClipboardCopyOutcome {
     ClipboardCopyOutcome {
         total: 2,
         os_clipboard: true,
+    }
+}
+
+/// 剪贴板粘贴请求（票 #336）：只有 Transaction 标识与逻辑目标。
+fn sample_clipboard_paste_request() -> ClipboardPasteRequest {
+    ClipboardPasteRequest {
+        operation_id: "op-paste-1".to_owned(),
+        destination: sample_target(),
+    }
+}
+
+/// 剪贴板粘贴回执（票 #336）：剪切粘贴受理后回传归一效果。
+fn sample_clipboard_paste_outcome() -> ClipboardPasteOutcome {
+    ClipboardPasteOutcome {
+        operation_id: "op-paste-1".to_owned(),
+        total: 2,
+        effect: DragEffect::Move,
     }
 }
 
@@ -652,6 +671,32 @@ fn clipboard_copy_outcome_serialization_matches_snapshot() {
         &format!("{json}\n"),
         CLIPBOARD_COPY_OUTCOME_FIXTURE,
         "clipboard_copy_outcome.json",
+    );
+}
+
+#[test]
+fn clipboard_paste_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_clipboard_paste_request()).expect("请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        CLIPBOARD_PASTE_REQUEST_FIXTURE,
+        "clipboard_paste_request.json",
+    );
+    assert!(
+        !json.contains("path"),
+        "红线：粘贴请求不得携带任何路径字段（coding-standards §7）：{json}"
+    );
+}
+
+#[test]
+fn clipboard_paste_outcome_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_clipboard_paste_outcome()).expect("回执必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        CLIPBOARD_PASTE_OUTCOME_FIXTURE,
+        "clipboard_paste_outcome.json",
     );
 }
 

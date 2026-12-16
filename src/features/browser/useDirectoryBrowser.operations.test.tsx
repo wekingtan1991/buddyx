@@ -171,6 +171,151 @@ describe("浏览控制器的文件操作", () => {
     expect(client.operations[0]?.kind).toBe("move");
   });
 
+  it("OS 剪贴板有文件载荷时 Ctrl+V 优先走 paste_entries_from_clipboard（票 #336）", async () => {
+    const { client, result } = await mountBrowser();
+    client.osClipboardHasFiles = true;
+    client.clipboardPasteOutcome = { operationId: "op-paste-os", total: 2, effect: "copy" };
+    // 挂载时的初查已过，手动派发 focus 触发快查刷新；等 hasClipboard 翻真再操作。
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(result.current.hasClipboard).toBe(true);
+    });
+
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(client.pasteRequests).toHaveLength(1);
+    });
+    // 请求只带 Transaction 标识与逻辑目标，不夹带路径（coding-standards §7）。
+    const request = client.pasteRequests[0];
+    expect(request?.destination).toEqual({ rootId: "drive-c", segments: ["Users", "docs"] });
+    expect(request?.operationId).toMatch(/^paste-/);
+    expect(JSON.stringify(request)).not.toContain("C:\\");
+    // OS 载荷受理成功：不再回退应用内载荷。
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("OS 粘贴受理成功后清掉应用内旧载荷（票 #336）", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    expect(result.current.clipboardKind).toBe("copy");
+
+    // 焦点回窗口触发快查刷新，模拟「在别的程序里复制过」。
+    client.osClipboardHasFiles = true;
+    client.clipboardPasteOutcome = { operationId: "op-paste-os", total: 1, effect: "move" };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(result.current.hasClipboard).toBe(true);
+    });
+
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(client.pasteRequests).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(result.current.clipboardKind).toBe(null);
+    });
+    expect(client.operations).toHaveLength(0);
+  });
+
+  it("OS 载荷回执 total=0 时回退应用内载荷（票 #336）", async () => {
+    const { client, result } = await mountBrowser();
+    // 快查为真但后端回 total=0（载荷已失效 / 来源就是落点本身）。
+    client.osClipboardHasFiles = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(result.current.hasClipboard).toBe(true);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("c", { ctrlKey: true }));
+    });
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    act(() => {
+      result.current.onKeyDown(key("v", { ctrlKey: true }));
+    });
+
+    await waitFor(() => {
+      expect(client.pasteRequests).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(client.operations).toHaveLength(1);
+    });
+    expect(client.operations[0]?.kind).toBe("copy");
+  });
+
+  it("OS 粘贴失败时错误对用户可见且不回退（票 #336）", async () => {
+    const { client, result } = await mountBrowser();
+    client.osClipboardHasFiles = true;
+    client.failClipboardPaste = {
+      code: "IO_ERROR",
+      messageKey: "ipc.error.clipboardReadFailed",
+      params: {},
+    };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(result.current.hasClipboard).toBe(true);
+    });
+
+    act(() => {
+      result.current.navigateTo({ rootId: "drive-c", segments: ["Users", "docs"] });
+    });
+    await waitFor(() => {
+      expect(result.current.target?.segments).toEqual(["Users", "docs"]);
+    });
+
+    await act(async () => {
+      await result.current.pasteIntoCurrent().catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      expect(result.current.operationError?.messageKey).toBe("ipc.error.clipboardReadFailed");
+    });
+    expect(client.operations).toHaveLength(0);
+  });
+
   it("操作进行中按 Esc 取消，空闲时 Esc 仍清空选区", async () => {
     const { client, result } = await mountBrowser();
 

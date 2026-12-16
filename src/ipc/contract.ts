@@ -382,6 +382,34 @@ export interface ClipboardCopyOutcome {
 }
 
 /**
+ * 剪贴板粘贴请求（票 #336）：后端自读 OS 剪贴板（`CF_HDROP`）并落进既有
+ * copy/move 共用管线。
+ *
+ * 请求只含 Transaction 标识与逻辑目标，路径完全不出 Rust（coding-standards
+ * §7）；冲突策略按拖入同款固定「跳过并汇总」（票 #207），没有策略字段。
+ */
+export interface ClipboardPasteRequest {
+  /** 本次粘贴 Transaction 的标识；与复制/移动共用进度与取消队列（票 #44）。 */
+  operationId: string;
+  /** 粘贴落点；前端只传自己正在浏览的逻辑目标。 */
+  destination: DirTarget;
+}
+
+/**
+ * 剪贴板粘贴回执（票 #336）。
+ *
+ * `total = 0` 表示 OS 剪贴板没有文件内容、或全部来源就在落点目录本身
+ * （静默无事可做，前端据此回退应用内载荷）；`effect` 回传按
+ * `Preferred DropEffect` 归一后的实际效果（移动粘贴已被受理，应用内
+ * 剪切载荷应让位清空）。
+ */
+export interface ClipboardPasteOutcome {
+  operationId: string;
+  total: number;
+  effect: DragEffect;
+}
+
+/**
  * 文件打开请求（票 #188）：前端只给逻辑目标 + 一条条目，真实路径由后端
  * 解析（coding-standards §7）；目录不走本命令（前端维持导航分支）。
  *
