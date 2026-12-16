@@ -93,6 +93,32 @@ describe("浏览控制器的文件操作", () => {
     expect(result.current.clipboardKind).toBe("move");
   });
 
+  it("Ctrl+X 写 OS 剪贴板剪切声明（票 #336）", async () => {
+    const { client, result } = await mountBrowser();
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+    act(() => {
+      result.current.onKeyDown(key("x", { ctrlKey: true }));
+    });
+
+    expect(result.current.clipboardKind).toBe("move");
+    await waitFor(() => {
+      expect(client.cutRequests).toHaveLength(1);
+    });
+    // 请求与复制同形：只传源目标与条目 id，不夹带路径（coding-standards §7）。
+    const request = client.cutRequests[0];
+    expect(request?.source).toEqual({ rootId: "drive-c", segments: ["Users"] });
+    expect(request?.entries).toEqual([{ id: "file-a", name: "a.txt" }]);
+    expect(JSON.stringify(client.cutRequests)).not.toContain("C:\\");
+    // 剪切走独立命令，不串进复制请求清单。
+    expect(client.clipboardRequests).toHaveLength(0);
+  });
+
   it("Ctrl+V 只提交逻辑目标与条目 id，不夹带路径", async () => {
     const { client, result } = await mountBrowser();
 

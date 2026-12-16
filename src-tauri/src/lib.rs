@@ -129,6 +129,12 @@ define_ipc_surface![
         commands::clipboard::copy_entries_to_clipboard,
         ["request"]
     ),
+    // 票 #336：剪切写 CF_HDROP + Preferred DropEffect=MOVE，与 Explorer 互通。
+    (
+        "cut_entries_to_clipboard",
+        commands::clipboard::cut_entries_to_clipboard,
+        ["request"]
+    ),
     // 票 #336：粘贴自读 OS 剪贴板（CF_HDROP）落共用管线；可用性快查供右键菜单。
     (
         "paste_entries_from_clipboard",

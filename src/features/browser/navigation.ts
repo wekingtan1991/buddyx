@@ -355,7 +355,26 @@ export function useNavigation({
       return;
     }
     dispatchClipboard({ type: "cut", source: currentTarget, selection });
-  }, [dispatchClipboard, targetRef, stateRef]);
+    // 票 #336：应用内剪切的同时写 OS 剪贴板并声明 MOVE（Preferred DropEffect），
+    // Explorer 粘贴我们的剪切载荷会执行剪切，反之亦然。写失败不致命——应用内
+    // 剪切已生效，提示「系统剪贴板不可用」即可；选区解析失败走统一错误出口。
+    void client
+      .cutEntriesToClipboard({
+        source: currentTarget,
+        entries: selection.entries,
+        range: selection.range,
+      })
+      .then((outcome) => {
+        if (!outcome.osClipboard) {
+          reportError({
+            code: "IO_ERROR",
+            messageKey: "ipc.error.clipboardCutFailed",
+            params: {},
+          });
+        }
+      })
+      .catch(reportError);
+  }, [client, dispatchClipboard, reportError, targetRef, stateRef]);
 
   /**
    * 复制路径（票 200，Ctrl+Shift+C / 右键「复制路径」）：后端按条目 id 解析

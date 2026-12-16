@@ -19,6 +19,10 @@ pub struct ClipboardPastePlan {
 /// `Preferred DropEffect` 位标记：Explorer 的剪切声明是 `DROPEFFECT_MOVE`。
 pub const PREFERRED_DROPEFFECT_MOVE: u32 = 2;
 
+/// 复制声明的 Explorer 口径：`DROPEFFECT_COPY | DROPEFFECT_LINK`。
+/// 写入端（`ole_drag`）与读取端（`resolve_effect`）共用同一份词汇表。
+pub const PREFERRED_DROPEFFECT_COPY_LINK: u32 = 5;
+
 /// 把 `DROPEFFECT` 位图归一成拖入同款的复制 / 移动效果。
 ///
 /// 剪贴板里没有效果声明时按复制处理（Explorer 缺省口径）；`MOVE` 位与

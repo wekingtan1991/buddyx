@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use crate::contract::IpcError;
+use crate::contract::{DragEffect, IpcError};
 use crate::fs::paths;
 
 /// `DROPFILES` 结构体的大小（对齐后 20 字节）；`pFiles` 指向它之后的缓冲。
@@ -185,23 +185,56 @@ fn open_clipboard_retrying(error_key: &'static str) -> Result<(), IpcError> {
     Err(IpcError::io_error(error_key))
 }
 
-/// 把路径清单写进 OS 剪贴板（`CF_HDROP`）——`Ctrl+C` 的键盘等价拖出入口。
+/// 把路径清单写进 OS 剪贴板（`CF_HDROP` + 复制声明）——`Ctrl+C` 的键盘
+/// 等价拖出入口。
 ///
 /// 与 Explorer 同口径：复制进应用内剪贴板的同时写 OS 剪贴板，无鼠标用户
-/// `Ctrl+C` 后可在任意落点 `Ctrl+V`（票 #205 AC8）。剪贴板接管 HGLOBAL
-/// 所有权，写入失败时立即释放，绝不悬挂。
+/// `Ctrl+C` 后可在任意落点 `Ctrl+V`（票 #205 AC8），效果声明随载荷一起写
+/// （`COPY|LINK`，票 #336）。剪贴板接管 HGLOBAL 所有权，写入失败时立即
+/// 释放，绝不悬挂。
 #[cfg(windows)]
 pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
+    write_file_payload_to_clipboard(paths, DragEffect::Copy, "ipc.error.clipboardCopyFailed")
+}
+
+/// 把路径清单与 `Preferred DropEffect` 效果声明一起写进 OS 剪贴板（票 #336）。
+///
+/// `Ctrl+C` 写复制声明（Explorer 口径 `COPY|LINK`）、`Ctrl+X` 写剪切声明
+/// （`MOVE`），接收方据此决定复制还是剪切，与 Explorer 双向互通。两个格式
+/// 在同一次打开里写完（先 `CF_HDROP` 后声明）；写失败立即关剪贴板并回
+/// `error_key` 错误，绝不悬挂。
+#[cfg(windows)]
+pub fn write_file_payload_to_clipboard(
+    paths: &[PathBuf],
+    effect: DragEffect,
+    error_key: &'static str,
+) -> Result<(), IpcError> {
     use windows::Win32::System::DataExchange::CloseClipboard;
     use windows::Win32::System::Ole::CF_HDROP;
 
     let payload = encode_dropfiles(paths)?;
+    let declaration = preferred_drop_effect_bytes(effect);
     // SAFETY: 剪贴板是全局资源——打开失败立即返回；成功路径上无论写入
     // 成败都关剪贴板，绝不把全系统的剪贴板锁死。
-    open_clipboard_retrying("ipc.error.clipboardCopyFailed")?;
-    let outcome = write_after_open(&payload, CF_HDROP.0 as u32);
+    open_clipboard_retrying(error_key)?;
+    let outcome = (|| {
+        empty_after_open()?;
+        append_format_after_open(&payload, CF_HDROP.0 as u32, error_key)?;
+        // 声明写在主载荷之后：缺失时接收方按缺省复制处理，主载荷不受影响。
+        append_format_after_open(&declaration, preferred_drop_effect_format(), error_key)
+    })();
     let _ = unsafe { CloseClipboard() };
     outcome
+}
+
+/// 效果声明的 DWORD 字节（本机端序，`Preferred DropEffect` 的内存约定）。
+#[cfg(windows)]
+fn preferred_drop_effect_bytes(effect: DragEffect) -> [u8; 4] {
+    let value = match effect {
+        DragEffect::Copy => super::clipboard::PREFERRED_DROPEFFECT_COPY_LINK,
+        DragEffect::Move => super::clipboard::PREFERRED_DROPEFFECT_MOVE,
+    };
+    value.to_ne_bytes()
 }
 
 /// 把纯文本写进 OS 剪贴板（`CF_UNICODETEXT`）——「复制路径」的承载（票 #200）。
@@ -221,7 +254,13 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), IpcError> {
     wide.extend_from_slice(&[0, 0]);
     // SAFETY: 同 copy_paths_to_clipboard——打开失败立即返回，成功路径必关剪贴板。
     open_clipboard_retrying("ipc.error.clipboardCopyFailed")?;
-    let outcome = write_after_open(&wide, CF_UNICODETEXT.0 as u32);
+    let outcome = empty_after_open().and_then(|()| {
+        append_format_after_open(
+            &wide,
+            CF_UNICODETEXT.0 as u32,
+            "ipc.error.clipboardCopyFailed",
+        )
+    });
     let _ = unsafe { CloseClipboard() };
     outcome
 }
@@ -278,32 +317,50 @@ pub fn clear_clipboard() -> Result<(), IpcError> {
     outcome
 }
 
-/// 打开剪贴板之后的写入序列；独立成函数保证早退也走 CloseClipboard。
-///
-/// `format` 是目标剪贴板格式（`CF_HDROP` / `CF_UNICODETEXT`，票 #205 / #200）；
-/// 其余语义（GMEM_MOVEABLE 分配、失败释放、剪贴板接管所有权）不变。
+/// 打开剪贴板之后的清空步骤：`EmptyClipboard` 会丢弃此前挂着的所有格式，
+/// 必须先于第一个 `append_format_after_open` 调用（票 #205 / #200 / #336）。
 #[cfg(windows)]
-fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HLOCAL, LocalFree};
-    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+fn empty_after_open() -> Result<(), IpcError> {
+    use windows::Win32::System::DataExchange::EmptyClipboard;
 
-    // SAFETY: 剪贴板已由调用方打开；分配的 HGLOBAL 成功时被剪贴板接管，
-    // 失败时立即 LocalFree，绝不悬挂。
+    // SAFETY: 剪贴板已由调用方打开。
     unsafe {
         if EmptyClipboard().is_err() {
             buddyx_diag!("[buddyx][clipboard] 清空剪贴板失败");
             return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
         }
+    }
+    Ok(())
+}
+
+/// 打开剪贴板之后的单格式写入（不清空）；同一份载荷的第二个格式紧随其后
+/// 追加（票 #336：`CF_HDROP` + `Preferred DropEffect`）。
+///
+/// `error_key` 由调用方按用途给（复制 `clipboardCopyFailed`、剪切
+/// `clipboardCutFailed`）。其余语义（GMEM_MOVEABLE 分配、失败释放、剪贴板
+/// 接管所有权）不变。
+#[cfg(windows)]
+fn append_format_after_open(
+    payload: &[u8],
+    format: u32,
+    error_key: &'static str,
+) -> Result<(), IpcError> {
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HLOCAL, LocalFree};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+
+    // SAFETY: 剪贴板已由调用方打开；分配的 HGLOBAL 成功时被剪贴板接管，
+    // 失败时立即 LocalFree，绝不悬挂。
+    unsafe {
         let handle: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, payload.len()).map_err(|error| {
             buddyx_diag!("[buddyx][clipboard] 分配剪贴板内存失败：{error}");
-            IpcError::io_error("ipc.error.clipboardCopyFailed")
+            IpcError::io_error(error_key)
         })?;
         let locked = GlobalLock(handle);
         if locked.is_null() {
             let _ = LocalFree(Some(HLOCAL(handle.0)));
             buddyx_diag!("[buddyx][clipboard] 锁定剪贴板内存失败");
-            return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
+            return Err(IpcError::io_error(error_key));
         }
         std::ptr::copy_nonoverlapping(payload.as_ptr(), locked.cast(), payload.len());
         let _ = GlobalUnlock(handle);
@@ -312,7 +369,7 @@ fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
         if SetClipboardData(format, Some(HANDLE(handle.0))).is_err() {
             let _ = LocalFree(Some(HLOCAL(handle.0)));
             buddyx_diag!("[buddyx][clipboard] 写入剪贴板数据失败（format {format}）");
-            return Err(IpcError::io_error("ipc.error.clipboardCopyFailed"));
+            return Err(IpcError::io_error(error_key));
         }
         Ok(())
     }
@@ -504,6 +561,16 @@ pub fn copy_paths_to_clipboard(_paths: &[PathBuf]) -> Result<(), IpcError> {
 #[cfg(not(windows))]
 pub fn copy_text_to_clipboard(_text: &str) -> Result<(), IpcError> {
     Err(IpcError::not_implemented("ipc.error.clipboardCopyFailed"))
+}
+
+/// 非 Windows 平台没有 OS 剪贴板承载：写载荷一律报错（回执 osClipboard=false）。
+#[cfg(not(windows))]
+pub fn write_file_payload_to_clipboard(
+    _paths: &[PathBuf],
+    _effect: DragEffect,
+    error_key: &'static str,
+) -> Result<(), IpcError> {
+    Err(IpcError::not_implemented(error_key))
 }
 
 /// 非 Windows 平台没有 OS 剪贴板承载：粘贴按「无文件载荷」处理（票 #336）。
@@ -895,5 +962,37 @@ mod tests {
     fn effect_shorter_than_dword_is_no_declaration() {
         assert_eq!(parse_preferred_drop_effect(&[2, 0]), None);
         assert_eq!(parse_preferred_drop_effect(&[2, 0, 0, 0]), Some(2));
+    }
+
+    /// 票 #336 PR②：写入端的效果声明与 Explorer 同口径（复制 `COPY|LINK`，
+    /// 剪切 `MOVE`），且能被读取端原样解析回对应效果。
+    #[cfg(windows)]
+    #[test]
+    fn effect_declaration_matches_explorer_conventions() {
+        use super::super::clipboard::{PREFERRED_DROPEFFECT_COPY_LINK, PREFERRED_DROPEFFECT_MOVE};
+
+        assert_eq!(
+            preferred_drop_effect_bytes(DragEffect::Copy),
+            PREFERRED_DROPEFFECT_COPY_LINK.to_ne_bytes()
+        );
+        assert_eq!(
+            preferred_drop_effect_bytes(DragEffect::Move),
+            PREFERRED_DROPEFFECT_MOVE.to_ne_bytes()
+        );
+        // 读写闭环：写进去的声明读回来归一成同一种效果。
+        assert_eq!(
+            super::super::clipboard::resolve_effect(Some(
+                parse_preferred_drop_effect(&preferred_drop_effect_bytes(DragEffect::Move))
+                    .expect("剪切声明必须可解析")
+            )),
+            DragEffect::Move,
+        );
+        assert_eq!(
+            super::super::clipboard::resolve_effect(Some(
+                parse_preferred_drop_effect(&preferred_drop_effect_bytes(DragEffect::Copy))
+                    .expect("复制声明必须可解析")
+            )),
+            DragEffect::Copy,
+        );
     }
 }
