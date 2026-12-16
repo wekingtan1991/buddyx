@@ -277,6 +277,7 @@
       "dropEmpty": "There is nothing to drop.",
       "dragStartFailed": "Could not start the drag out. Please try again.",
       "clipboardCopyFailed": "Copied within BuddyX, but writing to the system clipboard failed.",
+      "clipboardCutFailed": "Cut within BuddyX, but writing to the system clipboard failed.",
       "clipboardReadFailed": "Failed to read the system clipboard. It may be in use by another program; please try again.",
       "clipboardSourceMissing": "Items on the clipboard no longer exist. Paste was cancelled.",
       "propertiesFailed": "Could not open the Properties dialog.",

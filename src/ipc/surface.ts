@@ -38,6 +38,8 @@ export const IPC_COMMANDS = {
   startDrag: { name: "start_drag", args: [IPC_ARGS.request] },
   /** 票 #205：源选择写 OS 剪贴板（Ctrl+C 的键盘等价拖出入口）。 */
   copyEntriesToClipboard: { name: "copy_entries_to_clipboard", args: [IPC_ARGS.request] },
+  /** 票 #336：剪切写 OS 剪贴板（CF_HDROP + Preferred DropEffect=MOVE），与 Explorer 互通。 */
+  cutEntriesToClipboard: { name: "cut_entries_to_clipboard", args: [IPC_ARGS.request] },
   /** 票 #336：粘贴自读 OS 剪贴板（CF_HDROP）落既有 copy/move 管线。 */
   pasteEntriesFromClipboard: { name: "paste_entries_from_clipboard", args: [IPC_ARGS.request] },
   /** 票 #336：OS 剪贴板是否挂着文件载荷（右键「粘贴」可用性快查）。 */

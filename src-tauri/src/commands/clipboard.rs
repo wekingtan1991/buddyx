@@ -19,20 +19,17 @@ use crate::state::AppState;
 use super::operations::launch_operation;
 use super::run_blocking;
 
-/// 把源选择写进 OS 剪贴板（`CF_HDROP`）：无鼠标用户 `Ctrl+C` 后可在
-/// Explorer / 微信等任意落点粘贴（票 #205 AC8 键盘等价拖出入口）。
+/// 源选择 → 真实路径清单（复制与剪切共用，票 #205 / #336）。
 ///
 /// 区间物化与 id 验伪都是同步 IO，放阻塞线程池；解析出的条目过期 / 被外部
 /// 改动时按既有口径报错（`entryHandleExpired` / `entryMismatch`）。
-#[tauri::command]
-pub async fn copy_entries_to_clipboard(
-    state: State<'_, AppState>,
+async fn resolve_source_paths(
+    state: &State<'_, AppState>,
     request: SourceSelectionRequest,
-) -> Result<ClipboardCopyOutcome, IpcError> {
+) -> Result<Vec<std::path::PathBuf>, IpcError> {
     request.validate()?;
-
     let listings = Arc::clone(&state.listings);
-    let paths = run_blocking(move || {
+    run_blocking(move || {
         let entries = match request.range {
             Some(range) => listings.resolve_range(&request.source, &range)?,
             None => request.entries,
@@ -46,11 +43,52 @@ pub async fn copy_entries_to_clipboard(
                 .collect::<Vec<_>>(),
         )
     })
-    .await?;
+    .await
+}
+
+/// 把源选择写进 OS 剪贴板（`CF_HDROP` + 复制声明）：无鼠标用户 `Ctrl+C` 后可在
+/// Explorer / 微信等任意落点粘贴（票 #205 AC8 键盘等价拖出入口）。
+#[tauri::command]
+pub async fn copy_entries_to_clipboard(
+    state: State<'_, AppState>,
+    request: SourceSelectionRequest,
+) -> Result<ClipboardCopyOutcome, IpcError> {
+    let paths = resolve_source_paths(&state, request).await?;
 
     let total = paths.len() as u32;
     // 写失败不致命：应用内复制已生效，`osClipboard = false` 让前端提示即可。
-    let os_clipboard = ole_drag::copy_paths_to_clipboard(&paths).is_ok();
+    let os_clipboard = ole_drag::write_file_payload_to_clipboard(
+        &paths,
+        DragEffect::Copy,
+        "ipc.error.clipboardCopyFailed",
+    )
+    .is_ok();
+    Ok(ClipboardCopyOutcome {
+        total,
+        os_clipboard,
+    })
+}
+
+/// 把源选择写进 OS 剪贴板并声明剪切（票 #336）：`Preferred DropEffect = MOVE`。
+///
+/// `Ctrl+X` 与外部程序双向互通：Explorer 粘贴我们的剪切载荷会执行剪切，
+/// 反过来我们粘贴 Explorer 的剪切载荷也按移动交付（`fs::clipboard::resolve_effect`）。
+/// 应用内剪切载荷由前端照旧记账，OS 写失败不致命（`osClipboard = false` 由
+/// 前端提示）；选区解析失败按既有口径报错可见。
+#[tauri::command]
+pub async fn cut_entries_to_clipboard(
+    state: State<'_, AppState>,
+    request: SourceSelectionRequest,
+) -> Result<ClipboardCopyOutcome, IpcError> {
+    let paths = resolve_source_paths(&state, request).await?;
+
+    let total = paths.len() as u32;
+    let os_clipboard = ole_drag::write_file_payload_to_clipboard(
+        &paths,
+        DragEffect::Move,
+        "ipc.error.clipboardCutFailed",
+    )
+    .is_ok();
     Ok(ClipboardCopyOutcome {
         total,
         os_clipboard,

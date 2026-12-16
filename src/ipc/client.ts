@@ -151,6 +151,12 @@ export interface IpcClient {
    */
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
   /**
+   * 把源选择写进 OS 剪贴板并声明剪切（票 #336）：`Preferred DropEffect = MOVE`，
+   * 与 Explorer 双向互通剪切。`osClipboard = false` 表示系统剪贴板写入失败
+   * （应用内剪切载荷不受影响）。
+   */
+  cutEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
+  /**
    * 从 OS 剪贴板粘贴文件（票 #336）：后端自读 `CF_HDROP` + `Preferred
    * DropEffect`，落既有 copy/move 管线（进度 / 取消 / 撤销与 F5 一致）。
    * `total = 0` 表示 OS 剪贴板没有文件内容、或全部来源就在落点目录本身
@@ -381,6 +387,13 @@ export const ipcClient: IpcClient = {
 
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
     return invoke<ClipboardCopyOutcome>(IPC_COMMANDS.copyEntriesToClipboard.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  cutEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
+    // 票 #336：剪切声明在 Rust 侧随 CF_HDROP 一起写；前端只传源选择。
+    return invoke<ClipboardCopyOutcome>(IPC_COMMANDS.cutEntriesToClipboard.name, {
       [IPC_ARGS.request]: request,
     });
   },

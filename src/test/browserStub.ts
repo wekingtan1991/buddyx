@@ -567,6 +567,22 @@ export class StubIpcClient implements IpcClient {
     });
   }
 
+  /** 票 #336：剪切请求记录；与复制分开记，供断言两个入口互不串线。 */
+  readonly cutRequests: SourceSelectionRequest[] = [];
+
+  cutEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome> {
+    this.cutRequests.push(request);
+    if (this.failClipboard) {
+      return Promise.reject(
+        Object.assign(new Error(this.failClipboard.messageKey), this.failClipboard),
+      );
+    }
+    return Promise.resolve({
+      total: selectionSize(request),
+      osClipboard: this.osClipboardSucceeds,
+    });
+  }
+
   /** 票 #200：复制路径请求记录，供断言请求体不带路径、回执只有条目名。 */
   readonly pathRequests: SourceSelectionRequest[] = [];
   /** 票 #200：属性请求记录，供断言只传单条目 + 逻辑目标。 */
