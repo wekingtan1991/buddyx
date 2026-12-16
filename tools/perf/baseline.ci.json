@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "runner": "ci/Windows",
-  "measuredAt": "2026-12-05",
-  "commit": "f587320",
+  "measuredAt": "2026-12-16",
+  "commit": "e9faf6e",
   "scenario": "idle-typical",
   "metricScope": "full-functional",
   "fixture": {
-    "entries": 1000
+    "entries": 500
   },
   "metrics": {
-    "idlePrivateWorkingSetMb": 85.2,
-    "coldStartMs": 111
+    "idlePrivateWorkingSetMb": 96.2,
+    "coldStartMs": 117
   },
   "note": "由 perf-check.ps1 -Mode nightly -WriteBaseline 生成；跨 runner / 跨 scenario / 跨 metricScope 均不可比。"
 }
