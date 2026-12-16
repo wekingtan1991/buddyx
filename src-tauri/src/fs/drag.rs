@@ -197,7 +197,7 @@ impl DragPathRegistry {
                 source: entry.path,
             });
         }
-        reject_destination_inside_dropped_dirs(destination, &source_dirs)?;
+        reject_destination_inside_dirs(destination, &source_dirs)?;
         Ok(resolved)
     }
 
@@ -272,10 +272,10 @@ fn expired(index: usize) -> IpcError {
 
 /// 物理子树防线：落点落在任一拖入目录之内（含相等）时整单拒绝。
 ///
-/// 拖入的源是任意外部路径、不在逻辑目标体系里，只能走物理包含检查；
-/// canonicalize 只出现在这道防线上（与 `operations` 同口径），绝不扩散到
-/// 路径拼装链路。
-fn reject_destination_inside_dropped_dirs(
+/// 拖入与剪贴板粘贴（票 #336）的源都是任意外部路径、不在逻辑目标体系里，
+/// 只能走物理包含检查；canonicalize 只出现在这道防线上（与 `operations`
+/// 同口径），绝不扩散到路径拼装链路。
+pub(crate) fn reject_destination_inside_dirs(
     destination: &Path,
     source_dirs: &[PathBuf],
 ) -> Result<(), IpcError> {

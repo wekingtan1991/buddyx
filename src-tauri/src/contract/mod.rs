@@ -701,6 +701,42 @@ pub struct ClipboardCopyOutcome {
     pub os_clipboard: bool,
 }
 
+/// 剪贴板粘贴请求（票 #336）：后端自读 OS 剪贴板（`CF_HDROP`）并落进既有
+/// copy/move 共用管线。
+///
+/// 请求只含 Transaction 标识与逻辑目标，路径完全不出 Rust（coding-standards
+/// §7）；冲突策略按拖入同款固定「跳过并汇总」（票 #207），没有策略字段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardPasteRequest {
+    /// 本次粘贴 Transaction 的标识；与复制/移动共用进度与取消队列（票 #44）。
+    pub operation_id: String,
+    /// 粘贴落点；前端只传自己正在浏览的逻辑目标。
+    pub destination: DirTarget,
+}
+
+impl ClipboardPasteRequest {
+    /// 校验请求只含合法 Transaction 标识与逻辑目标。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_target(&self.destination)?;
+        validate_operation_id(&self.operation_id)
+    }
+}
+
+/// 剪贴板粘贴回执（票 #336）。
+///
+/// `total = 0` 表示 OS 剪贴板没有文件内容、或全部来源就在落点目录本身
+/// （静默无事可做，前端据此回退应用内载荷）；`effect` 回传按
+/// `Preferred DropEffect` 归一后的实际效果（移动粘贴已被受理，应用内
+/// 剪切载荷应让位清空）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardPasteOutcome {
+    pub operation_id: String,
+    pub total: u32,
+    pub effect: DragEffect,
+}
+
 /// 文件打开请求（票 #188）：前端只给 `DirTarget` + 一条 `OperationEntry`，
 /// 真实路径由后端解析（coding-standards §7）；目录不走本命令（前端维持导航分支）。
 ///
@@ -2135,6 +2171,34 @@ mod tests {
             expired_target.validate().is_err(),
             "落点目标走 DirTarget 校验"
         );
+    }
+
+    #[test]
+    fn clipboard_paste_request_validates_target_and_operation_id() {
+        let valid = ClipboardPasteRequest {
+            operation_id: "op-paste-1".to_owned(),
+            destination: sample_target(),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        let empty_id = ClipboardPasteRequest {
+            operation_id: String::new(),
+            ..valid.clone()
+        };
+        assert_eq!(
+            empty_id.validate().map_err(|err| err.message_key),
+            Err("ipc.error.operationIdInvalid".to_owned()),
+            "空 Transaction 标识必须拒绝"
+        );
+
+        let bad_target = ClipboardPasteRequest {
+            destination: DirTarget {
+                root_id: String::new(),
+                segments: Vec::new(),
+            },
+            ..valid
+        };
+        assert!(bad_target.validate().is_err(), "落点目标走 DirTarget 校验");
     }
 
     #[test]

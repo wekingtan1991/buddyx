@@ -98,6 +98,12 @@ export function useDirectoryBrowserController(
   }, [showHidden, dispatchTabs]);
   const [bootNonce, setBootNonce] = useState(0);
   const [clipboard, setClipboard] = useState(initialClipboardState);
+  /**
+   * OS 剪贴板是否挂着文件载荷（票 #336）：驱动右键「粘贴」的可用性。
+   * 只有 focus 时机能可靠刷新（复制多半发生在别的程序里）；粘贴以它为
+   * 线索决定先试 OS 剪贴板还是直接走应用内载荷，回执才是权威。
+   */
+  const [osClipboardHasFiles, setOsClipboardHasFiles] = useState(false);
   /** 暂存架（票 #119）：窗口级共享、会话内有效；投递复用既有 copy/move。 */
   const [shelf, setShelf] = useState(initialShelfState);
   /**
@@ -124,6 +130,7 @@ export function useDirectoryBrowserController(
   // 剪贴板与选区用 ref 同步最新值：连续按键在同一渲染批次里发生时，
   // 事件闭包拿到的 state 可能还是上一帧，粘贴必须读到刚写入的剪贴板。
   const clipboardRef = useRef(clipboard);
+  const osClipboardHasFilesRef = useRef(osClipboardHasFiles);
   const shelfRef = useRef(shelf);
   const stateRef = useRef(state);
   const targetRef = useRef(target);
@@ -162,6 +169,32 @@ export function useDirectoryBrowserController(
     stateRef.current = state;
     targetRef.current = target;
   }, [state, target]);
+
+  // OS 剪贴板快查（票 #336）：挂载时查一次，之后靠窗口 focus 刷新——
+  // 用户去别的程序复制再点回来必然触发 focus。快查失败静默降级：
+  // 可用性只是线索，真正粘贴失败还有错误横幅兜底。
+  useEffect(() => {
+    let alive = true;
+    const syncOsClipboard = () => {
+      client
+        .clipboardHasFiles()
+        .then((hasFiles) => {
+          if (alive) {
+            osClipboardHasFilesRef.current = hasFiles;
+            setOsClipboardHasFiles(hasFiles);
+          }
+        })
+        .catch(() => {
+          // 快查失败不打扰用户：菜单按旧值渲染，粘贴本身另有兜底。
+        });
+    };
+    syncOsClipboard();
+    window.addEventListener("focus", syncOsClipboard);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", syncOsClipboard);
+    };
+  }, [client]);
 
   const dispatch = useCallback((action: BrowserAction) => {
     dispatchTabs({ type: "browser", action });
@@ -311,9 +344,33 @@ export function useDirectoryBrowserController(
   const { dragOverTabId } = useDragIn({ client, tabsStateRef, reportError, operationIdRef });
 
   const pasteIntoCurrent = useCallback(async () => {
-    const payload = clipboardRef.current.payload;
     const currentTargetValue = targetRef.current;
-    if (!payload || !currentTargetValue) {
+    if (!currentTargetValue) {
+      return;
+    }
+    // 票 #336：OS 剪贴板优先——Explorer（或本应用 Ctrl+C 的 OS 写入）挂着的
+    // CF_HDROP 都能粘进当前目录，后端落同一条 copy/move 管线。OS 没挂文件
+    // （回执 total=0，含同目录静默回绝）时回退应用内载荷，两路互不拦截。
+    if (osClipboardHasFilesRef.current) {
+      operationIdRef.current += 1;
+      const operationId = `paste-${Date.now()}-${operationIdRef.current}`;
+      try {
+        const outcome = await client.pasteEntriesFromClipboard({
+          operationId,
+          destination: currentTargetValue,
+        });
+        if (outcome.total > 0) {
+          // OS 载荷已消费：应用内若还挂着旧内容一并清掉，保持「粘贴即消费」。
+          dispatchClipboard({ type: "clear" });
+          return;
+        }
+      } catch (error: unknown) {
+        reportError(error);
+        return;
+      }
+    }
+    const payload = clipboardRef.current.payload;
+    if (!payload) {
       return;
     }
     if (clipboardMatchesTarget(payload, currentTargetValue)) {
@@ -326,7 +383,7 @@ export function useDirectoryBrowserController(
       { entries: payload.entries, range: payload.range ?? null },
       true,
     );
-  }, [submitTransfer, targetRef]);
+  }, [client, dispatchClipboard, operationIdRef, reportError, submitTransfer, targetRef]);
 
   /**
    * 把活动栏当前选区加入暂存架（票 #119）。
@@ -547,7 +604,8 @@ export function useDirectoryBrowserController(
     applyDefaultSort: navigation.applyDefaultSort,
     tabs: panesResult.tabs,
     activeTabId: activeId,
-    hasClipboard: clipboard.payload !== null,
+    // 票 #336：应用内载荷或 OS 剪贴板任一有内容即可粘贴。
+    hasClipboard: clipboard.payload !== null || osClipboardHasFiles,
     clipboardKind: clipboard.payload?.kind ?? null,
     operation: currentOperation,
     operations: operationViews,

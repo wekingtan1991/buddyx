@@ -7,6 +7,8 @@ import type {
   AppPreferences,
   BrowserHome,
   ClipboardCopyOutcome,
+  ClipboardPasteOutcome,
+  ClipboardPasteRequest,
   ConflictProbe,
   CreateFolderRequest,
   DeleteProbe,
@@ -148,6 +150,15 @@ export interface IpcClient {
    * `osClipboard = false` 表示系统剪贴板写入失败（应用内复制不受影响）。
    */
   copyEntriesToClipboard(request: SourceSelectionRequest): Promise<ClipboardCopyOutcome>;
+  /**
+   * 从 OS 剪贴板粘贴文件（票 #336）：后端自读 `CF_HDROP` + `Preferred
+   * DropEffect`，落既有 copy/move 管线（进度 / 取消 / 撤销与 F5 一致）。
+   * `total = 0` 表示 OS 剪贴板没有文件内容、或全部来源就在落点目录本身
+   * （前端据此回退应用内载荷）。
+   */
+  pasteEntriesFromClipboard(request: ClipboardPasteRequest): Promise<ClipboardPasteOutcome>;
+  /** OS 剪贴板是否挂着文件载荷（票 #336）：右键「粘贴」可用性快查。 */
+  clipboardHasFiles(): Promise<boolean>;
   /**
    * 外部拖入落盘（票 #206/#225）：句柄在 Rust 反查回真实路径后走既有复制/
    * 移动管线，进度 / 取消 / 撤销与 F5 完全一致；同名冲突固定「跳过并汇总」，
@@ -372,6 +383,18 @@ export const ipcClient: IpcClient = {
     return invoke<ClipboardCopyOutcome>(IPC_COMMANDS.copyEntriesToClipboard.name, {
       [IPC_ARGS.request]: request,
     });
+  },
+
+  pasteEntriesFromClipboard(request: ClipboardPasteRequest): Promise<ClipboardPasteOutcome> {
+    // 票 #336：路径反解、效果归一与落盘全在 Rust；前端只给 Transaction 与落点。
+    return invoke<ClipboardPasteOutcome>(IPC_COMMANDS.pasteEntriesFromClipboard.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  clipboardHasFiles(): Promise<boolean> {
+    // 票 #336：无参只读快查；失败由后端按 false 处理。
+    return invoke<boolean>(IPC_COMMANDS.clipboardHasFiles.name);
   },
 
   openEntry(request: OpenEntryRequest): Promise<OpenOutcome> {

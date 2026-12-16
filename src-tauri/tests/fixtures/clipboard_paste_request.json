@@ -1,0 +1,11 @@
+{
+  "operationId": "op-paste-1",
+  "destination": {
+    "rootId": "drive-c",
+    "segments": [
+      "Users",
+      "示例 用户",
+      "Documents"
+    ]
+  }
+}

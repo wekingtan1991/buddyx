@@ -17,6 +17,23 @@ use crate::fs::paths;
 /// `DROPFILES` 结构体的大小（对齐后 20 字节）；`pFiles` 指向它之后的缓冲。
 const DROPFILES_HEADER_SIZE: usize = 20;
 
+/// 打开剪贴板的重试次数（含首次，票 #336 顺带项）。
+const OPEN_CLIPBOARD_ATTEMPTS: u32 = 3;
+/// 每次重试前的退避时长：剪贴板占用通常是毫秒级的瞬态，短退避足够。
+const OPEN_CLIPBOARD_BACKOFF_MS: u64 = 10;
+
+/// OS 剪贴板里的文件载荷（票 #336）。
+///
+/// `paths` 是 `CF_HDROP` 解析出的真实路径，只在 Rust 层流转（§7）；
+/// `preferred_effect` 是 Explorer 同款的 `Preferred DropEffect` 位图，
+/// 没有声明时为 `None`（按复制处理，`fs::clipboard::resolve_effect` 归一）。
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardFilePayload {
+    pub paths: Vec<PathBuf>,
+    pub preferred_effect: Option<u32>,
+}
+
 /// 把路径清单编码成 `CF_HDROP` 载荷：`DROPFILES` 头 + 双 NUL 结尾的宽字符列表。
 ///
 /// 路径按 `paths::verbose_path` 的口径编码——短路径保持原样，超过传统
@@ -139,6 +156,35 @@ unsafe fn run_drag_loop(paths: &[PathBuf]) {
     }
 }
 
+/// 打开剪贴板的短退避重试（票 #336 顺带项）。
+///
+/// 剪贴板是全系统单例：别的进程正在读写（Explorer 刷新、剪贴板历史）时
+/// `OpenClipboard` 瞬态失败。单次失败即报错会把瞬态占用变成「复制失败」，
+/// 这里按短退避重试少量次数后再报可见错误。`error_key` 由调用方按用途给
+/// （写路径 `clipboardCopyFailed`、读路径 `clipboardReadFailed`）。
+///
+/// 返回 `Ok(())` 时调用方必须配对 `CloseClipboard`（无论后续成败）。
+#[cfg(windows)]
+fn open_clipboard_retrying(error_key: &'static str) -> Result<(), IpcError> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::OpenClipboard;
+
+    for attempt in 0..OPEN_CLIPBOARD_ATTEMPTS {
+        // SAFETY: OpenClipboard 只碰全系统剪贴板；失败退避后重试，成功路径
+        // 由调用方配对 CloseClipboard。
+        if unsafe { OpenClipboard(Some(HWND::default())) }.is_ok() {
+            return Ok(());
+        }
+        if attempt + 1 < OPEN_CLIPBOARD_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(OPEN_CLIPBOARD_BACKOFF_MS));
+        }
+    }
+    buddyx_diag!(
+        "[buddyx][clipboard] 打开剪贴板连续失败 {OPEN_CLIPBOARD_ATTEMPTS} 次（可能是其他进程占用）"
+    );
+    Err(IpcError::io_error(error_key))
+}
+
 /// 把路径清单写进 OS 剪贴板（`CF_HDROP`）——`Ctrl+C` 的键盘等价拖出入口。
 ///
 /// 与 Explorer 同口径：复制进应用内剪贴板的同时写 OS 剪贴板，无鼠标用户
@@ -146,22 +192,16 @@ unsafe fn run_drag_loop(paths: &[PathBuf]) {
 /// 所有权，写入失败时立即释放，绝不悬挂。
 #[cfg(windows)]
 pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    use windows::Win32::System::DataExchange::CloseClipboard;
     use windows::Win32::System::Ole::CF_HDROP;
 
     let payload = encode_dropfiles(paths)?;
     // SAFETY: 剪贴板是全局资源——打开失败立即返回；成功路径上无论写入
     // 成败都关剪贴板，绝不把全系统的剪贴板锁死。
-    unsafe {
-        OpenClipboard(Some(HWND::default())).map_err(|error| {
-            buddyx_diag!("[buddyx][clipboard] 打开剪贴板失败：{error}");
-            IpcError::io_error("ipc.error.clipboardCopyFailed")
-        })?;
-        let outcome = write_after_open(&payload, CF_HDROP.0 as u32);
-        let _ = CloseClipboard();
-        outcome
-    }
+    open_clipboard_retrying("ipc.error.clipboardCopyFailed")?;
+    let outcome = write_after_open(&payload, CF_HDROP.0 as u32);
+    let _ = unsafe { CloseClipboard() };
+    outcome
 }
 
 /// 把纯文本写进 OS 剪贴板（`CF_UNICODETEXT`）——「复制路径」的承载（票 #200）。
@@ -170,8 +210,7 @@ pub fn copy_paths_to_clipboard(paths: &[PathBuf]) -> Result<(), IpcError> {
 /// 调用方按行拼接（行序 = 列表当前排序），本函数只管编码与写入。
 #[cfg(windows)]
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), IpcError> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    use windows::Win32::System::DataExchange::CloseClipboard;
     use windows::Win32::System::Ole::CF_UNICODETEXT;
 
     // UTF-16LE + 结尾 NUL：CF_UNICODETEXT 的内存约定。
@@ -180,15 +219,63 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), IpcError> {
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
     wide.extend_from_slice(&[0, 0]);
-    unsafe {
-        OpenClipboard(Some(HWND::default())).map_err(|error| {
-            buddyx_diag!("[buddyx][clipboard] 打开剪贴板失败：{error}");
-            IpcError::io_error("ipc.error.clipboardCopyFailed")
-        })?;
-        let outcome = write_after_open(&wide, CF_UNICODETEXT.0 as u32);
-        let _ = CloseClipboard();
-        outcome
+    // SAFETY: 同 copy_paths_to_clipboard——打开失败立即返回，成功路径必关剪贴板。
+    open_clipboard_retrying("ipc.error.clipboardCopyFailed")?;
+    let outcome = write_after_open(&wide, CF_UNICODETEXT.0 as u32);
+    let _ = unsafe { CloseClipboard() };
+    outcome
+}
+
+/// 读取 OS 剪贴板里的文件载荷（票 #336）：`CF_HDROP` 路径清单 +
+/// `Preferred DropEffect` 效果声明。
+///
+/// 没有文件内容（文本 / 图片剪贴板）返回 `Ok(None)`，前端据此回退应用内
+/// 载荷；解析失败同样按 `None` 处理——粘贴无事可做，绝不拿半截载荷动手。
+/// 读取走阻塞语义：命令层放阻塞线程池调用。
+#[cfg(windows)]
+pub fn read_file_payload() -> Result<Option<ClipboardFilePayload>, IpcError> {
+    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    use windows::Win32::System::Ole::CF_HDROP;
+
+    // 可用性快查不需要打开剪贴板；无文件载荷直接返回，不开锁。
+    let available = unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok();
+    if !available {
+        return Ok(None);
     }
+
+    open_clipboard_retrying("ipc.error.clipboardReadFailed")?;
+    let outcome = read_after_open();
+    unsafe { close_clipboard_once() };
+    outcome
+}
+
+/// 剪贴板里是否挂着文件载荷（票 #336）：右键「粘贴」按钮的可用性依据。
+///
+/// 只做格式可用性快查（不需要打开剪贴板），不读内容。
+#[cfg(windows)]
+pub fn clipboard_has_file_payload() -> bool {
+    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    use windows::Win32::System::Ole::CF_HDROP;
+
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok()
+}
+
+/// 清空 OS 剪贴板（票 #336）：剪切粘贴受理时消费掉剪切声明。
+///
+/// Explorer 同口径：剪切的文件被粘贴走之后剪贴板不再有效，重复 `Ctrl+V`
+/// 静默无事可做。失败不致命（剪切本身照常落盘），由调用方决定是否在意。
+#[cfg(windows)]
+pub fn clear_clipboard() -> Result<(), IpcError> {
+    use windows::Win32::System::DataExchange::EmptyClipboard;
+
+    open_clipboard_retrying("ipc.error.clipboardReadFailed")?;
+    // SAFETY: 剪贴板已由 open_clipboard_retrying 打开；无论清空成败都关锁。
+    let outcome = unsafe { EmptyClipboard() }.map_err(|error| {
+        buddyx_diag!("[buddyx][clipboard] 清空剪贴板失败：{error}");
+        IpcError::io_error("ipc.error.clipboardReadFailed")
+    });
+    unsafe { close_clipboard_once() };
+    outcome
 }
 
 /// 打开剪贴板之后的写入序列；独立成函数保证早退也走 CloseClipboard。
@@ -231,6 +318,179 @@ fn write_after_open(payload: &[u8], format: u32) -> Result<(), IpcError> {
     }
 }
 
+/// 关闭剪贴板的单一出口：所有读 / 清路径共用，绝不漏关。
+#[cfg(windows)]
+unsafe fn close_clipboard_once() {
+    use windows::Win32::System::DataExchange::CloseClipboard;
+    // SAFETY: 仅当本线程已打开剪贴板时由调用方触达；CloseClipboard 无失败语义需要处理。
+    let _ = unsafe { CloseClipboard() };
+}
+
+/// 剪贴板已打开后的读取序列（票 #336）：`CF_HDROP` + `Preferred DropEffect`。
+///
+/// 任何一步拿不到数据（竞争清空 / 形状异常）都按「没有文件载荷」返回
+/// `Ok(None)`——粘贴无事可做，绝不拿半截载荷动手。
+#[cfg(windows)]
+fn read_after_open() -> Result<Option<ClipboardFilePayload>, IpcError> {
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    use windows::Win32::System::Ole::CF_HDROP;
+
+    // SAFETY: 剪贴板已由调用方打开；GetClipboardData 只借出句柄（所有权仍在
+    // 剪贴板），字节读取走 global_bytes 的配对 GlobalLock / GlobalUnlock。
+    unsafe {
+        let Ok(hdrop) = GetClipboardData(CF_HDROP.0 as u32) else {
+            // 可用性检查通过但取数失败（另一进程恰好清空等）：按无载荷处理。
+            return Ok(None);
+        };
+        let Some(paths) = parse_dropfiles_payload(&global_bytes(hdrop)) else {
+            return Ok(None);
+        };
+        let preferred_effect = GetClipboardData(preferred_drop_effect_format())
+            .ok()
+            .and_then(|handle| parse_preferred_drop_effect(&global_bytes(handle)));
+        Ok(Some(ClipboardFilePayload {
+            paths,
+            preferred_effect,
+        }))
+    }
+}
+
+/// 借读一个剪贴板 HGLOBAL 的完整字节（票 #336）。
+///
+/// 句柄所有权仍在剪贴板：只 GlobalLock / GlobalUnlock 配对借读，绝不释放。
+#[cfg(windows)]
+fn global_bytes(handle: windows::Win32::Foundation::HANDLE) -> Vec<u8> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+    // SAFETY: 句柄来自 GetClipboardData；GlobalSize 给出边界，锁定失败或
+    // 零长度都按空载荷处理，解锁无论成败都执行。
+    unsafe {
+        let hglobal = HGLOBAL(handle.0);
+        let size = GlobalSize(hglobal);
+        if size == 0 {
+            return Vec::new();
+        }
+        let locked = GlobalLock(hglobal);
+        if locked.is_null() {
+            return Vec::new();
+        }
+        let bytes = std::slice::from_raw_parts(locked.cast::<u8>(), size).to_vec();
+        let _ = GlobalUnlock(hglobal);
+        bytes
+    }
+}
+
+/// `Preferred DropEffect` 的注册格式 id（Shell 约定名，进程内稳定）。
+#[cfg(windows)]
+fn preferred_drop_effect_format() -> u32 {
+    use std::sync::OnceLock;
+
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::core::w;
+
+    static FORMAT: OnceLock<u32> = OnceLock::new();
+    *FORMAT.get_or_init(|| {
+        // SAFETY: RegisterClipboardFormatW 只做名字 → id 的进程级注册；失败
+        // 返回 0，后续按「没有效果声明」处理（GetClipboardData(0) 恒失败）。
+        unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
+    })
+}
+
+/// 解析 `CF_HDROP` 载荷为路径清单（纯函数，与 Win32 读取分离以便单测）。
+///
+/// `DROPFILES` 头里 `pFiles` 给出清单偏移、`fWide` 决定宽字符 / ANSI 编码；
+/// 每条路径以单 NUL 结尾、整份清单以双 NUL 收尾。任何形状异常（头部越界、
+/// 清单为空）都返回 `None`——调用方按「没有可用载荷」处理。
+pub fn parse_dropfiles_payload(bytes: &[u8]) -> Option<Vec<PathBuf>> {
+    if bytes.len() < DROPFILES_HEADER_SIZE {
+        return None;
+    }
+    let offset = u32::from_ne_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let f_wide = u32::from_ne_bytes(bytes[16..20].try_into().ok()?) == 1;
+    if offset < DROPFILES_HEADER_SIZE || offset > bytes.len() {
+        return None;
+    }
+    let list = &bytes[offset..];
+    let text = if f_wide {
+        let units: Vec<u16> = list
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_ne_bytes(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf16_lossy(&decode_ansi_units(list))
+    };
+    // split('\0') + 过滤空段同时消化了「条目间单 NUL + 清单尾双 NUL」；
+    // 尾部 NUL 缺失的残缺清单也能取到已解析条目，不为求全弃用。
+    let paths: Vec<PathBuf> = text
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if paths.is_empty() { None } else { Some(paths) }
+}
+
+/// 把 `Preferred DropEffect` 的 4 字节 DWORD 读成效果位图；形状不符返回 `None`。
+pub fn parse_preferred_drop_effect(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    Some(u32::from_ne_bytes(bytes[0..4].try_into().ok()?))
+}
+
+/// ANSI 编码的 `CF_HDROP` 清单按系统代码页展开成 UTF-16 单元（票 #336）。
+///
+/// 现代应用（含 Explorer）一律写 `fWide=1` 的宽字符清单；ANSI 分支只为极老
+/// 的写入方兜底，转换失败按空清单处理——宁可粘贴无事可做，也不拿乱码名
+/// 落盘（coding-standards §6 数据安全）。
+#[cfg(windows)]
+fn decode_ansi_units(bytes: &[u8]) -> Vec<u16> {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    // SAFETY: MultiByteToWideChar 只读取给定缓冲区；两段调用（先量后转）都
+    // 传本函数刚构造的切片指针，长度匹配。
+    unsafe {
+        let required = MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        );
+        if required <= 0 {
+            buddyx_diag!("[buddyx][clipboard] ANSI 路径清单按系统代码页解码失败，按无载荷处理");
+            return Vec::new();
+        }
+        let mut units = vec![0u16; required as usize];
+        let written = MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            units.as_mut_ptr(),
+            required,
+        );
+        if written <= 0 {
+            return Vec::new();
+        }
+        units.truncate(written as usize);
+        units
+    }
+}
+
+/// 非 Windows 平台没有 ANSI 代码页语义；UTF-8 lossy 仅用于测试可编译。
+#[cfg(not(windows))]
+fn decode_ansi_units(bytes: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(bytes).encode_utf16().collect()
+}
+
 #[cfg(not(windows))]
 pub fn launch_external_drag(_paths: Vec<PathBuf>) -> Result<(), IpcError> {
     Err(IpcError::not_implemented("ipc.error.dragStartFailed"))
@@ -244,6 +504,28 @@ pub fn copy_paths_to_clipboard(_paths: &[PathBuf]) -> Result<(), IpcError> {
 #[cfg(not(windows))]
 pub fn copy_text_to_clipboard(_text: &str) -> Result<(), IpcError> {
     Err(IpcError::not_implemented("ipc.error.clipboardCopyFailed"))
+}
+
+/// 非 Windows 平台没有 OS 剪贴板承载：粘贴按「无文件载荷」处理（票 #336）。
+#[cfg(not(windows))]
+pub fn read_file_payload() -> Result<Option<ClipboardFilePayload>, IpcError> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+pub struct ClipboardFilePayload {
+    pub paths: Vec<PathBuf>,
+    pub preferred_effect: Option<u32>,
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_has_file_payload() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn clear_clipboard() -> Result<(), IpcError> {
+    Err(IpcError::not_implemented("ipc.error.clipboardReadFailed"))
 }
 
 // ---------------------------------------------------------------------------
@@ -544,5 +826,74 @@ mod tests {
             units.starts_with(&prefix),
             "长 UNC 必须用 \\\\?\\UNC\\ 形态，直接套 \\\\?\\ 会拼出非法路径"
         );
+    }
+
+    /// 票 #336：`encode_dropfiles` 的产物必须能被 `parse_dropfiles_payload`
+    /// 完整还原——写与读共用同一编码口径（与 Explorer 交换的双向通道）。
+    #[test]
+    fn parses_back_what_encode_dropfiles_wrote() {
+        let paths = vec![
+            PathBuf::from(r"C:\示例 目录\报告.txt"),
+            PathBuf::from(r"D:\data\项目 😀.pdf"),
+        ];
+        let bytes = encode_dropfiles(&paths).expect("编码必须成功");
+        let parsed = parse_dropfiles_payload(&bytes).expect("自身载荷必须可解析");
+        assert_eq!(parsed, paths, "解析结果必须与写入路径一致");
+    }
+
+    /// 票 #336：ANSI 分支（`fWide=0`）按清单约定解析；ASCII 在任何系统代码
+    /// 页下都逐字节对应，适合做跨环境单测。
+    #[test]
+    fn parses_ansi_payload() {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(&20u32.to_ne_bytes()); // pFiles
+        bytes.extend_from_slice(&0i32.to_ne_bytes()); // pt.x
+        bytes.extend_from_slice(&0i32.to_ne_bytes()); // pt.y
+        bytes.extend_from_slice(&0u32.to_ne_bytes()); // fNC
+        bytes.extend_from_slice(&0u32.to_ne_bytes()); // fWide = 0（ANSI）
+        bytes.extend_from_slice(b"C:\\a\\b.txt\0C:\\a\\c.txt\0\0");
+
+        let parsed = parse_dropfiles_payload(&bytes).expect("ANSI 清单必须可解析");
+        assert_eq!(
+            parsed,
+            vec![PathBuf::from(r"C:\a\b.txt"), PathBuf::from(r"C:\a\c.txt")]
+        );
+    }
+
+    /// 票 #336：头部越界 / 清单为空的形状异常一律按「无可用载荷」处理，
+    /// 绝不拿半截载荷动手。
+    #[test]
+    fn rejects_malformed_payloads() {
+        assert_eq!(parse_dropfiles_payload(&[0u8; 12]), None, "短于头部必须拒");
+        assert_eq!(
+            parse_dropfiles_payload(&[0u8; 20]),
+            None,
+            "pFiles=0 越界必须拒"
+        );
+
+        let mut huge_offset = vec![0u8; 20];
+        huge_offset[0..4].copy_from_slice(&9999u32.to_ne_bytes());
+        assert_eq!(
+            parse_dropfiles_payload(&huge_offset),
+            None,
+            "偏移越界必须拒"
+        );
+
+        let mut empty_list = vec![0u8; 20];
+        empty_list[0..4].copy_from_slice(&20u32.to_ne_bytes());
+        empty_list[16..20].copy_from_slice(&1u32.to_ne_bytes());
+        empty_list.extend_from_slice(&[0, 0]); // 双 NUL 空清单
+        assert_eq!(
+            parse_dropfiles_payload(&empty_list),
+            None,
+            "空清单必须按无载荷"
+        );
+    }
+
+    /// 票 #336：效果位图不足 4 字节时按无声明处理。
+    #[test]
+    fn effect_shorter_than_dword_is_no_declaration() {
+        assert_eq!(parse_preferred_drop_effect(&[2, 0]), None);
+        assert_eq!(parse_preferred_drop_effect(&[2, 0, 0, 0]), Some(2));
     }
 }

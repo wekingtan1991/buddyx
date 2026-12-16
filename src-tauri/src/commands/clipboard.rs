@@ -1,5 +1,5 @@
-//! OS 剪贴板承载（票 #205 / #200）：应用内复制同步写 `CF_HDROP`，「复制
-//! 路径」同步写 `CF_UNICODETEXT` 文本。
+//! OS 剪贴板承载（票 #205 / #200 / #336）：应用内复制同步写 `CF_HDROP`，
+//! 「复制路径」同步写 `CF_UNICODETEXT` 文本；粘贴自读 OS 剪贴板落共用管线。
 //!
 //! `Ctrl+C` 走既有应用内剪贴板逻辑的同时调用本命令；OS 剪贴板写入失败不致命
 //! （回执 `osClipboard = false` 由前端提示），解析失败（条目过期 / 被外部改动）
@@ -7,12 +7,16 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, State, Window};
 
-use crate::contract::{ClipboardCopyOutcome, EntryPathsOutcome, IpcError, SourceSelectionRequest};
-use crate::fs::ole_drag;
+use crate::contract::{
+    ClipboardCopyOutcome, ClipboardPasteOutcome, ClipboardPasteRequest, DragEffect,
+    EntryPathsOutcome, IpcError, OperationKind, SourceSelectionRequest,
+};
+use crate::fs::{clipboard as fs_clipboard, ole_drag};
 use crate::state::AppState;
 
+use super::operations::launch_operation;
 use super::run_blocking;
 
 /// 把源选择写进 OS 剪贴板（`CF_HDROP`）：无鼠标用户 `Ctrl+C` 后可在
@@ -90,4 +94,85 @@ pub async fn copy_entry_paths(
         os_clipboard,
         names,
     })
+}
+
+/// 从 OS 剪贴板粘贴文件（票 #336）：读 `CF_HDROP` + `Preferred DropEffect`
+/// 后落进与 F5 / 拖入完全一致的 copy/move 共用管线。
+///
+/// 冲突固定「跳过并汇总」（票 #207）；OS 剪贴板没有文件内容、或全部来源就
+/// 在落点目录本身时回执 `total = 0`（前端据此回退应用内载荷，#347 再补
+/// 同目录「复制副本」）。剪切粘贴受理即清空 OS 剪贴板——Explorer 同口径：
+/// 剪切的文件贴走后剪贴板失效，重复 `Ctrl+V` 静默无事可做。
+#[tauri::command]
+pub async fn paste_entries_from_clipboard(
+    window: Window,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: State<'_, crate::settings::SettingsService>,
+    request: ClipboardPasteRequest,
+) -> Result<ClipboardPasteOutcome, IpcError> {
+    request.validate()?;
+    let window_label = window.label().to_owned();
+    let operation_id = request.operation_id.clone();
+
+    // 剪贴板读取 + 逐条 stat 都是同步 IO，放阻塞线程池不占异步调度（§3.3）。
+    let plan = run_blocking(move || {
+        let destination_root = crate::fs::roots::resolve_target(&request.destination)?;
+        let Some(payload) = ole_drag::read_file_payload()? else {
+            return Ok(None);
+        };
+        let effect = fs_clipboard::resolve_effect(payload.preferred_effect);
+        fs_clipboard::resolve_paste(&payload.paths, &destination_root, effect)
+    })
+    .await?;
+
+    let Some(plan) = plan else {
+        return Ok(ClipboardPasteOutcome {
+            operation_id,
+            total: 0,
+            effect: DragEffect::Copy,
+        });
+    };
+    let effect = if plan.kind == OperationKind::Move {
+        DragEffect::Move
+    } else {
+        DragEffect::Copy
+    };
+    let total = u32::try_from(plan.entries.len()).unwrap_or(u32::MAX);
+
+    // 剪切即消费：清空失败不致命——剪切照常落盘，最坏是重复 `Ctrl+V` 对已
+    // 搬走的源报「源已不存在」，与 Explorer 的失效语义方向一致。
+    if plan.kind == OperationKind::Move {
+        let _ = ole_drag::clear_clipboard();
+    }
+
+    launch_operation(
+        app,
+        Arc::clone(&state.operations),
+        Arc::clone(&state.undo),
+        Arc::clone(&state.staging),
+        Arc::clone(&state.scheduler),
+        window_label,
+        operation_id.clone(),
+        plan.kind,
+        plan.entries,
+        crate::contract::ConflictPolicy::default(),
+        true,
+        settings.get().parallel_copy,
+    )?;
+
+    Ok(ClipboardPasteOutcome {
+        operation_id,
+        total,
+        effect,
+    })
+}
+
+/// OS 剪贴板当前是否挂着文件载荷（票 #336）：右键「粘贴」项的可用性依据。
+///
+/// 只做格式可用性快查（不需要打开剪贴板、不读内容），失败按 false 处理——
+/// 按钮宁缺勿滥。
+#[tauri::command]
+pub fn clipboard_has_files() -> Result<bool, IpcError> {
+    Ok(ole_drag::clipboard_has_file_payload())
 }

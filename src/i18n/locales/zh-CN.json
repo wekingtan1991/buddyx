@@ -277,6 +277,8 @@
       "dropEmpty": "没有可落盘的项目。",
       "dragStartFailed": "对外拖出未能启动，请重试。",
       "clipboardCopyFailed": "应用内复制已生效，但写系统剪贴板失败。",
+      "clipboardReadFailed": "读取系统剪贴板失败，可能被其他程序占用，请重试。",
+      "clipboardSourceMissing": "剪贴板里的项目已不存在，粘贴已取消。",
       "propertiesFailed": "无法打开属性对话框。",
       "openTargetRejected": "已拒绝打开该目标：仅允许 http/https 链接。",
       "openFailed": "打开失败（系统返回码 {{code}}）。",

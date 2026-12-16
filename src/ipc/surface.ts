@@ -38,6 +38,10 @@ export const IPC_COMMANDS = {
   startDrag: { name: "start_drag", args: [IPC_ARGS.request] },
   /** 票 #205：源选择写 OS 剪贴板（Ctrl+C 的键盘等价拖出入口）。 */
   copyEntriesToClipboard: { name: "copy_entries_to_clipboard", args: [IPC_ARGS.request] },
+  /** 票 #336：粘贴自读 OS 剪贴板（CF_HDROP）落既有 copy/move 管线。 */
+  pasteEntriesFromClipboard: { name: "paste_entries_from_clipboard", args: [IPC_ARGS.request] },
+  /** 票 #336：OS 剪贴板是否挂着文件载荷（右键「粘贴」可用性快查）。 */
+  clipboardHasFiles: { name: "clipboard_has_files", args: [] },
   /** 票 #188：文件打开——双击 / Enter / 右键「打开」共用，目录不走本命令。 */
   openEntry: { name: "open_entry", args: [IPC_ARGS.request] },
   /** 票 #200：复制路径——后端解析真实路径写 OS 剪贴板文本，回执只有条目名。 */
