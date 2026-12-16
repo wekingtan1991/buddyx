@@ -145,10 +145,10 @@ const HELP = [
   "用法：node tools/ui-e2e/harness.mjs [选项]",
   "  --artifacts <dir>       trace / 截图 / session.json / result.json 输出目录",
   "  --result-json <path>    json reporter 落盘路径",
-  "  --fixture <dir>         覆盖 typical-1000 夹具路径",
+  "  --fixture <dir>         覆盖 typical-500 夹具路径",
   "  --build                 强制重新构建 CDP 测试二进制（默认复用 manifest）",
   "  --build-port <number>   重建时偏好端口；被占则自动另挑，跳过 9222",
-  "  --fps <gate|observe|off>  1000 项滚动帧率探针（票 #245）。gate=本地硬门禁",
+  "  --fps <gate|observe|off>  500 项滚动帧率探针（票 #245；夹具 ≤500 见票 #363）。gate=本地硬门禁",
   "                          （预算=刷新周期+1ms 自适应，p95 超标判红，pnpm perf:fps）；",
   "                          observe=只出报告不判红（CI 观测 job）；off=不跑（默认）",
   "  --shuffle               用例顺序随机打乱（票 #173 隔离验收：乱序仍绿=互不污染）",
@@ -336,21 +336,21 @@ function stopSession() {
 async function smokeTypicalRows(page, sessionInfo) {
   // 票 #173 隔离：前置导航复位，不依赖上一个用例留下的视图。
   await navigateToFixtureFirst(page, sessionInfo);
-  // 夹具名进面包屑：先确认打开的是 typical-1000，再确认虚拟列表真的渲染了行。
+  // 夹具名进面包屑：先确认打开的是 typical-500，再确认虚拟列表真的渲染了行。
   const location = page.locator('[aria-current="location"]').first();
-  await expect(location).toHaveText(/typical-1000/, { timeout: 15000 });
+  await expect(location).toHaveText(/typical-500/, { timeout: 15000 });
   const listbox = page.locator('[role="listbox"]').first();
   await expect(listbox).toBeVisible({ timeout: 15000 });
   await expect
     .poll(() => listbox.locator('[role="option"][data-entry-index]').count(), {
       timeout: 15000,
-      message: "typical-1000 夹具未渲染出列表行",
+      message: "typical-500 夹具未渲染出列表行",
     })
     .toBeGreaterThan(0);
 }
 
 async function smokeWheelScroll(page, sessionInfo) {
-  // 票 #173 隔离：前置导航复位，保证起点是 1000 项夹具而不是任何用例留下的目录。
+  // 票 #173 隔离：前置导航复位，保证起点是 500 项夹具而不是任何用例留下的目录。
   await navigateToFixtureFirst(page, sessionInfo);
   const listbox = page.locator('[role="listbox"]').first();
   await expect(listbox).toBeVisible({ timeout: 15000 });
@@ -370,7 +370,7 @@ async function smokeWheelScroll(page, sessionInfo) {
 }
 
 async function smokeKeyboard(page, sessionInfo) {
-  // 票 #173 隔离：前置导航复位（键盘断言只在有 1000 项可聚焦行的夹具里做）。
+  // 票 #173 隔离：前置导航复位（键盘断言只在有 500 项可聚焦行的夹具里做）。
   await navigateToFixtureFirst(page, sessionInfo);
   const listbox = page.locator('[role="listbox"]').first();
   await listbox.focus();
@@ -1111,11 +1111,12 @@ async function smokeFilterBackend(page, sessionInfo) {
 /**
  * 票 #173 spec ③：10 万项夹具下 DOM role=option 数有界（分页窗口红线，@local）。
  *
- * BUDDYX_PERF_LARGE_DIR 是 perf-check.ps1 的 large 档环境变量（new-fixture.ps1
- * 生成 large-100000）。环境未配置时用例 skip——CI 没有 10 万项夹具，本地配了才跑。
- * 断言：导航到大目录后 role=option 总数不超过 MAX_PAGE_SIZE——「前端只持可见
- * 窗口」的可观察判据（ADR-0005；typical 夹具同断言由 typical-1000-rows 隐含覆盖，
- * 在 CI 可跑）。
+ * BUDDYX_PERF_LARGE_DIR 由 owner 手动供给（perf:check:large 与 new-fixture large
+ * 生成档已退役，票 #363 / ADR-0008 §9.5；规模探针用 `new-fixture.ps1 -Profile
+ * custom -Count 100000` 现做现删）。环境未配置时用例 skip——CI 没有 10 万项
+ * 夹具，本地配了才跑。断言：导航到大目录后 role=option 总数不超过 MAX_PAGE_SIZE
+ * ——「前端只持可见窗口」的可观察判据（ADR-0005；typical 夹具同断言由
+ * typical-500-rows 隐含覆盖，在 CI 可跑）。
  */
 async function smokeLargeDirOptionsBounded(page, sessionInfo) {
   const largeDir = process.env.BUDDYX_PERF_LARGE_DIR;
@@ -1454,7 +1455,7 @@ async function smokeDeleteRecycleUndo(page, sessionInfo) {
 // 全程不发 Ctrl+R：出现与消失只能来自后端监听（红线「监听只声明 DirTarget」，
 // 前端不自扫；若 watch 断了本用例必红）。
 // 首跑 CI 实证后的加固：在隔离小目录（2 个锚点文件）里做，而不是夹具根——
-// 虚拟列表只渲染可见窗口，1000 项夹具里新文件的行按排序落在窗口外，根本
+// 虚拟列表只渲染可见窗口，500 项夹具里新文件的行按排序落在窗口外，根本
 // 不进 DOM；隔离目录行数少，锚点行与新行必在窗口内。
 async function smokeWatchRealtime(page, sessionInfo) {
   const fixtureDir = resolve(sessionInfo.fixture);
@@ -1559,7 +1560,7 @@ async function smokeErrorStates(page, sessionInfo) {
     await expect(location).toBeVisible({ timeout: 5000, message: "退出编辑态后面包屑未恢复" });
     await expect
       .poll(() => location.textContent(), { timeout: 5000, message: "错误提交后面包屑不应变化" })
-      .toContain("typical-1000");
+      .toContain("typical-500");
 
     // (b) 权限拒绝目录：导航可进（路径是真实目录），枚举失败 → loadFailed + ErrorBanner
     icacls(deniedDir, ["/deny", "*S-1-1-0:(OI)(CI)(RD)"]);
@@ -1897,7 +1898,7 @@ async function smokeColumnsView(page, sessionInfo) {
 }
 
 const SMOKES = [
-  { name: "typical-1000-rows", run: smokeTypicalRows },
+  { name: "typical-500-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
@@ -1913,13 +1914,13 @@ const SMOKES = [
   { name: "large-dir-options-bounded", run: smokeLargeDirOptionsBounded },
 ];
 
-const FPS_CHECK_NAME = "fps-scroll-1000";
+const FPS_CHECK_NAME = "fps-scroll-500";
 
 /**
  * 票 #279：观测本体与 smoke 判读分离。
  *
  * 观测 job 的职责是产出帧率数据，不是给 smoke 当门禁。旧实现用 checks.some(fail)
- * 一刀切——fps-scroll-1000 已 pass、只因 pane-drag 在组合时序下失败就 exit=1，
+ * 一刀切——fps-scroll-500 已 pass、只因 pane-drag 在组合时序下失败就 exit=1，
  * 观测数据形同虚设。分离口径：
  * - observe：退出码只看观测本体是否产出可信数据；smoke 失败聚合进 verdict.smoke，
  *   写 WARN 留痕但不判红（#264/#265 已覆盖 smoke 单独运行形态，组合残留另案）。

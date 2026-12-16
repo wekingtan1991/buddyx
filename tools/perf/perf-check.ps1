@@ -10,15 +10,13 @@
 
     应用用 `--open <夹具目录>` 启动（票 #72）——量的是真实目录，不是空窗口。
 
-    两个场景：
-      idle  —— 典型目录（1000 项，≤130MB，预警 120MB）；夹具缺失时就地生成到 LOCALAPPDATA
-      large —— 10 万项目录（≤150MB 架构硬上限）；夹具必须显式给（生成要 1–3 分钟）
+    场景（票 #363 / ADR-0008 §9.5 起，门禁规模模拟夹具一律 ≤500）：
+      idle —— 典型目录（500 项，≤130MB，预警 120MB）；夹具缺失时就地生成到 LOCALAPPDATA。
+              10 万项 large 场景已彻底退役（`perf:check:large` 同废）；确需规模探针用
+              new-fixture.ps1 -Profile custom -Count N 现做现删，不走本脚本。
 
-    两套口径（票 #129）：
-      core-paginated —— 核心分页架构，带 `--no-entry-icons`，图标/缩略图取图关闭。
-                        local / nightly 的 large 场景用它守 150MB、拦全量过 IPC 形态。
-      full-functional —— 图标开启。typical 场景与 ci 模式保持原样；large 的实测数字
-                         只作观测/预警，不作为 required check 判据。
+    口径：full-functional（图标开启）为本脚本唯一产出口径；metricScope / entryIconsEnabled
+    字段保留以维持结果 JSON schema 稳定（历史报告与旧基线的口径拆分留痕见 ADR-0007）。
 
     三种模式：
       local   —— 本地固定环境硬门禁（release 构建）
@@ -39,21 +37,15 @@
     退出码：0 通过 / 1 超阈值 / 2 测量失败（多实例、窗口超时、进程找不到、锁屏、
             进程树组成异常、采样不稳定）/ 3 场景或夹具不可用。
 
-.PARAMETER Scenario
-    idle（默认）= 典型目录；large = 10 万项目录。
-
 .PARAMETER FixturePath
-    本次要打开的夹具目录。缺省按场景取环境变量 BUDDYX_PERF_TYPICAL_DIR /
-    BUDDYX_PERF_LARGE_DIR；idle 两者都没有时就地生成 1000 项夹具（CI 免准备）。
+    本次要打开的夹具目录。缺省取环境变量 BUDDYX_PERF_TYPICAL_DIR；没有时就地生成
+    500 项夹具（CI 免准备）。
 
 .PARAMETER MinEntries
-    夹具条目数下限，防止误指一个空目录把预算「测」过去。缺省 idle=100 / large=50000。
+    夹具条目数下限，防止误指一个空目录把预算「测」过去。缺省 100。
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local
-
-.EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local -Scenario large -FixturePath D:\perf-fixture-100k
 #>
 [CmdletBinding()]
 param(
@@ -63,9 +55,6 @@ param(
     [string]$ExePath,
 
     [int]$IdleSeconds = 10,
-
-    [ValidateSet("idle", "large")]
-    [string]$Scenario = "idle",
 
     [string]$FixturePath,
 
@@ -99,12 +88,10 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $identifier = "com.buddyx.app"
 
 # 场景名进结果 JSON 与基线：夹具/口径一变，旧基线就不能再用来判回归。
-$scenarioName = if ($Scenario -eq "large") { "large-100k" } else { "idle-typical" }
-# 只有 large 的 local / nightly 走核心分页口径；typical 与 ci 的启动参数保持原样。
-$usesCoreScope = ($Scenario -eq "large" -and ($Mode -eq "local" -or $Mode -eq "nightly"))
-$metricScope = if ($usesCoreScope) { "core-paginated" } else { "full-functional" }
-$defaultMinEntries = if ($Scenario -eq "large") { 50000 } else { 100 }
-if ($MinEntries -lt 0) { $MinEntries = $defaultMinEntries }
+# large 场景退役（票 #363 / ADR-0008 §9.5）：本脚本只产出 idle-typical / full-functional。
+$scenarioName = "idle-typical"
+$metricScope = "full-functional"
+if ($MinEntries -lt 0) { $MinEntries = 100 }
 
 function Resolve-FixturePath {
     # #135：本函数的返回流只允许出现「一个字符串路径」。Write-Output 的进度文本、
@@ -112,25 +99,18 @@ function Resolve-FixturePath {
     # 后面 ('"{0}"' -f $fixture) 只取首元素 → --open 收到 NOTE 文本 → 应用静默回退
     # 默认首页（runner 主目录），典型门禁从此量的是错目录。
     [OutputType([string])]
-    param([string]$CurrentScenario)
+    param()
 
     if ($FixturePath) { return $FixturePath }
 
-    $envName = if ($CurrentScenario -eq "large") { "BUDDYX_PERF_LARGE_DIR" } else { "BUDDYX_PERF_TYPICAL_DIR" }
-    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    $fromEnv = [Environment]::GetEnvironmentVariable("BUDDYX_PERF_TYPICAL_DIR")
     if ($fromEnv) { return $fromEnv }
 
-    if ($CurrentScenario -eq "large") {
-        Write-Output "ERROR: large 场景需要 10 万项夹具，脚本不替你造（1–3 分钟、几百 MB 磁盘）。"
-        Write-Output "       指定 -FixturePath <目录>，或设环境变量 $envName"
-        Write-Output "       造夹具：powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile large -Path <目录>"
-        exit 3
-    }
-
-    # 典型夹具只有 1000 项：缺省就地生成并复用，CI 上不必额外准备。
-    # 掺少量图片与 exe，避免「缩略图/图标」类预算在纯空文件上测（#54 口径）。
+    # 典型夹具 500 项（票 #363 / ADR-0008 §9.5，门禁夹具 ≤500）：缺省就地生成并复用，
+    # CI 上不必额外准备。掺少量图片与 exe，避免「缩略图/图标」类预算在纯空文件上测（#54 口径）。
+    # 旧 typical-1000 缓存目录不再被引用，可手动删除（不自动清，防误删他人数据）。
     $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
-    $cache = Join-Path $base "BuddyX\perf-fixtures\typical-1000"
+    $cache = Join-Path $base "BuddyX\perf-fixtures\typical-500"
     if (-not (Test-Path -LiteralPath $cache)) {
         # Write-Host / Write-Warning 走信息流，不进返回值（#122 同类修法）。
         Write-Host "NOTE: 典型夹具不存在，就地生成：$cache"
@@ -169,7 +149,7 @@ function Get-OpenArgumentFromCommandLine {
 }
 
 # ---- 夹具：路径与规模都得可信，否则「测过了」只是自欺 ----
-$fixture = Assert-FixturePathString -Value (Resolve-FixturePath -CurrentScenario $Scenario)
+$fixture = Assert-FixturePathString -Value (Resolve-FixturePath)
 if ($null -eq $fixture) {
     Write-Output "ERROR: 夹具路径解析未返回单个字符串（测量失败，exit 2）。"
     Write-Output "       这是 #135 的返回流污染守卫：宁可判测量失败，也不把 NOTE 文本当 --open 参数。"
@@ -181,7 +161,7 @@ if (-not (Test-Path -LiteralPath $fixture)) {
 }
 $fixtureEntries = @(Get-ChildItem -LiteralPath $fixture -Force -ErrorAction SilentlyContinue).Count
 if ($fixtureEntries -lt $MinEntries) {
-    Write-Output "ERROR: 夹具只有 $fixtureEntries 项，低于 $Scenario 场景下限 $MinEntries，测出来的数字没有意义。"
+    Write-Output "ERROR: 夹具只有 $fixtureEntries 项，低于下限 $MinEntries，测出来的数字没有意义。"
     exit 3
 }
 
@@ -207,15 +187,15 @@ $currentRunner = if ($env:GITHUB_ACTIONS -eq "true") { "ci/$($env:RUNNER_OS)" } 
 
 # 本地固定环境硬门禁（ADR-0005 / ADR-0006）；CI 只做宽松冒烟，硬门禁永远以 local 为准
 # 典型目录 130MB：实测 121.2 / 115.6 / 114.8，最大 121.2 + 7% 余量（ADR-0006 重设，原 110MB
-# 从未在真实目录上量过）。10 万项仍是 150MB 架构硬上限，两者不共用数字。
+# 从未在真实目录上量过）。注意：130/150/200/260 现均为「观测阈值」而非验收线（ADR-0008
+# §2.4 / §9）——large 场景的 150/260 分支已随其退役删除（票 #363 / §9.5）。
 $idleThreshold = switch ($Mode) {
-    "local" { if ($Scenario -eq "large") { 150.0 } else { 130.0 } }
-    "ci" { if ($Scenario -eq "large") { 260.0 } else { 200.0 } }
+    "local" { 130.0 }
+    "ci" { 200.0 }
     default { $null }
 }
 # 预警线：只打 WARN、不判失败，防止贴着阈值的缓慢长胖长期隐形（ADR-0006）。
-# 只给典型目录设：10 万项那 4–7MB 余量已经由 #62 盯着，再叠一层预警只会变噪声。
-$idleWarnThreshold = if ($Mode -eq "local" -and $Scenario -ne "large") { 120.0 } else { $null }
+$idleWarnThreshold = if ($Mode -eq "local") { 120.0 } else { $null }
 $coldThreshold = switch ($Mode) {
     "local" { 1500 }
     "ci" { 5000 }
@@ -450,6 +430,8 @@ function Get-PercentChange {
 
 # #135：基线可比性判定抽成纯函数，自测脚本按 AST 抽取它。旧基线「只记 NOTE 不判失败」
 # 让相对判定自建基线以来从未生效：这里明确返回一组不可比原因，nightly 据此判失败。
+# 夹具条目数守卫（票 #363 / ADR-0008 §2.2+§9.5）：typical-1000 → typical-500 后，同
+# scenario 名也换了规模，仅靠 scenario 字符串抓不住——条目数不符同样判不可比。
 function Get-BaselineIncomparableReasons {
     param(
         $Baseline,
@@ -458,7 +440,8 @@ function Get-BaselineIncomparableReasons {
         [string]$CurrentScope,
         [string]$MeasuredAt,
         [datetime]$Now,
-        [int]$MaxAgeDays
+        [int]$MaxAgeDays,
+        [int]$CurrentFixtureEntries = -1
     )
 
     $reasons = New-Object System.Collections.ArrayList
@@ -475,6 +458,19 @@ function Get-BaselineIncomparableReasons {
     if ($bScenario -ne $CurrentScenario) { [void]$reasons.Add("scenario 不符（基线 $bScenario / 当前 $CurrentScenario）") }
     if ($bScope -ne $CurrentScope) { [void]$reasons.Add("口径不符（基线 $bScope / 当前 $CurrentScope）") }
     if ($bRunner -ne $CurrentRunner) { [void]$reasons.Add("runner 不符（基线 $bRunner / 当前 $CurrentRunner）") }
+
+    # StrictMode 下不能直接取不存在的属性，先经 PSObject.Properties 判存在。
+    $bEntries = $null
+    if ($null -ne $Baseline.PSObject.Properties["fixture"]) {
+        $fixtureProp = $Baseline.fixture
+        if ($null -ne $fixtureProp -and $null -ne $fixtureProp.PSObject.Properties["entries"]) { $bEntries = [int]$fixtureProp.entries }
+    }
+    if ($null -eq $bEntries) {
+        [void]$reasons.Add("基线缺少夹具条目数（fixture.entries），无法确认可比")
+    }
+    elseif ($CurrentFixtureEntries -ge 0 -and $bEntries -ne $CurrentFixtureEntries) {
+        [void]$reasons.Add("夹具条目数不符（基线 $bEntries / 当前 $CurrentFixtureEntries）")
+    }
 
     # 超期检查：measuredAt 只有日期，按当天零点算；缺字段 / 无法解析同样不可比。
     $ageDays = $null
@@ -513,9 +509,7 @@ Stop-BuddyX
 
 # 参数是用户输入，和地址栏同一性质：应用自己解析与校验，脚本只负责把它传进去。
 # 路径可能含空格，必须带引号；Start-Process 会把数组按空格拼接。
-# core-paginated 口径额外关掉图标请求（票 #129），不触碰 IPC 命令或 DTO。
 $launchArgs = @("--open", ('"{0}"' -f $fixture))
-if ($usesCoreScope) { $launchArgs += "--no-entry-icons" }
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $proc = Start-Process -FilePath $ExePath -ArgumentList $launchArgs -PassThru
@@ -718,7 +712,8 @@ if ($Mode -eq "nightly") {
     # 口径定义（同 runner / scenario / metricScope 才可比）仍按 ADR-0007，不改。
     $incomparable = @(Get-BaselineIncomparableReasons -Baseline $baseline `
         -CurrentRunner $currentRunner -CurrentScenario $scenarioName -CurrentScope $metricScope `
-        -MeasuredAt $baselineMeasuredAt -Now (Get-Date) -MaxAgeDays $BaselineMaxAgeDays)
+        -MeasuredAt $baselineMeasuredAt -Now (Get-Date) -MaxAgeDays $BaselineMaxAgeDays `
+        -CurrentFixtureEntries $fixtureEntries)
     $comparable = ($incomparable.Count -eq 0 -and $hasBaselineMetrics)
 
     $idleDelta = $null
@@ -796,7 +791,7 @@ $result = [ordered]@{
     mode                    = $Mode
     scenario                = $scenarioName
     metricScope             = $metricScope
-    entryIconsEnabled       = (-not $usesCoreScope)
+    entryIconsEnabled       = $true
     launchArgs              = @($launchArgs)
     exePath                 = $ExePath
     fixture                 = $fixture
@@ -819,7 +814,7 @@ $result = [ordered]@{
 
 Write-Output ""
 Write-Output "===== BuddyX perf ($Mode / $scenarioName / $metricScope) ====="
-Write-Output ("图标              : {0}（口径 {1}）" -f $(if ($usesCoreScope) { "关闭" } else { "开启" }), $metricScope)
+Write-Output ("图标              : 开启（口径 {0}；core-paginated 随 large 场景退役，票 #363）" -f $metricScope)
 Write-Output ("夹具              : {0}（{1} 项）" -f $fixture, $fixtureEntries)
 Write-Output ("冷启动            : {0} ms" -f $coldStartMs)
 Write-Output ("空闲专用工作集    : {0} MB  (原始顺序采样: {1})" -f $idleMb, (@($samples) -join " / "))

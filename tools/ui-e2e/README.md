@@ -23,8 +23,8 @@ Tauri 2.13 / wry 0.58 无条件用 COM 选项覆盖该 env，env 方案实证不
 
 - 解锁、窗口可见的前台会话（ADR-0006：锁屏下 WebView2 不加载页面，数字与截图无效）。
 - 已 `pnpm install`；首次运行 harness 会自动构建测试二进制（约数分钟，含 tauri 编译）。
-- WebView2 运行时；典型夹具缺省就地生成到 `%LOCALAPPDATA%\BuddyX\perf-fixtures\typical-1000`
-  （与 perf-check 同一份，1000 项），也可用 `--fixture` 指定。
+- WebView2 运行时；典型夹具缺省就地生成到 `%LOCALAPPDATA%\BuddyX\perf-fixtures\typical-500`
+  （与 perf-check 同一份，500 项，门禁夹具 ≤500 见票 #363），也可用 `--fixture` 指定。
 - Playwright 只用来连接 CDP，不需要 `playwright install` 下载浏览器。
 
 ## 运行
@@ -34,7 +34,7 @@ pnpm test:ui                       # 复用 manifest 的测试二进制；产物
 pnpm test:ui:build                 # 只重建测试二进制（挑空闲端口、跳过 9222）
 pnpm test:ui -- --build            # 强制重建后再跑
 pnpm test:ui -- --build-port 9333  # 重建时偏好端口；被占则自动另挑
-pnpm test:ui -- --fixture D:\fixtures\typical-1000
+pnpm test:ui -- --fixture D:\fixtures\typical-500
 pnpm test:ui -- --shuffle --repeat 2   # 乱序两轮隔离验收（票 #173）
 pnpm test:ui -- --retry 1          # 失败用例原位重试一次；转绿记 flaky（票 #174）
 node tools/ui-e2e/ci-ticket.mjs --self-test   # flake 判定链路自检（不触网络）
@@ -44,11 +44,12 @@ pnpm test:ui:verify                # 契约自检：不启应用，任意环境�
 其他选项：`--artifacts <dir>`、`--result-json <path>`、`--help`。
 端口由构建期烘焙，运行时不接受 `--port` 覆盖（避免连错实例）。
 
-@local 用例（`large-dir-options-bounded`）需先备好 10 万项夹具并配环境：
+@local 用例（`large-dir-options-bounded`）需先备好 10 万项夹具并配环境（large 生成档
+已退役，票 #363；规模探针用 custom 档现做现删，跑完即删）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 `
-  -Profile large -Path "$env:LOCALAPPDATA\BuddyX\perf-fixtures\large-100000"
+  -Profile custom -Count 100000 -Path "$env:LOCALAPPDATA\BuddyX\perf-fixtures\large-100000"
 $env:BUDDYX_PERF_LARGE_DIR = "$env:LOCALAPPDATA\BuddyX\perf-fixtures\large-100000"
 pnpm test:ui
 ```
@@ -67,7 +68,7 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
 
 ## 十三条 smoke（#173 红线机器断言；#175 P0 场景扩面）
 
-1. `typical-1000-rows`：面包屑指向 `typical-1000`，虚拟列表渲染出 `[role="option"]`。
+1. `typical-500-rows`：面包屑指向 `typical-500`，虚拟列表渲染出 `[role="option"]`。
 2. `wheel-scroll-viewport`：真实滚轮滚动后，视口首行的 `data-entry-index` 更新。
 3. `cdp-key-navigation`：`Input.dispatchKeyEvent` 发真 ArrowDown，
    `[role="listbox"]` 的 `aria-activedescendant` 跟随变化。
@@ -105,7 +106,7 @@ functional 档固定 8 个顶层条目，不接受 `-Count/-Images/-Executables`
 10. `watch-realtime-appears-disappears`：在隔离小目录（2 个锚点文件）里 Node fs
     建文件 → 行自动出现、删文件 → 行自动消失；全程不发 Ctrl+R——出现/消失只能
     来自后端监听（红线「监听只声明 DirTarget」），watch 断了本用例必红。不在
-    夹具根做：虚拟列表只渲染可见窗口，1000 项里新文件的行按排序落在窗口外。
+    夹具根做：虚拟列表只渲染可见窗口，500 项里新文件的行按排序落在窗口外。
 11. `error-state-denied-and-missing`：不存在目录 → 地址栏行内 `role=alert`
     （不发生导航、面包屑不动）；拒读目录（用例内 `icacls /deny` RD，finally
     `/reset` 复位）→ 整页 `[data-status="loadFailed"]` + 顶部 ErrorBanner。

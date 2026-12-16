@@ -4,36 +4,37 @@
     生成性能门禁的固定夹具目录（票 #72 / ADR-0005）。
 
 .DESCRIPTION
-    两档夹具，夹具不入库，路径由参数给：
+    两档夹具，夹具不入库，路径由参数给（门禁规模模拟夹具一律 ≤500，票 #363 /
+    ADR-0008 §9.5）：
 
-    typical —— 1000 项，模拟「典型目录」，供 idle 场景的 ≤130MB 判定（预警 120MB）
-    large   —— 10 万项，供「10 万项 ≤150MB」硬上限判定
+    typical —— 500 项，模拟「典型目录」，供 idle 场景的 ≤130MB 判定（预警 120MB）
+               与 ui-e2e / fps 门禁共用
+    custom  —— 显式给 -Count 自造任意规模（10 万项 large 生成档已退役；确需规模
+               探针用本档现做现删，禁止留给门禁当常驻夹具）
     functional —— 结构形状夹具（票 #173）：嵌套 / unicode / 只读 / 隐藏 / junction /
                   权限拒绝子目录，固定 8 个顶层条目，不接受 -Count/-Images/-Executables
 
     -Images / -Executables 从总条目数里划出一部分，换成真实 PNG（System.Drawing
     生成）与真实可执行文件（从 System32 复制）：缩略图与图标不能拿空目录测
-    （#54 口径）。划完之后总条目数仍等于 -Count，10 万项就是 10 万项。
-
-    生成 10 万空文件在 NTFS 上约 1–3 分钟；掺图片会明显变慢。
+    （#54 口径）。划完之后总条目数仍等于 -Count。
 
     -Force 会递归删除目标目录（#135 安全护栏）：目标必须是 perf 夹具命名白名单
     内的路径，且不得是盘符根 / 系统目录 / 仓库根；同时必须显式加 -ConfirmForce
     才真删。缺省不带 -Force 时只在空目录里生成，行为不变。
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile large -Path D:\perf-fixture-100k -Images 300 -Executables 50
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile typical -Path D:\perf-fixture-1k
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile typical -Path D:\perf-fixture-1k
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile custom -Count 100000 -Path D:\perf-fixture-100k -Images 300 -Executables 50
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$Path,
 
-    # typical / large 自动给条目数；custom 必须显式给 -Count；functional 固定结构
-    [ValidateSet("typical", "large", "custom", "functional")]
+    # typical 自动给条目数；custom 必须显式给 -Count；functional 固定结构
+    [ValidateSet("typical", "custom", "functional")]
     [string]$Profile = "custom",
 
     [int]$Count = 0,
@@ -61,8 +62,8 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 # perf 夹具路径白名单（末段目录名）：只有名字落在白名单里的目录才允许 -Force 递归删除。
 # 参照 clean-test-trash.ps1 的命名锚定：宁可拦错让人工加白名单，不可宽泛匹配误删用户数据。
 $script:FixtureNamePatterns = @(
-    '^typical-\d+$',              # 典型夹具：typical-1000
-    '^large-\d+$',                # 10 万项夹具：large-100000
+    '^typical-\d+$',              # 典型夹具：typical-500（票 #363 起 ≤500）
+    '^large-\d+$',                # 遗留 large-* 夹具仅作 -Force 清理放行（生成档已退役，票 #363）
     '^functional-\d+$',           # 结构形状夹具（票 #173）：functional-1
     '^buddyx-perf-\d+-\d+$',      # 撤销性能夹具（与 clean-test-trash 同源）
     '^buddyx-perf-staging-\d+$',
@@ -169,7 +170,7 @@ function New-FunctionalStructure {
 }
 
 if ($Profile -eq "functional") {
-    # 固定结构档：数量由结构决定（8 个顶层条目），不接受数量参数，防止误当 typical/large 用。
+    # 固定结构档：数量由结构决定（8 个顶层条目），不接受数量参数，防止误当 typical 用。
     if ($Count -gt 0 -or $Images -gt 0 -or $Executables -gt 0) {
         Write-Output "ERROR: -Profile functional 是固定结构夹具（8 个顶层条目），不接受 -Count / -Images / -Executables"
         exit 1
@@ -178,8 +179,7 @@ if ($Profile -eq "functional") {
 }
 elseif ($Count -le 0) {
     $Count = switch ($Profile) {
-        "typical" { 1000 }
-        "large" { 100000 }
+        "typical" { 500 }
         default { 0 }
     }
 }

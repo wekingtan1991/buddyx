@@ -129,7 +129,7 @@ if (-not $FixturePath) {
     }
     else {
         $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
-        $FixturePath = Join-Path $base "BuddyX\perf-fixtures\typical-1000"
+        $FixturePath = Join-Path $base "BuddyX\perf-fixtures\typical-500"
         if (-not (Test-Path -LiteralPath $FixturePath)) {
             Write-Output "NOTE: 典型夹具不存在，就地生成：$FixturePath"
             $LASTEXITCODE = 0
