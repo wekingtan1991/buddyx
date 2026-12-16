@@ -5,7 +5,6 @@ import {
   Columns2,
   Columns3,
   FolderPlus,
-  Images,
   Inbox,
   LayoutGrid,
   List,
@@ -46,17 +45,12 @@ export function Toolbar({
   controller,
   viewMode = DEFAULT_VIEW_MODE,
   onViewModeChange,
-  thumbnailsEnabled = false,
-  onToggleThumbnails,
   onOpenSettings,
 }: {
   controller: BrowserController;
   /** 票 128 / #126：列表 / 网格 / 列视图三态，会话内切换；持久化归票 #60。 */
   viewMode?: ViewMode;
   onViewModeChange?: (mode: ViewMode) => void;
-  /** 票 #59：列表可选缩略图列，默认关闭。 */
-  thumbnailsEnabled?: boolean;
-  onToggleThumbnails?: () => void;
   /** 票 #60：键盘可达的设置入口。 */
   onOpenSettings?: () => void;
 }) {
@@ -142,14 +136,6 @@ export function Toolbar({
               />
             ))
           : null}
-        {onToggleThumbnails && viewMode !== "columns" ? (
-          <NavButton
-            label={t("browser.actions.thumbnails")}
-            pressed={thumbnailsEnabled}
-            onClick={onToggleThumbnails}
-            icon={<Images size={14} strokeWidth={2} aria-hidden="true" />}
-          />
-        ) : null}
         {onOpenSettings ? (
           <NavButton
             label={t("settings.open")}

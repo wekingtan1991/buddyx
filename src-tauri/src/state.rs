@@ -13,7 +13,6 @@ use crate::fs::drag::DragPathRegistry;
 use crate::fs::icons::IconService;
 use crate::fs::listing::ListingService;
 use crate::fs::staging::StagingArea;
-use crate::fs::thumbnails::ThumbnailService;
 use crate::undo::UndoService;
 
 /// 应用级状态：单窗口下共享一份枚举缓存、操作登记表与撤销服务。
@@ -21,8 +20,6 @@ pub struct AppState {
     pub listings: Arc<ListingService>,
     /// Shell 图标服务：可见页登记表 + 解码位图 LRU + 专用 COM 线程（票 #14）。
     pub icons: Arc<IconService>,
-    /// Shell 缩略图服务：与图标同构的可见窗口取图 + 独立像素预算 + 空闲清空（票 #59）。
-    pub thumbnails: Arc<ThumbnailService>,
     /// 文件操作按 id 登记的取消标志与进度快照。
     pub operations: Arc<OperationRegistry>,
     /// 按目标卷分组的操作调度器：同卷 FIFO 串行、跨卷并行（票 #118）。
@@ -90,7 +87,6 @@ impl AppState {
         Self {
             listings: Arc::new(ListingService::new()),
             icons: Arc::new(IconService::new()),
-            thumbnails: Arc::new(ThumbnailService::new()),
             operations: Arc::new(OperationRegistry::new()),
             scheduler: Arc::new(OperationScheduler::new()),
             undo,

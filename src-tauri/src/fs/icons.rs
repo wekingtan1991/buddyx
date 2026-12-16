@@ -1,8 +1,8 @@
 //! Shell 图标提取、可见页登记与解码位图缓存（票 #14 / 安全护栏 #156）。
 //!
 //! ADR-0002 边界 2：图标走 Shell API。这里用 `SHGetFileInfoW` 取 Explorer 同款
-//! 小图标；`IShellItemImageFactory` 留给票 #15 的缩略图管线。COM 在专用线程
-//! 初始化，Shell / GDI 调用都留在该线程，绝不占 IPC 或 UI 线程。
+//! 小图标（缩略图管线已随票 #362 移除）。COM 在专用线程初始化，Shell / GDI
+//! 调用都留在该线程，绝不占 IPC 或 UI 线程。
 //!
 //! #156 安全护栏：
 //! - 每次取图分「排队等待 / 执行」两段计时；排队久不等于处理器挂死。
@@ -303,9 +303,9 @@ fn fallback(entry_id: &str) -> EntryIcon {
     }
 }
 
-/// 解码位图 LRU 与可见页登记表已抽到 `fs::image_support`，与缩略图共用同一套
-/// 有界结构（票 #59）；这里只保留图标自己的 Shell 取图与降级逻辑。
-/// 专用 STA 单元的 COM 初始化守卫；缩略图管线复用同一套线程模型（票 #59）。
+/// 解码位图 LRU 与可见页登记表已抽到 `fs::image_support` 共享有界结构；
+/// 这里只保留图标自己的 Shell 取图与降级逻辑，以及专用 STA 单元的 COM
+/// 初始化守卫（缩略图管线已随票 #362 移除）。
 #[cfg(windows)]
 pub(crate) struct ComApartment(bool);
 

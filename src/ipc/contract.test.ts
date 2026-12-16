@@ -34,8 +34,6 @@ import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
 import iconRequestFixture from "../../src-tauri/tests/fixtures/entry_icon_request.json";
-import thumbnailFixture from "../../src-tauri/tests/fixtures/entry_thumbnail.json";
-import thumbnailRequestFixture from "../../src-tauri/tests/fixtures/entry_thumbnail_request.json";
 import ipcErrorFixture from "../../src-tauri/tests/fixtures/ipc_error.json";
 import renameRequestFixture from "../../src-tauri/tests/fixtures/rename_request.json";
 import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
@@ -84,8 +82,6 @@ import {
   type EntryIconRequest,
   type EntryPathsOutcome,
   type EntryPropertiesRequest,
-  type EntryThumbnail,
-  type EntryThumbnailRequest,
   type ExternalToolView,
   type FileOperationRequest,
   type IpcError,
@@ -288,18 +284,6 @@ const sampleIcon: EntryIcon = {
   width: 2,
   height: 2,
   rgba: [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
-  isFallback: false,
-};
-
-const sampleThumbnailRequest: EntryThumbnailRequest = {
-  entryId: "a1b2c3d4e5f60718",
-};
-
-const sampleThumbnail: EntryThumbnail = {
-  entryId: "a1b2c3d4e5f60718",
-  width: 2,
-  height: 2,
-  rgba: [0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255],
   isFallback: false,
 };
 
@@ -527,14 +511,6 @@ describe("IPC 契约镜像", () => {
     expect(sampleIcon).toEqual(iconFixture);
   });
 
-  it("缩略图请求形状与 Rust 快照一致", () => {
-    expect(sampleThumbnailRequest).toEqual(thumbnailRequestFixture);
-  });
-
-  it("缩略图结果形状与 Rust 快照一致", () => {
-    expect(sampleThumbnail).toEqual(thumbnailFixture);
-  });
-
   it("启动信息形状与 Rust 快照一致", () => {
     expect(sampleHome).toEqual(homeFixture);
   });
@@ -756,9 +732,6 @@ describe("IPC 传输表面（票 #71）", () => {
   it("事件名与 Rust fixture 一致", () => {
     expect(IPC_EVENTS.operationProgress).toBe(commandsFixture.events.OPERATION_PROGRESS_EVENT);
     expect(IPC_EVENTS.directoryChanged).toBe(commandsFixture.events.DIRECTORY_CHANGED_EVENT);
-    expect(IPC_EVENTS.thumbnailsInvalidated).toBe(
-      commandsFixture.events.THUMBNAILS_INVALIDATED_EVENT,
-    );
     expect(IPC_EVENTS.dragInSummary).toBe(commandsFixture.events.DRAG_IN_SUMMARY_EVENT);
     expect(IPC_EVENTS.singleInstanceNavigate).toBe(
       commandsFixture.events.SINGLE_INSTANCE_NAVIGATE_EVENT,
