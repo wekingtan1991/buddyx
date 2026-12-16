@@ -14,6 +14,7 @@
 //! `<base>/<session-id>/<sequence>/meta.json` + `<base>/<session-id>/ledger.json`。
 //! 路径只在本模块用 `std::path` 拼装；IPC 层只见 `staging_key`（纯序号字符串）。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -191,7 +192,23 @@ impl StagingArea {
     /// 执行器在 [`stage`](Self::stage) 之前用它做容量预算：单项超上限或
     /// 累计将超上限时不再暂存，整步降级（票 #69 第 1 项）。
     pub fn measure(path: &Path) -> Result<u64, EntryFailure> {
-        directory_size(path).map_err(|error| classify(&error, path))
+        measure_bytes(path).map_err(|error| classify(&error, path))
+    }
+
+    /// 与 [`stage`](Self::stage) 相同，但跳过重复计量（票 #337 顺带项）。
+    ///
+    /// 覆盖主链路刚用 `measure` 量完同一目录再调 `stage`，把字节数直接带进来
+    /// 就不用对含 junction 的大树做第二遍递归。调用方必须用「刚量出来的」值；
+    /// 目录在两步之间被外部改动时以本值为准（计量窗口本来就是近似值）。
+    pub fn stage_measured(
+        &self,
+        key: &str,
+        path: &Path,
+        name: &str,
+        kind: EntryKind,
+        measured_bytes: u64,
+    ) -> Result<StagedBackup, EntryFailure> {
+        self.stage_internal(key, path, name, kind, Some(measured_bytes))
     }
 
     /// 默认根：`<base>/<session-id>`，base 为 `%LOCALAPPDATA%\buddyx\staging`
@@ -287,6 +304,18 @@ impl StagingArea {
         name: &str,
         kind: EntryKind,
     ) -> Result<StagedBackup, EntryFailure> {
+        self.stage_internal(key, path, name, kind, None)
+    }
+
+    /// stage 的公共主体：`measured_bytes` 非空时跳过递归计量（票 #337 顺带项）。
+    fn stage_internal(
+        &self,
+        key: &str,
+        path: &Path,
+        name: &str,
+        kind: EntryKind,
+        measured_bytes: Option<u64>,
+    ) -> Result<StagedBackup, EntryFailure> {
         if !self.enabled {
             return Err(staging_unavailable());
         }
@@ -294,7 +323,10 @@ impl StagingArea {
             return Err(EntryFailure::source_missing());
         }
 
-        let bytes = directory_size(path).map_err(|error| classify(&error, path))?;
+        let bytes = match measured_bytes {
+            Some(bytes) => bytes,
+            None => measure_bytes(path).map_err(|error| classify(&error, path))?,
+        };
         // 单条超过暂存上限：不移动旧文件，让调用方按「无备份」处理。
         // 必须挡在 move 之前——否则旧文件会被 enforce_limits 当作最旧项
         // 淘汰，而新文件还没开始写（票 #69 第 1 项）。
@@ -556,17 +588,33 @@ fn staging_unavailable() -> EntryFailure {
     )
 }
 
+/// 计量一个待暂存条目：文件取元数据长度，目录递归求和（junction 环安全，票 #337）。
+fn measure_bytes(path: &Path) -> std::io::Result<u64> {
+    let mut ancestors = HashSet::new();
+    directory_size(path, &mut ancestors)
+}
+
 /// 目录大小递归求和；文件直接取元数据长度。
-fn directory_size(path: &Path) -> std::io::Result<u64> {
+///
+/// `ancestors` 是跟随链接后的物理祖先栈（canonicalize，票 #337）：自引用 /
+/// 互指 junction 只在首次进入时计量，环上子树按 0 处理——与复制链路的
+/// canonicalize 环检测同口径（票 #132）。没有这道防线，含自指 junction 的
+/// 目录会在 `spawn_blocking` 线程里无限递归直到栈溢出（进程 abort）。
+fn directory_size(path: &Path, ancestors: &mut HashSet<PathBuf>) -> std::io::Result<u64> {
     let meta = verbose_metadata(path)?;
     if !meta.is_dir() {
         return Ok(meta.len());
     }
+    let physical = std::fs::canonicalize(verbose_path(path)).unwrap_or_else(|_| verbose_path(path));
+    if !ancestors.insert(physical.clone()) {
+        return Ok(0);
+    }
     let mut total = 0u64;
     for entry in std::fs::read_dir(verbose_path(path))? {
         let entry = entry?;
-        total = total.saturating_add(directory_size(&entry.path())?);
+        total = total.saturating_add(directory_size(&entry.path(), ancestors)?);
     }
+    ancestors.remove(&physical);
     Ok(total)
 }
 
@@ -580,7 +628,8 @@ fn move_entry_internal(source: &Path, destination: &Path) -> std::io::Result<()>
         Ok(()) => Ok(()),
         Err(error) if is_cross_device(&error) => {
             if meta.is_dir() {
-                copy_dir_internal(source, destination)?;
+                let mut ancestors = HashSet::new();
+                copy_dir_internal(source, destination, &mut ancestors)?;
                 std::fs::remove_dir_all(verbose_path(source))
             } else {
                 std::fs::copy(verbose_path(source), verbose_path(destination))?;
@@ -591,14 +640,37 @@ fn move_entry_internal(source: &Path, destination: &Path) -> std::io::Result<()>
     }
 }
 
-fn copy_dir_internal(source: &Path, destination: &Path) -> std::io::Result<()> {
+/// 跨卷回退的目录复制；`ancestors` 是跟随链接后的物理祖先栈（票 #337）。
+///
+/// 与复制链路同口径（票 #132）：junction 目标内容跟随复制，但自引用 /
+/// 互指 junction 只复制一次，环上子树直接跳过——没有这道防线，覆盖含自指
+/// junction 的目录会在跨卷暂存时无限递归直到栈溢出（进程 abort）。
+fn copy_dir_internal(
+    source: &Path,
+    destination: &Path,
+    ancestors: &mut HashSet<PathBuf>,
+) -> std::io::Result<()> {
+    let physical =
+        std::fs::canonicalize(verbose_path(source)).unwrap_or_else(|_| verbose_path(source));
+    if !ancestors.insert(physical.clone()) {
+        return Ok(());
+    }
     std::fs::create_dir_all(verbose_path(destination))?;
     for entry in std::fs::read_dir(verbose_path(source))? {
         let entry = entry?;
         let child_destination = destination.join(entry.file_name());
-        let meta = entry.metadata()?;
+        // 跟随链接决定子项是目录还是文件（junction 当目录递归，票 #132）；
+        // DirEntry::metadata 不跟随链接，junction 会被误判成文件走进 fs::copy
+        // 直接拒绝访问。悬空链接在内容搬运模型里没有可搬的内容，按跳过处理；
+        // 逐子项失败明细上报是 operations 复制管线（票 #138）的职责，这里的
+        // 跨设备移动回退保持简单。
+        let meta = match std::fs::metadata(verbose_path(&entry.path())) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         if meta.is_dir() {
-            copy_dir_internal(&entry.path(), &child_destination)?;
+            copy_dir_internal(&entry.path(), &child_destination, ancestors)?;
         } else {
             std::fs::copy(
                 verbose_path(&entry.path()),
@@ -606,6 +678,7 @@ fn copy_dir_internal(source: &Path, destination: &Path) -> std::io::Result<()> {
             )?;
         }
     }
+    ancestors.remove(&physical);
     Ok(())
 }
 
@@ -922,5 +995,63 @@ mod tests {
         assert_eq!(failure.message_key, "ipc.error.operation.ioError");
         assert!(file.exists(), "拒绝时不得移动旧文件");
         assert_eq!(area.usage().items, 0);
+    }
+
+    // 票 #337：junction 环防线。自引用 junction 的目录在计量与复制时只进一次，
+    // 环上子树按空处理——不炸栈、不复制副本。
+
+    /// 真实 NTFS junction：`cmd /C mklink /J <link> <target>`。
+    #[cfg(windows)]
+    fn create_junction(link: &Path, target: &Path) {
+        assert!(target.is_dir(), "junction 目标必须已存在");
+        // 参数逐个传：cmd /C 对「整条命令塞进一个 argv」的再转义会把引号带进路径。
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("mklink /J 必须可用");
+        assert!(
+            output.status.success(),
+            "mklink /J 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_measurement_treats_a_self_junction_cycle_as_empty() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let root = dir.path().join("树");
+        std::fs::create_dir_all(&root).expect("夹具目录");
+        std::fs::write(root.join("a.txt"), b"payload").expect("夹具文件");
+        create_junction(&root.join("loop"), &root);
+
+        let measured = measure_bytes(&root).expect("计量不得因环失败");
+
+        assert_eq!(measured, 7, "环上子树按 0 计，只有真实文件计入总量");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_dir_internal_copies_a_self_junction_once_and_skips_the_cycle() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let source = dir.path().join("源");
+        let destination = dir.path().join("目标");
+        std::fs::create_dir_all(&source).expect("夹具目录");
+        std::fs::write(source.join("a.txt"), b"payload").expect("夹具文件");
+        create_junction(&source.join("loop"), &source);
+
+        let mut ancestors = HashSet::new();
+        copy_dir_internal(&source, &destination, &mut ancestors).expect("复制不得因环失败");
+
+        assert_eq!(
+            std::fs::read(destination.join("a.txt")).expect("内容复制"),
+            b"payload"
+        );
+        assert!(
+            !destination.join("loop").exists(),
+            "环入口按跳过处理：既不建空目录也不复制副本（与 operations 同口径）"
+        );
     }
 }

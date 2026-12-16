@@ -392,11 +392,14 @@ where
                             }
                             None
                         } else {
-                            match overwrite.area.stage(
+                            // 票 #337 顺带项：上面刚量出的字节数直接带进 stage，
+                            // 含 junction 的目录不再做第二遍递归计量。
+                            match overwrite.area.stage_measured(
                                 &format!("{operation_id}#{index}"),
                                 &entry.destination,
                                 &entry.name,
                                 entry.kind,
+                                bytes,
                             ) {
                                 Ok(backup) => Some(backup),
                                 Err(failure) => {
@@ -977,6 +980,10 @@ fn logical_inside_source(request: &FileOperationRequest) -> bool {
 
 /// junction 绕过时的物理包含检查：canonicalize 源根、每个选中的源条目与目标根，
 /// 目标物理路径只要落在任一源物理路径之内（含相等）就拒绝。
+///
+/// 票 #337 顺带项：解析失败要区分「不存在 / 不可解析」——悬空 junction 的目标
+/// 不存在，空子树物理上装不下目的地，跳过该路径是安全的；权限之类的其它失败
+/// 说明「无法证明不含」，按包含处理整单拒绝（宁枉勿纵）。
 fn physically_inside_source(request: &FileOperationRequest) -> bool {
     let (Ok(source_root), Ok(destination_root)) = (
         roots::resolve_target(&request.source),
@@ -984,20 +991,29 @@ fn physically_inside_source(request: &FileOperationRequest) -> bool {
     ) else {
         return false;
     };
-    let Ok(destination) = std::fs::canonicalize(verbose_path(&destination_root)) else {
-        // 目标还不存在（典型的新子目录）：逻辑检查已经覆盖这一段。
-        return false;
+    let destination = match std::fs::canonicalize(verbose_path(&destination_root)) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // 目标还不存在（典型的新子目录）：逻辑检查已经覆盖这一段。
+            return false;
+        }
+        Err(_) => return true,
     };
     let mut source_paths = Vec::new();
-    if let Ok(root) = std::fs::canonicalize(verbose_path(&source_root)) {
-        source_paths.push(root);
+    match std::fs::canonicalize(verbose_path(&source_root)) {
+        Ok(root) => source_paths.push(root),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return true,
+        Err(_) => {}
     }
     for entry in &request.entries {
         if entry.name.is_empty() {
             continue;
         }
-        if let Ok(path) = std::fs::canonicalize(verbose_path(&source_root.join(&entry.name))) {
-            source_paths.push(path);
+        match std::fs::canonicalize(verbose_path(&source_root.join(&entry.name))) {
+            Ok(path) => source_paths.push(path),
+            // 悬空链接的目标不存在：空子树装不下目的地，跳过而不是放行存疑路径。
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
         }
     }
     source_paths

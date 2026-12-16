@@ -872,3 +872,154 @@ fn degraded_overwrite_of_a_directory_still_replaces_it() {
         "旧目录按先删后复制被整体替换"
     );
 }
+
+// 票 #337：junction 环防线——含自指 junction 的目录在覆盖流程里计量、暂存、
+// 还原全程不炸栈、不复制副本。
+
+/// 真实 NTFS junction：`cmd /C mklink /J <link> <target>`。
+#[cfg(windows)]
+fn create_junction(link: &Path, target: &Path) {
+    assert!(target.is_dir(), "junction 目标必须已存在");
+    // 参数逐个传：cmd /C 对「整条命令塞进一个 argv」的再转义会把引号带进路径。
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink /J 必须可用");
+    assert!(
+        output.status.success(),
+        "mklink /J 失败: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// 覆盖同名目录用的 ResolvedEntry（kind=Directory）。
+#[cfg(windows)]
+fn dir_entry(name: &str, source: &Path, destination: &Path) -> ResolvedEntry {
+    ResolvedEntry {
+        id: format!("id-{name}"),
+        name: name.to_owned(),
+        kind: EntryKind::Directory,
+        source: source.join(name),
+        destination: destination.join(name),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn overwriting_a_directory_with_a_self_junction_stages_once_and_completes() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    let old_dir = destination.join("数据");
+    std::fs::create_dir_all(source.join("数据")).expect("源目录");
+    std::fs::create_dir_all(&old_dir).expect("目标旧目录");
+    std::fs::write(source.join("数据").join("新.txt"), b"new").expect("新内容");
+    std::fs::write(old_dir.join("旧.txt"), b"old").expect("旧内容");
+    // 自指 junction：loop 指回「数据」自己。
+    create_junction(&old_dir.join("loop"), &old_dir);
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = run_overwrite(
+        "op-junction-self",
+        dir_entry("数据", &source, &destination),
+        &staging,
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    assert_eq!(outcome.progress.completed, 1);
+    assert_eq!(
+        staging.usage().items,
+        1,
+        "旧目录（含自指 junction）整体暂存一次，计量不得在环里打转"
+    );
+    assert_eq!(
+        std::fs::read(old_dir.join("新.txt")).expect("新内容落地"),
+        b"new"
+    );
+    assert!(
+        !old_dir.join("旧.txt").exists(),
+        "旧目录按先删后复制被整体替换"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn overwriting_a_directory_with_an_ancestor_junction_stages_once_and_completes() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    let old_dir = destination.join("数据");
+    std::fs::create_dir_all(source.join("数据").join("子")).expect("源目录");
+    std::fs::create_dir_all(old_dir.join("子")).expect("目标旧目录");
+    std::fs::write(source.join("数据").join("子").join("新.txt"), b"new").expect("新内容");
+    std::fs::write(old_dir.join("子").join("旧.txt"), b"old").expect("旧内容");
+    // 子目录里的 junction 指回祖先「数据」：计量与复制都只对它进一次。
+    create_junction(&old_dir.join("子").join("loop"), &old_dir);
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = run_overwrite(
+        "op-junction-ancestor",
+        dir_entry("数据", &source, &destination),
+        &staging,
+    );
+
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    assert_eq!(staging.usage().items, 1);
+    assert_eq!(
+        std::fs::read(old_dir.join("子").join("新.txt")).expect("新内容落地"),
+        b"new"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn undoing_a_directory_overwrite_brings_the_junction_back() {
+    let dir = temp_dir();
+    let source = dir.path().join("from");
+    let destination = dir.path().join("to");
+    let old_dir = destination.join("数据");
+    std::fs::create_dir_all(source.join("数据")).expect("源目录");
+    std::fs::create_dir_all(&old_dir).expect("目标旧目录");
+    std::fs::write(source.join("数据").join("新.txt"), b"new").expect("新内容");
+    std::fs::write(old_dir.join("旧.txt"), b"old").expect("旧内容");
+    create_junction(&old_dir.join("loop"), &old_dir);
+
+    let staging = StagingArea::with_root(dir.path().join("staging")).expect("暂存区");
+    let outcome = run_overwrite(
+        "op-junction-undo",
+        dir_entry("数据", &source, &destination),
+        &staging,
+    );
+    assert_eq!(outcome.progress.state, TransactionState::Completed);
+    let backup = outcome.completed_entries[0]
+        .staged
+        .as_ref()
+        .expect("暂存备份")
+        .clone();
+
+    // 用户删掉新目录：撤销时旧目录直接回原位，不需要改名。
+    std::fs::remove_dir_all(&old_dir).expect("删除新目录");
+    let report = undo::apply(
+        UndoStep::restore_overwritten(vec![OverwrittenItem {
+            staging_key: backup.key.clone(),
+            path: backup.original_path.clone(),
+            name: backup.name.clone(),
+            kind: backup.kind,
+        }]),
+        &staging,
+    );
+
+    assert_eq!(report.completed, 1);
+    assert_eq!(staging.usage().items, 0, "撤销后备份必须被消费掉");
+    assert_eq!(
+        std::fs::read(old_dir.join("旧.txt")).expect("旧内容回来"),
+        b"old"
+    );
+    // junction 链接本体随目录一起搬进暂存区再搬回来，还原后仍是 reparse point。
+    assert!(
+        buddyx_lib::fs::paths::is_symlink(&old_dir.join("loop")),
+        "junction 链接本体必须随暂存与还原存活"
+    );
+}
