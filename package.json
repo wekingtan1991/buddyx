@@ -21,7 +21,6 @@
     "format:check": "prettier --check .",
     "lint:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features perf-bench -- -D warnings",
     "perf:check": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local",
-    "perf:check:large": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Mode local -Scenario large",
     "prepare": "lefthook install",
     "tauri": "tauri"
   },

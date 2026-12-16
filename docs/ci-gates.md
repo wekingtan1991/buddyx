@@ -58,48 +58,39 @@ pnpm lint:rust     # cargo fmt --check + clippy --all-targets -D warnings
 ## 3. 本地门禁与观测口径（ADR-0008 §9，票 #245 起）
 
 **2026-12-09 用户重新拍板：美观 + 流畅优先，10 万项极限规模不再作为验收线。**
-新的本地硬门禁是「1000 项 + 动画全开的滚动帧率」；内存 MB / 冷启动降为观测口径
-（对外参考区间，不判门禁）；10 万项口径（`perf:check:large`、`listing_perf` 大批量
-基准、三档判定）从验收线摘除——脚本与夹具保留，未来要规模验证仍可用。接口形状
-断言（`src/ipc/contract.test.ts`「架构红线形状」）守住「禁一次性返回整目录」的红线，
-补上硬门禁摘除后的兜底空缺。
+**2026-12-15 用户再拍板（票 #363 / ADR-0008 §9.5）：门禁规模模拟夹具一律 ≤500。**
+新的本地硬门禁是「500 项 + 动画全开的滚动帧率」；内存 MB / 冷启动降为观测口径
+（对外参考区间，不判门禁）；10 万项口径从验收线摘除，且 `perf:check:large` 与 large
+夹具生成档已**彻底退役**（确需规模探针用 `new-fixture.ps1 -Profile custom -Count N`
+现做现删）。接口形状断言（`src/ipc/contract.test.ts`「架构红线形状」）守住
+「禁一次性返回整目录」的红线，补上硬门禁摘除后的兜底空缺。
 
 ```bash
 pnpm tauri build --no-bundle     # release，首次较慢
-pnpm perf:fps                    # 硬门禁：1000 项 + 动画全开，滚动帧率 p95 ≤ 刷新周期+1ms（刷新率自适应预算，CDP 真滚轮，ADR-0008 §9.1/§9.4）
-pnpm perf:check                  # 观测：典型目录（1000 项夹具）空闲内存 ≤130MB（参考区间，预警 120MB）、冷启动 ≤1500ms
-pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径（原 150MB 架构硬上限不再是验收线）
+pnpm perf:fps                    # 硬门禁：500 项 + 动画全开，滚动帧率 p95 ≤ 刷新周期+1ms（刷新率自适应预算，CDP 真滚轮，ADR-0008 §9.1/§9.4/§9.5）
+pnpm perf:check                  # 观测：典型目录（500 项夹具）空闲内存 ≤130MB（参考区间，预警 120MB）、冷启动 ≤1500ms
 ```
 
-**两套口径（票 #129 / ADR-0007）**：
+**口径（票 #129 / ADR-0007 的历史拆分）**：
 
-- `core-paginated`（核心分页口径）：图标 / 缩略图取图关闭（启动参数 `--no-entry-icons`，
-  前端不请求 Shell 图标但类型映射字形照常显示）；150MB 只守这条口径，继续拦全量过 IPC 的
-  172MB 形态。local / nightly 的 `large` 场景走此口径。
-- `full-functional`（全功能口径）：图标开启。#58 的 157.6MB 实测只作观测 / 预警，不判门禁；
-  150MB 不再是该口径的承诺，禁止宣称「图标开启下也只有 150MB」。typical 场景与 `ci` 模式
-  启动参数保持不变。
+- `core-paginated`（核心分页口径，`--no-entry-icons`）：曾由 local / nightly 的
+  `large` 场景使用；随 large 场景退役（票 #363），脚本不再产出该口径，历史报告
+  与 ADR-0007 的口径拆分留痕仍有效。
+- `full-functional`（全功能口径）：图标开启，本脚本唯一现行产出口径。#58 的
+  157.6MB 实测只作观测 / 预警，不判门禁；禁止宣称「图标开启下也只有 150MB」。
 - 结果 JSON 与 nightly 基线记 `scenario` + `metricScope` + `entryIconsEnabled` + `launchArgs`；
   跨 scenario / metricScope / runner 不可比。nightly 遇到不可比 / 基线缺失 / 超期
-  （`measuredAt` 超过 `-BaselineMaxAgeDays`，默认 30 天）直接判失败（#135），不再只记 NOTE——
-  相对判定必须真实生效，旧口径基线留着只会让它永远不执行。`-WriteBaseline` 重刷时豁免不可比，
-  否则刷不出第一条可比基线。
+  （`measuredAt` 超过 `-BaselineMaxAgeDays`，默认 30 天）/ **夹具条目数不符**直接判失败
+  （#135 / 票 #363），不再只记 NOTE——相对判定必须真实生效，旧口径基线留着只会让它
+  永远不执行。`-WriteBaseline` 重刷时豁免不可比，否则刷不出第一条可比基线。
 
-口径与夹具（票 #72）：
+口径与夹具（票 #72 / #363）：
 
 - 应用用 `--open <夹具目录>` 启动，量的是真实目录，不是空窗口。
-- **典型夹具**：1000 项，缺省就地生成到 `%LOCALAPPDATA%\BuddyX\perf-fixtures\typical-1000`
-  （含 20 张 PNG / 5 个 exe，CI 也走这条路径，不需要提前准备）。
-- **10 万项夹具**：不入库，必须显式指定：
-
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 `
-    -Profile large -Path D:\perf-fixture-100k -Images 300 -Executables 50
-  $env:BUDDYX_PERF_LARGE_DIR = "D:\perf-fixture-100k"
-  ```
-
-  也可以用 `-FixturePath` 单次指定。脚本会核对条目数（idle ≥100 / large ≥50000），
-  防止误指一个空目录把预算「测」过去。
+- **典型夹具**：500 项，缺省就地生成到 `%LOCALAPPDATA%\BuddyX\perf-fixtures\typical-500`
+  （含 20 张 PNG / 5 个 exe，CI 也走这条路径，不需要提前准备；旧 typical-1000 目录
+  不再被引用，可手动删除）。也可以用 `-FixturePath` 单次指定。脚本会核对条目数
+  （≥100），防止误指一个空目录把预算「测」过去。
 
 - **空闲内存** = 主进程 + 全部 WebView2 子进程的 `WorkingSetPrivate` 之和（任务管理器「专用工作集」），
   窗口静置 10s 后连采 **5 次**取中位数；WMI 取值，与系统语言无关。
@@ -226,10 +217,13 @@ pnpm perf:check:large            # 观测：10 万项夹具，核心分页口径
 本地 `perf:check` 与 CI 基线之间的数字差异（本地 521ms vs CI 123ms 那种）只作参考记录、
 不判失败——那是环境差异，不是回归。
 
-基线同时记 **scenario**（`idle-typical` / `large-100k`）与 **metricScope**
-（`core-paginated` / `full-functional`）。夹具、口径或开关一变，旧基线的数字就不再可比，
-nightly 会直接判失败（#135）——所以换夹具或切换口径后必须重测基线，别拿旧数字判回归。
-当前基线由 #135 用 `idle-typical` / `full-functional` 口径重刷，带 `metricScope` 字段。
+基线同时记 **scenario**（`idle-typical`；`large-100k` 已随 large 场景退役，票 #363）、
+**metricScope**（`core-paginated` / `full-functional`，前者已不再产出）与**夹具条目数**
+（`fixture.entries`）。夹具、口径、开关或条目数一变，旧基线的数字就不再可比，
+nightly 会直接判失败（#135 / 票 #363）——所以换夹具或切换口径后必须重测基线，
+别拿旧数字判回归。当前基线由 #135 用 `idle-typical` / `full-functional` 口径重刷；
+typical-500 夹具生效后按同流程重刷（ADR-0008 §9.5 基线处置：重设完成前 nightly
+判不可比、不出绿）。
 
 基线必须是**同类 runner 的产物**，否则比较没有意义。建立/刷新基线的流程：
 
