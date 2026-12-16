@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryIcon, EntrySummary, EntryThumbnail, SortKey } from "../ipc/contract";
+import type { EntryIcon, EntrySummary, SortKey } from "../ipc/contract";
 import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
 import { captureScrollAnchor, resolveAnchoredScroll } from "../features/browser/scrollAnchor";
 import { usePaneDrag } from "../features/browser/paneDragContext";
@@ -19,7 +19,7 @@ import { extensionOf, formatModified, formatSize } from "../lib/format";
 import { useRowHeight } from "../lib/useRowHeight";
 import type { ContextMenuRequest } from "./ContextMenu";
 import { Badge } from "./ui/Badge";
-import { EntryGlyph, EntryNameCell } from "./fileView/EntryNameCell";
+import { EntryNameCell } from "./fileView/EntryNameCell";
 import {
   PageFailedBanner,
   STATUS_PANEL,
@@ -96,14 +96,9 @@ export interface GridTracks {
  * 运行时拼接的 `grid-cols-[...]` 不会被 Tailwind 生成，必须以内联
  * gridTemplateColumns 落地，否则 computed 值为单列、列标签竖排。
  */
-export function gridTracks(
-  tier: ColumnTier,
-  floorName: boolean,
-  thumbnailsEnabled = false,
-): GridTracks {
+export function gridTracks(tier: ColumnTier, floorName: boolean): GridTracks {
   const nameTrack = floorName ? "minmax(9rem,1fr)" : "minmax(0,1fr)";
-  // 缩略图列默认关闭；开启时前置固定轨道，表头 / 行 / 骨架共用同一份解析结果。
-  const tracks = [...(thumbnailsEnabled ? ["2.5rem"] : []), nameTrack, ...TIER_TRACKS[tier]];
+  const tracks = [nameTrack, ...TIER_TRACKS[tier]];
   return {
     className: `grid grid-cols-[${tracks.join("_")}] items-center gap-3`,
     style: { gridTemplateColumns: tracks.join(" ") },
@@ -129,10 +124,6 @@ export function FileList({
   pane,
   onContextMenuRequest,
   getEntryIcon,
-  getEntryThumbnail,
-  thumbnailsEnabled = false,
-  thumbnailClearNonce = 0,
-  thumbnailReloadNonce = 0,
   scopeId,
   listLabel,
   listTabIndex,
@@ -143,14 +134,6 @@ export function FileList({
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：按条目 id 取 Shell 图标；不传时保持类型映射字形（测试/无图标环境）。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  /** 票 #59：按条目 id 取 Shell 缩略图；可选列关闭时不传。 */
-  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
-  /** 票 #59：列表可选缩略图列，默认关闭（用户拍板）。 */
-  thumbnailsEnabled?: boolean;
-  /** 最小化 / 持续失焦后像素清空的自增序号。 */
-  thumbnailClearNonce?: number;
-  /** 恢复前台后重新取图的自增序号。 */
-  thumbnailReloadNonce?: number;
   /** 列视图的非活动列 DOM 作用域（票 #126）；列表 / 网格不传，id 形态不变。 */
   scopeId?: string;
   /** 列视图用目录名区分 listbox 的可访问名称。 */
@@ -175,7 +158,7 @@ export function FileList({
   const visibility = TIER_VISIBILITY[tier];
   // 极窄档（<168px）放开名称下限；其余档保 9rem。
   const floorName = containerWidth === null || containerWidth >= NAME_FLOOR_MIN_PX;
-  const grid = gridTracks(tier, floorName, thumbnailsEnabled);
+  const grid = gridTracks(tier, floorName);
   const { state, tabId, trackScroll } = pane;
   const drag = usePaneDrag();
   // pane 对象每次渲染都是新引用；effect 里经 ref 取最新回调，
@@ -203,13 +186,9 @@ export function FileList({
   const visibleIds = virtualItems
     .map((item) => entryAt(state.pages, item.index)?.id)
     .filter((id): id is string => id !== undefined);
-  const { iconUrls, thumbnailUrls } = useVisibleMedia({
+  const { iconUrls } = useVisibleMedia({
     getEntryIcon,
-    getEntryThumbnail,
     visibleIds,
-    thumbnailsEnabled,
-    thumbnailClearNonce,
-    thumbnailReloadNonce,
   });
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index : 0;
   const lastVisible = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : 0;
@@ -407,11 +386,6 @@ export function FileList({
           paddingRight: "calc(0.75rem + var(--list-gutter))",
         }}
       >
-        {thumbnailsEnabled ? (
-          <div data-column="thumbnail" className="truncate">
-            <span title={t("browser.columns.thumbnail")}>{t("browser.columns.thumbnail")}</span>
-          </div>
-        ) : null}
         {COLUMNS.map((column) => {
           const active = state.sort.key === column.key;
           return (
@@ -509,8 +483,6 @@ export function FileList({
                       <EntryRow
                         entry={entry}
                         iconUrl={iconUrls.get(entry.id)}
-                        thumbnailUrl={thumbnailUrls.get(entry.id)}
-                        thumbnailsEnabled={thumbnailsEnabled}
                         index={item.index}
                         rowScope={scopeId}
                         highlight={highlightIndex === item.index}
@@ -542,7 +514,6 @@ export function FileList({
                         className={`${grid.className} row-height-token px-3`}
                         style={grid.style}
                       >
-                        {thumbnailsEnabled ? <div className="skeleton size-8 rounded" /> : null}
                         <div className="skeleton h-3 w-2/5 rounded" />
                         <div
                           className={`skeleton h-3 w-20 rounded ${
@@ -582,8 +553,6 @@ export function FileList({
 function EntryRow({
   entry,
   iconUrl,
-  thumbnailUrl,
-  thumbnailsEnabled,
   index,
   rowScope,
   highlight,
@@ -603,10 +572,6 @@ function EntryRow({
   entry: EntrySummary;
   /** Shell 图标 data URL；缺省 / 降级时渲染类型映射字形。 */
   iconUrl: string | undefined;
-  /** Shell 缩略图 data URL；缺省 / 降级时渲染类型映射字形（不空块）。 */
-  thumbnailUrl: string | undefined;
-  /** 可选缩略图列是否开启。 */
-  thumbnailsEnabled: boolean;
   index: number;
   /** 列视图非活动列的 DOM 作用域；列表 / 网格为 undefined。 */
   rowScope?: string;
@@ -672,23 +637,6 @@ function EntryRow({
       }`}
       style={grid.style}
     >
-      {thumbnailsEnabled ? (
-        <div data-column="thumbnail" className="flex min-w-0 items-center justify-center">
-          {thumbnailUrl ? (
-            <img
-              data-shell-thumbnail="true"
-              src={thumbnailUrl}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
-              className="size-8 shrink-0 rounded object-contain"
-            />
-          ) : (
-            // 无缩略图 / 取图失败一律显示类型图标，绝不闪空块（票 #59）。
-            <EntryGlyph kind={entry.kind} />
-          )}
-        </div>
-      ) : null}
       <div data-column="name" className="flex min-w-0 items-center gap-2">
         <EntryNameCell
           entry={entry}

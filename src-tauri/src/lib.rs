@@ -1,7 +1,6 @@
 //! BuddyX 库入口：桌面 bin 与移动端入口共用同一份装配逻辑。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
@@ -19,12 +18,6 @@ pub mod undo;
 
 /// 目录监听的推送事件名；与 TS 镜像的 `DIRECTORY_CHANGED_EVENT` 对应。
 pub const DIRECTORY_CHANGED_EVENT: &str = "buddyx://directory-changed";
-
-/// 缩略图像素缓存被清空 / 窗口回到前台的事件（票 #59）。
-///
-/// 前端收到后只丢展示位图，保留「无缩略图」负结果，并按当前可见窗口重新
-/// 走 `get_entry_thumbnail` 取图；不新增取图命令，也不带路径。
-pub const THUMBNAILS_INVALIDATED_EVENT: &str = "buddyx://thumbnails-invalidated";
 
 /// 票 #163：单实例第二次启动的 --open 目录转发事件。
 ///
@@ -90,11 +83,6 @@ define_ipc_surface![
     (
         "get_entry_icon",
         commands::icons::get_entry_icon,
-        ["request"]
-    ),
-    (
-        "get_entry_thumbnail",
-        commands::thumbnails::get_entry_thumbnail,
         ["request"]
     ),
     (
@@ -270,8 +258,6 @@ pub fn run() {
         state::AppState::new(startup_target(&options)).with_no_entry_icons(options.no_entry_icons);
     // 启动脚本把开关交给前端，不新增 IPC 命令、不改 DTO（票 #129）。
     let icon_bootstrap = app_state.entry_icon_bootstrap_script();
-    // 缩略图服务要在 setup 里挂窗口事件，先在 move 进 `.manage` 前留一份 Arc。
-    let thumbnails = Arc::clone(&app_state.thumbnails);
     // 拖入路径拦截同样挂在窗口事件上：路径只在 Rust 侧出现这一次（票 #206）。
     let drag_registry = Arc::clone(&app_state.drag);
     // 票 #158：监听线程要在发变化通知前给枚举缓存打名字级补丁。
@@ -339,23 +325,13 @@ pub fn run() {
                 listings, sink,
             )));
 
-            // 票 #59：焦点变化与最小化驱动缩略图像素缓存的空闲清空。Tauri 的
-            // 公共 WindowEvent 不暴露 minimized / restored，故最小化用 250ms
-            // 轮询 is_minimized 判定（亚秒级，用户感知即「立即」）；焦点走事件。
+            // 票 #206：拖入路径拦截挂在主窗口事件上（路径只在 Rust 侧出现这一次）。
             if let Some(window) = app.get_webview_window("main") {
-                let focus_thumbs = Arc::clone(&thumbnails);
-                let focus_handle = handle.clone();
                 let drag_handle = handle.clone();
                 let drag_window = Arc::clone(&drag_registry);
                 let drag_label = window.label().to_owned();
                 window.on_window_event(move |event| {
                     match event {
-                        WindowEvent::Focused(focused) => {
-                            focus_thumbs.note_focus(*focused);
-                            if *focused {
-                                emit_thumbnails_invalidated(&focus_handle, "restored");
-                            }
-                        }
                         // 票 #206：拖入的真实路径只在 Rust 侧出现这一次——在这里
                         // 立即句柄化并推送摘要，前端永远见不到路径字符串。
                         WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
@@ -388,32 +364,6 @@ pub fn run() {
                         _ => {}
                     }
                 });
-
-                let idle_thumbs = Arc::clone(&thumbnails);
-                let idle_handle = handle.clone();
-                let idle_window = window.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut ticker = tokio::time::interval(Duration::from_millis(250));
-                    ticker.tick().await;
-                    let mut was_minimized = false;
-                    loop {
-                        ticker.tick().await;
-                        let minimized = idle_window.is_minimized().unwrap_or(false);
-                        idle_thumbs.note_minimized(minimized);
-                        if minimized != was_minimized {
-                            was_minimized = minimized;
-                            if !minimized {
-                                // 从最小化还原：前端按可见窗口重新取图（负结果保留）。
-                                emit_thumbnails_invalidated(&idle_handle, "restored");
-                            }
-                        }
-                        if idle_thumbs.should_clear_pixels() {
-                            idle_thumbs.clear_pixels();
-                            // 只丢像素：前端同步清展示表，但不重新取图（窗口尚不可见）。
-                            emit_thumbnails_invalidated(&idle_handle, "cleared");
-                        }
-                    }
-                });
             }
             Ok(())
         })
@@ -421,11 +371,4 @@ pub fn run() {
         .run(tauri::generate_context!())
         // 启动期失败不可恢复（窗口或 WebView 初始化失败）：带消息退出便于本地诊断。
         .expect("BuddyX 启动失败：窗口或 WebView 初始化不可恢复");
-}
-
-/// 推送缩略图缓存失效通知；发不出去只影响「回前台立即重取」的及时性，不报错。
-fn emit_thumbnails_invalidated(handle: &tauri::AppHandle, reason: &'static str) {
-    if let Err(error) = handle.emit(THUMBNAILS_INVALIDATED_EVENT, reason) {
-        buddyx_diag!("[buddyx][thumbnails] 缓存失效事件发送失败：{error}");
-    }
 }

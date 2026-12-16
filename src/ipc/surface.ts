@@ -27,7 +27,6 @@ export const IPC_COMMANDS = {
   describeNavigationTarget: { name: "describe_navigation_target", args: [IPC_ARGS.target] },
   listDirectoryPage: { name: "list_directory_page", args: [IPC_ARGS.request] },
   getEntryIcon: { name: "get_entry_icon", args: [IPC_ARGS.request] },
-  getEntryThumbnail: { name: "get_entry_thumbnail", args: [IPC_ARGS.request] },
   setWatchedDirectories: { name: "set_watched_directories", args: [IPC_ARGS.targets] },
   probeConflicts: { name: "probe_conflicts", args: [IPC_ARGS.request] },
   startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },
@@ -79,8 +78,6 @@ export type IpcArgs<K extends IpcCommandKey> = (typeof IPC_COMMANDS)[K]["args"][
 export const IPC_EVENTS = {
   operationProgress: "buddyx://operation-progress",
   directoryChanged: "buddyx://directory-changed",
-  /** 票 #59：缩略图像素缓存被清空 / 窗口回到前台，前端按可见窗口重新取图。 */
-  thumbnailsInvalidated: "buddyx://thumbnails-invalidated",
   /** 票 #206：外部拖入摘要——句柄清单 + 汇总要素，真实路径不出 Rust。 */
   dragInSummary: "buddyx://drag-in-summary",
   /** 票 #225：拖入悬停坐标（物理像素）；position=null 表示拖拽已离开。 */

@@ -114,7 +114,6 @@
       "modified": "修改日期",
       "kind": "类型",
       "size": "大小",
-      "thumbnail": "缩略图",
       "listLabel": "列：{{name}}",
       "resize": "调整列宽"
     },
@@ -135,8 +134,7 @@
       "newFolder": "新建文件夹（Ctrl+Shift+N）",
       "newFolderName": "新建文件夹",
       "delete": "删除到回收站（Del）",
-      "undo": "撤销（Ctrl+Z）",
-      "thumbnails": "显示缩略图列"
+      "undo": "撤销（Ctrl+Z）"
     },
     "rename": {
       "label": "重命名",

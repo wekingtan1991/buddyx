@@ -35,7 +35,7 @@ vi.mock("@tanstack/react-virtual", async () => {
 vi.stubGlobal("ResizeObserver", undefined);
 
 beforeEach(() => {
-  // 缩略图管线经 canvas 转 data URL（与 App.thumbnails.test 同一替身）。
+  // 图标管线经 canvas 转 data URL（useEntryIcons 的共享解码画布）。
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
     configurable: true,
     value: () => ({
@@ -246,61 +246,6 @@ describe("网格键盘模型（票 #128）", () => {
 
     fireEvent.keyDown(listbox(), { key: "Escape" });
     expect(cellOf("a.txt").getAttribute("aria-selected")).toBe("false");
-  });
-});
-
-describe("网格缩略图（票 #128）", () => {
-  it("只请求可见窗口；有缩略图时出图，无缩略图回类型字形", async () => {
-    const client = createBrowserStub();
-    client.thumbnailResult = {
-      entryId: "file-a",
-      width: 1,
-      height: 1,
-      rgba: [12, 34, 56, 255],
-      isFallback: false,
-    };
-    render(<App client={client} />);
-    await screen.findByText("共 3 项");
-
-    // 列表态缩略图列未开启：不发请求。
-    expect(client.thumbnailRequests).toEqual([]);
-
-    await userEvent.click(screen.getByRole("button", { name: "网格视图" }));
-    await waitFor(() => expect(client.thumbnailRequests).toHaveLength(3));
-    // 可见窗口 3 个条目各请求一次，无重复。
-    expect(new Set(client.thumbnailRequests).size).toBe(3);
-    expect(document.querySelectorAll("[data-shell-thumbnail]")).toHaveLength(3);
-  });
-
-  it("负结果（isFallback）不再重试，渲染类型字形不闪空块", async () => {
-    const client = createBrowserStub();
-    client.thumbnailResult = {
-      entryId: "file-a",
-      width: 0,
-      height: 0,
-      rgba: [],
-      isFallback: true,
-    };
-    await mountGrid(undefined, client);
-
-    await waitFor(() => expect(client.thumbnailRequests).toHaveLength(3));
-    expect(document.querySelector("[data-shell-thumbnail]")).toBeNull();
-
-    // 回前台事件重新取图：已知负结果不进请求队列。
-    const after = client.thumbnailRequests.length;
-    client.emitThumbnailsInvalidated("restored");
-    await flush();
-    expect(client.thumbnailRequests).toHaveLength(after);
-  });
-
-  it("核心分页口径（--no-entry-icons）下网格同样不请求取图", async () => {
-    window.__BUDDYX_NO_ENTRY_ICONS__ = true;
-    const client = await mountGrid();
-
-    await flush();
-    expect(client.thumbnailRequests).toEqual([]);
-    expect(client.iconRequests).toEqual([]);
-    expect(document.querySelector("[data-shell-thumbnail]")).toBeNull();
   });
 });
 

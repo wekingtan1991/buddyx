@@ -8,7 +8,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryIcon, EntrySummary, EntryThumbnail } from "../ipc/contract";
+import type { EntryIcon, EntrySummary } from "../ipc/contract";
 import { entryAt, isIndexSelected, PAGE_SIZE, targetKey } from "../features/browser/browserState";
 import { useEntryEntrance } from "../features/browser/useEntryEntrance";
 import { usePaneDrag } from "../features/browser/paneDragContext";
@@ -67,8 +67,8 @@ function useGridRowHeight(ref: RefObject<HTMLElement | null>): number {
  * FileGrid 渲染一个分屏栏的网格视图（票 128）：第二套虚拟化与键盘模型。
  *
  * 虚拟化按「网格行」切窗：每行渲染 columns 个格，虚拟器只持可见行（ADR-0005
- * 可见窗口语义与列表一致，前端不持全量、10 万项仍走分页枚举）。缩略图只为
- * 可见条目请求，复用 #58 的取图命令与 LRU/像素预算，不新增 IPC。
+ * 可见窗口语义与列表一致，前端不持全量、10 万项仍走分页枚举）。图标只为
+ * 可见条目请求，复用 #14 的取图命令与 LRU/像素预算，不新增 IPC。
  *
  * 键盘行列导航的 delta 在 useDirectoryBrowser 按本组件上抛的列数换算；
  * 选区 / 打开 / 重命名 / 复制粘贴 / 删除全部走 PaneController 同一套语义。
@@ -81,21 +81,12 @@ export function FileGrid({
   pane,
   onContextMenuRequest,
   getEntryIcon,
-  getEntryThumbnail,
-  thumbnailClearNonce = 0,
-  thumbnailReloadNonce = 0,
   onColumnsChange,
 }: {
   pane: ListViewPane;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：按条目 id 取 Shell 图标；不传时名称行保持类型映射字形。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  /** 票 #59/#128：按条目 id 取 Shell 缩略图；不传时大图区显示类型映射字形。 */
-  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
-  /** 最小化 / 持续失焦后像素清空的自增序号。 */
-  thumbnailClearNonce?: number;
-  /** 恢复前台后重新取图的自增序号。 */
-  thumbnailReloadNonce?: number;
   /** 列数解析结果上抛：全局键盘命令按活动栏的列数做行列导航。 */
   onColumnsChange?: (tabId: string, columns: number) => void;
 }) {
@@ -147,15 +138,7 @@ export function FileGrid({
       }
     }
   }
-  const { iconUrls, thumbnailUrls } = useVisibleMedia({
-    getEntryIcon,
-    getEntryThumbnail,
-    visibleIds,
-    // 网格大图区是否取图：给了取图命令才启用（列表的可选缩略图列语义不同）。
-    thumbnailsEnabled: getEntryThumbnail !== undefined,
-    thumbnailClearNonce,
-    thumbnailReloadNonce,
-  });
+  const { iconUrls } = useVisibleMedia({ getEntryIcon, visibleIds });
   const firstVisible = virtualItems.length > 0 ? virtualItems[0].index * columns : 0;
   const lastVisible =
     virtualItems.length > 0
@@ -320,7 +303,6 @@ export function FileGrid({
                           key={entry.id}
                           entry={entry}
                           iconUrl={iconUrls.get(entry.id)}
-                          thumbnailUrl={thumbnailUrls.get(entry.id)}
                           index={index}
                           total={state.total}
                           selected={isIndexSelected(state, index)}
@@ -361,15 +343,14 @@ export function FileGrid({
 }
 
 /**
- * 网格单格：大图区（缩略图或类型字形）+ 名称行 + 徽标。
+ * 网格单格：大图区（类型字形）+ 名称行 + 徽标。
  *
  * 选区 / 打开 / 重命名 / 拖拽的语义与列表行逐项一致（票 128 验收）；
- * 无缩略图 / 取图失败一律显示类型映射字形，绝不闪空块（票 #59 红线）。
+ * 大图区显示类型映射字形，绝不闪空块。
  */
 function EntryCell({
   entry,
   iconUrl,
-  thumbnailUrl,
   index,
   total,
   selected,
@@ -384,8 +365,6 @@ function EntryCell({
   entry: EntrySummary;
   /** Shell 图标 data URL；缺省 / 降级时名称行渲染类型映射字形。 */
   iconUrl: string | undefined;
-  /** Shell 缩略图 data URL；缺省 / 降级时大图区渲染类型映射字形（不空块）。 */
-  thumbnailUrl: string | undefined;
   index: number;
   total: number;
   selected: boolean;
@@ -434,28 +413,17 @@ function EntryCell({
         entering ? "row-enter" : undefined
       }`}
     >
-      {/* 大图区：缩略图按原始比例居中；字形放大到同一区域，不闪空块。 */}
+      {/* 大图区：字形放大到同一区域，不闪空块。 */}
       {editing ? null : (
         <div className="flex h-14 w-full shrink-0 items-center justify-center">
-          {thumbnailUrl ? (
-            <img
-              data-shell-thumbnail="true"
-              src={thumbnailUrl}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
-              className="max-h-14 max-w-full rounded object-contain"
-            />
-          ) : (
-            <EntryGlyph
-              kind={entry.kind}
-              className={
-                entry.kind === "directory"
-                  ? "h-14 w-14 text-accent-strong"
-                  : "h-14 w-14 text-text-muted"
-              }
-            />
-          )}
+          <EntryGlyph
+            kind={entry.kind}
+            className={
+              entry.kind === "directory"
+                ? "h-14 w-14 text-accent-strong"
+                : "h-14 w-14 text-text-muted"
+            }
+          />
         </div>
       )}
       <div className="flex min-w-0 w-full items-center gap-1">

@@ -1,8 +1,9 @@
-//! 取图服务的共享护栏与有界结构（票 #14 / #156 / #59）。
+//! 取图服务的共享护栏与有界结构（票 #14 / #156）。
 //!
-//! 图标与缩略图是两条独立的取图管线，但「可见页登记 → 解码位图 LRU → 专用
-//! Shell 线程」三段结构，以及 #156 的超时 / 熔断护栏必须完全同构。把这几段
-//! 收在本模块，避免缩略图另写一套更弱的护栏（票 #59 的硬约束）。
+//! 「可见页登记 → 解码位图 LRU → 专用 Shell 线程」三段结构，以及 #156 的
+//! 超时 / 熔断护栏收在本模块，取图管线不得另写一套更弱的护栏。
+//! （缩略图管线已随票 #362 移除，本模块现仅服务图标管线；若二期回归缩略图，
+//! 照旧复用这里的结构，不另起炉灶。）
 //!
 //! 内存红线（ADR-0005 / #101）：登记表容量固定，位图按像素设预算，离屏条目
 //! 既不请求也不驻留；Shell 原始字节不跨 IPC、不缓存。
@@ -12,10 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::contract::{
-    EntryIcon, EntryThumbnail, ICON_CACHE_MAX_PIXELS, ICON_REGISTRY_CAPACITY,
-    THUMBNAIL_CACHE_MAX_PIXELS,
-};
+use crate::contract::{EntryIcon, ICON_CACHE_MAX_PIXELS, ICON_REGISTRY_CAPACITY};
 
 /// 取图安全阈值（票 #156）。数值按真实 Shell 取图延迟分布校准，两条管线共用。
 #[derive(Debug, Clone, Copy)]
@@ -133,7 +131,7 @@ impl VisibleRegistry {
     }
 }
 
-/// 跨两条取图管线共用的位图形状：条目 id、像素数与各自的像素预算。
+/// 取图管线共用的位图形状：条目 id、像素数与各自的像素预算。
 pub(crate) trait BitmapImage: Clone + Send + Sync + 'static {
     fn entry_id(&self) -> &str;
     fn pixels(&self) -> usize;
@@ -151,20 +149,6 @@ impl BitmapImage for EntryIcon {
 
     fn cache_max_pixels() -> usize {
         ICON_CACHE_MAX_PIXELS
-    }
-}
-
-impl BitmapImage for EntryThumbnail {
-    fn entry_id(&self) -> &str {
-        &self.entry_id
-    }
-
-    fn pixels(&self) -> usize {
-        self.width as usize * self.height as usize
-    }
-
-    fn cache_max_pixels() -> usize {
-        THUMBNAIL_CACHE_MAX_PIXELS
     }
 }
 
@@ -218,18 +202,6 @@ impl<T: BitmapImage> BitmapCache<T> {
                 self.pixels -= evicted.pixels();
             }
         }
-    }
-
-    /// 只丢像素，不动调用方持有的负结果标记（票 #59 空闲清空策略）。
-    pub(crate) fn clear(&mut self) {
-        self.images.clear();
-        self.order.clear();
-        self.pixels = 0;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.images.len()
     }
 
     #[cfg(test)]

@@ -114,7 +114,6 @@
       "modified": "Date modified",
       "kind": "Type",
       "size": "Size",
-      "thumbnail": "Thumbnail",
       "listLabel": "Column: {{name}}",
       "resize": "Resize column"
     },
@@ -135,8 +134,7 @@
       "newFolder": "New folder (Ctrl+Shift+N)",
       "newFolderName": "New folder",
       "delete": "Delete to Recycle Bin (Del)",
-      "undo": "Undo (Ctrl+Z)",
-      "thumbnails": "Show thumbnail column"
+      "undo": "Undo (Ctrl+Z)"
     },
     "rename": {
       "label": "Rename",

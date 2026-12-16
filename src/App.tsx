@@ -175,47 +175,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   const handleGridColumnsChange = useCallback((tabId: string, columns: number) => {
     gridColumnsRef.current.set(tabId, columns);
   }, []);
-  // 票 #59：列表缩略图列默认关闭；核心分页口径（--no-entry-icons）下同样不取图。
-  const [thumbnailsEnabled, setThumbnailsEnabled] = useState(false);
-  const [thumbnailClearNonce, setThumbnailClearNonce] = useState(0);
-  const [thumbnailReloadNonce, setThumbnailReloadNonce] = useState(0);
-  const entryThumbnailsEnabled = entryIconsEnabled && thumbnailsEnabled;
-  // 票 128：网格是缩略图的承载面，网格态下取图跟随图标可用性（Shell 可用
-  // 即取，仍受核心口径开关约束），不依赖列表缩略图列的开关。
-  const gridThumbnailsEnabled = entryIconsEnabled && viewMode === "grid";
-  const getEntryThumbnail = useCallback(
-    (entryId: string) => client.getEntryThumbnail({ entryId }),
-    [client],
-  );
-
-  // 最小化 / 持续失焦只丢像素；恢复前台才让可见窗口重新取图。
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let active = true;
-    void client
-      .onThumbnailsInvalidated((reason) => {
-        if (!active) {
-          return;
-        }
-        if (reason === "cleared") {
-          setThumbnailClearNonce((nonce) => nonce + 1);
-        } else {
-          setThumbnailReloadNonce((nonce) => nonce + 1);
-        }
-      })
-      .then((fn) => {
-        if (active) {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {
-        // 订阅失败只影响「回前台立即重取」，不影响浏览本身。
-      });
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, [client]);
 
   /** 任一控件改动：立即写盘，并把语言 / 默认视图的「用户已选」标记置位。 */
   const updatePreferences = useCallback(
@@ -519,10 +478,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           controller={browser}
           viewMode={viewMode}
           onViewModeChange={changeViewMode}
-          thumbnailsEnabled={thumbnailsEnabled}
-          onToggleThumbnails={
-            entryIconsEnabled ? () => setThumbnailsEnabled((enabled) => !enabled) : undefined
-          }
           onOpenSettings={() => setSettingsOpen(true)}
         />
         <AddressBar controller={browser} />
@@ -628,14 +583,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
                 onToggleColumns={handleGridColumnsChange}
                 onContextMenuRequest={openContextMenu}
                 getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-                getEntryThumbnail={
-                  (viewMode === "grid" ? gridThumbnailsEnabled : entryThumbnailsEnabled)
-                    ? getEntryThumbnail
-                    : undefined
-                }
-                thumbnailsEnabled={entryThumbnailsEnabled}
-                thumbnailClearNonce={thumbnailClearNonce}
-                thumbnailReloadNonce={thumbnailReloadNonce}
               />
             ) : (
               // 单栏态：一个标签条 + 一个面板（票 #254）。面板的 aria-labelledby
@@ -653,9 +600,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
                     pane={browser.panes[0]}
                     onContextMenuRequest={openContextMenu}
                     getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-                    getEntryThumbnail={gridThumbnailsEnabled ? getEntryThumbnail : undefined}
-                    thumbnailClearNonce={thumbnailClearNonce}
-                    thumbnailReloadNonce={thumbnailReloadNonce}
                     onColumnsChange={handleGridColumnsChange}
                   />
                 ) : viewMode === "columns" ? (
@@ -669,10 +613,6 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
                     pane={browser.panes[0]}
                     onContextMenuRequest={openContextMenu}
                     getEntryIcon={entryIconsEnabled ? getEntryIcon : undefined}
-                    getEntryThumbnail={entryThumbnailsEnabled ? getEntryThumbnail : undefined}
-                    thumbnailsEnabled={entryThumbnailsEnabled}
-                    thumbnailClearNonce={thumbnailClearNonce}
-                    thumbnailReloadNonce={thumbnailReloadNonce}
                   />
                 )}
               </div>

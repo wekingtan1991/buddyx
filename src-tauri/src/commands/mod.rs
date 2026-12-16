@@ -13,7 +13,6 @@ pub mod operations;
 pub mod properties;
 pub mod scheduler;
 pub mod settings;
-pub mod thumbnails;
 pub mod updater;
 pub mod watch;
 

@@ -1,7 +1,7 @@
 import { Folder, Plus, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { EntryIcon, EntryThumbnail } from "../ipc/contract";
+import type { EntryIcon } from "../ipc/contract";
 import { resolvePaneDragEffect, type PaneDragEffect } from "../features/browser/paneDrag";
 import { usePaneDragStrict } from "../features/browser/paneDragContext";
 import { paneHeaderId } from "../features/browser/tabA11y";
@@ -36,10 +36,6 @@ export function SplitPanes({
   onToggleColumns,
   onContextMenuRequest,
   getEntryIcon,
-  getEntryThumbnail,
-  thumbnailsEnabled = false,
-  thumbnailClearNonce = 0,
-  thumbnailReloadNonce = 0,
 }: {
   controller: BrowserController;
   /** 票 128：列表 / 网格两态，会话内切换，对每栏生效。 */
@@ -49,11 +45,6 @@ export function SplitPanes({
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   /** 票 #14：转交给每栏的 FileList / FileGrid，只传不透明 id。 */
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  /** 票 #59：缩略图取图与列开关，转交给每栏的 FileList / FileGrid。 */
-  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
-  thumbnailsEnabled?: boolean;
-  thumbnailClearNonce?: number;
-  thumbnailReloadNonce?: number;
 }) {
   const { t } = useTranslation();
   const drag = usePaneDragStrict();
@@ -77,10 +68,6 @@ export function SplitPanes({
           onToggleColumns={onToggleColumns}
           onContextMenuRequest={onContextMenuRequest}
           getEntryIcon={getEntryIcon}
-          getEntryThumbnail={getEntryThumbnail}
-          thumbnailsEnabled={thumbnailsEnabled}
-          thumbnailClearNonce={thumbnailClearNonce}
-          thumbnailReloadNonce={thumbnailReloadNonce}
         />
       ))}
       <IconButton
@@ -104,10 +91,6 @@ function PaneSurface({
   onToggleColumns,
   onContextMenuRequest,
   getEntryIcon,
-  getEntryThumbnail,
-  thumbnailsEnabled,
-  thumbnailClearNonce,
-  thumbnailReloadNonce,
 }: {
   pane: PaneController;
   index: number;
@@ -117,10 +100,6 @@ function PaneSurface({
   onToggleColumns?: (tabId: string, columns: number) => void;
   onContextMenuRequest?: (request: ContextMenuRequest) => void;
   getEntryIcon?: (entryId: string) => Promise<EntryIcon>;
-  getEntryThumbnail?: (entryId: string) => Promise<EntryThumbnail>;
-  thumbnailsEnabled: boolean;
-  thumbnailClearNonce: number;
-  thumbnailReloadNonce: number;
 }) {
   const drag = usePaneDragStrict();
   const payload = dragging ? drag.state.payload : null;
@@ -167,9 +146,6 @@ function PaneSurface({
           pane={pane}
           onContextMenuRequest={onContextMenuRequest}
           getEntryIcon={getEntryIcon}
-          getEntryThumbnail={getEntryThumbnail}
-          thumbnailClearNonce={thumbnailClearNonce}
-          thumbnailReloadNonce={thumbnailReloadNonce}
           onColumnsChange={onToggleColumns}
         />
       ) : viewMode === "columns" ? (
@@ -183,10 +159,6 @@ function PaneSurface({
           pane={pane}
           onContextMenuRequest={onContextMenuRequest}
           getEntryIcon={getEntryIcon}
-          getEntryThumbnail={getEntryThumbnail}
-          thumbnailsEnabled={thumbnailsEnabled}
-          thumbnailClearNonce={thumbnailClearNonce}
-          thumbnailReloadNonce={thumbnailReloadNonce}
         />
       )}
     </div>
