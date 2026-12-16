@@ -1202,31 +1202,70 @@ async function dispatchKey(session, keyDef, modifiers = 0) {
   await session.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers, ...keyDef });
 }
 
+// 合成键偶发丢失（票 #361：第二轮 CI 两种 job 各实锤一次 Ctrl+Space 不翻转，
+// 同代码重试轮即绿）：「发键 → 观察翻转 → 有界重发」收敛进 dispatchKeyUntil，
+// M4 扩面的键驱动用例（Quick Look 的 Space/Esc/←→、强确认 Shift+Del、F5 等）
+// 一律走这里，不再赌单发。
+//
+// - verify：「键已生效」的断言。每轮预算不同——中间轮 settle 快速判断（丢了
+//   立刻补发），末轮 final 放宽，让真实失败现场浮出来而不是被重发掩盖。
+// - resendWhen：「键还没被吃掉」的可观察状态。只有它成立才重发；键其实已生效、
+//   只是观察慢时只延长观察不二次派发——Enter 重发会把改名输入框外的列表项
+//   打开，Ctrl+Z / Delete 重发会伤及无关条目，这类键必须防。缺省（null）视为可重发，
+//   仅用于重发自身幂等的键（F2 / Esc）。
+// - refocus：每轮重发前恢复焦点与前置态（键丢失常伴随焦点漂移，如重定标 Home）。
+async function dispatchKeyUntil(
+  session,
+  keyDef,
+  {
+    modifiers = 0,
+    attempts = 3,
+    settleTimeout = 2000,
+    finalTimeout = 5000,
+    verify,
+    resendWhen = null,
+    refocus = null,
+  },
+) {
+  for (let round = 1; round <= attempts; round += 1) {
+    try {
+      await verify(round === attempts ? finalTimeout : settleTimeout);
+      return;
+    } catch (error) {
+      if (round === attempts) throw error;
+    }
+    if (resendWhen === null || (await resendWhen())) {
+      if (refocus) await refocus();
+      await dispatchKey(session, keyDef, modifiers);
+    }
+  }
+}
+
 // 单选首行：Home 把键盘光标收到 0（幂等），行未被选中时 Ctrl+Space 补选（切换语义，
 // 先读 aria-selected 防止把已选中行切掉）。F2 / Delete 都要求恰好单选。
 //
 // 第二轮 CI 在两种 job 各实锤一次「行在场、Ctrl+Space 后 aria-selected 不翻转」
-// （同代码重试轮即绿）——合成键偶发丢失，不赌单发：Home 重定标 + Ctrl+Space 有界
-// 重发，最多 3 轮；末轮放宽等待让真实失败现场浮出来。
+// （同代码重试轮即绿）——合成键偶发丢失，不赌单发：每轮 Home 重定标 + Ctrl+Space
+// 走 dispatchKeyUntil 有界重发（票 #361 收敛后的公共原语）。
 async function selectSingleRowZero(page, session) {
   const listbox = page.locator('[role="listbox"]').first();
   const row = listbox.locator('[data-entry-index="0"]');
   await expect(row).toHaveCount(1, { timeout: 15000, message: "列表没有可操作的首行" });
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    await listbox.focus();
-    await dispatchKey(session, KEY_HOME);
-    if ((await row.getAttribute("aria-selected")) !== "true") {
-      await dispatchKey(session, KEY_SPACE, 2);
-    }
-    try {
-      await expect(row).toHaveAttribute("aria-selected", "true", {
-        timeout: attempt === 3 ? 5000 : 2000,
-      });
-      return;
-    } catch (error) {
-      if (attempt === 3) throw error;
-    }
+  await listbox.focus();
+  await dispatchKey(session, KEY_HOME);
+  if ((await row.getAttribute("aria-selected")) === "true") {
+    return;
   }
+  await dispatchKeyUntil(session, KEY_SPACE, {
+    modifiers: 2,
+    verify: (timeout) => expect(row).toHaveAttribute("aria-selected", "true", { timeout }),
+    // 切换语义：只在前次派发未生效（仍未选中）时重发，防止把已选中行切掉。
+    resendWhen: async () => (await row.getAttribute("aria-selected")) !== "true",
+    refocus: async () => {
+      await listbox.focus();
+      await dispatchKey(session, KEY_HOME);
+    },
+  });
 }
 
 // 地址栏原生提交（不经 submitAddressBarPath 的面包屑成功轮询）：错误态用例要走
@@ -1340,29 +1379,47 @@ async function smokeRenameUndo(page, sessionInfo) {
     await selectSingleRowZero(page, session);
 
     // F2 → 行内改名输入框（autofocus + 全选），输入新名回车提交
-    await dispatchKey(session, KEY_F2);
     const renameInput = page.locator('[data-entry-index] [data-column="name"] input');
-    await expect(renameInput).toBeVisible({ timeout: 10000 });
+    await dispatchKeyUntil(session, KEY_F2, {
+      verify: (timeout) => expect(renameInput).toBeVisible({ timeout }),
+      finalTimeout: 10000,
+    });
     await session.send("Input.insertText", { text: "rename-改名后.txt" });
-    await dispatchKey(session, KEY_ENTER);
-
-    // Node 侧核 fs：改名落盘（列表刷新另有换代机制，这里以文件系统为真相）
-    await expect
-      .poll(() => existsSync(original), { timeout: 15000, message: "改名后旧名仍在磁盘上" })
-      .toBe(false);
-    await expect
-      .poll(() => existsSync(renamed), { timeout: 15000, message: "新名未落到磁盘" })
-      .toBe(true);
+    await dispatchKeyUntil(session, KEY_ENTER, {
+      settleTimeout: 2000,
+      finalTimeout: 15000,
+      verify: async (timeout) => {
+        // Node 侧核 fs：改名落盘（列表刷新另有换代机制，这里以文件系统为真相）
+        await expect
+          .poll(() => existsSync(original), { timeout, message: "改名后旧名仍在磁盘上" })
+          .toBe(false);
+        await expect
+          .poll(() => existsSync(renamed), { timeout, message: "新名未落到磁盘" })
+          .toBe(true);
+      },
+      // 输入框还在 = Enter 确实没被吃掉，可重发；已退出编辑态则只延长观察——
+      // 重发会把改名输入框外的列表项打开（票 #361 防误发）。
+      resendWhen: () => renameInput.isVisible(),
+    });
 
     // Ctrl+Z（焦点夺回列表，防输入框残留吞键）：ADR-0003 反向改名
     await page.locator('[role="listbox"]').first().focus();
-    await dispatchKey(session, KEY_CTRL_Z, 2);
-    await expect
-      .poll(() => existsSync(renamed), { timeout: 15000, message: "撤销后新名仍在磁盘上" })
-      .toBe(false);
-    await expect
-      .poll(() => existsSync(original), { timeout: 15000, message: "撤销后原名未还原" })
-      .toBe(true);
+    await dispatchKeyUntil(session, KEY_CTRL_Z, {
+      modifiers: 2,
+      settleTimeout: 2000,
+      finalTimeout: 15000,
+      verify: async (timeout) => {
+        await expect
+          .poll(() => existsSync(renamed), { timeout, message: "撤销后新名仍在磁盘上" })
+          .toBe(false);
+        await expect
+          .poll(() => existsSync(original), { timeout, message: "撤销后原名未还原" })
+          .toBe(true);
+      },
+      // 新名还在磁盘 = 撤销尚未发生，可重发；还原一旦落盘绝不再发——
+      // 重发会撤销到本用例无关的更早步骤（票 #361 防误发）。
+      resendWhen: async () => existsSync(renamed),
+    });
   } finally {
     await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
     if (session) await session.detach().catch(() => {});
@@ -1411,10 +1468,17 @@ async function smokeDeleteRecycleUndo(page, sessionInfo) {
     const keeper = target === aaaPath ? zzzPath : aaaPath;
 
     // Delete：固定盘无确认对话框直接送回收站（IFileOperation + FOF_ALLOWUNDO）
-    await dispatchKey(session, KEY_DELETE);
-    await expect
-      .poll(() => existsSync(target), { timeout: 15000, message: "Delete 后文件仍在原目录" })
-      .toBe(false);
+    await dispatchKeyUntil(session, KEY_DELETE, {
+      settleTimeout: 2000,
+      finalTimeout: 15000,
+      verify: (timeout) =>
+        expect
+          .poll(() => existsSync(target), { timeout, message: "Delete 后文件仍在原目录" })
+          .toBe(false),
+      // 目标还在原目录 = 键未生效可重发；已消失则只延长观察——此时列表少了一行，
+      // 重发 Delete 会伤及下一行（票 #361 防误发）。
+      resendWhen: async () => existsSync(target),
+    });
     await expect
       .poll(() => existsSync(keeper), { timeout: 10000, message: "留存文件不应被波及" })
       .toBe(true);
@@ -1437,13 +1501,21 @@ async function smokeDeleteRecycleUndo(page, sessionInfo) {
     // Ctrl+Z：从回收站还原到原路径（走 IFileOperation，轮询放宽到 30s）。
     // 目录仍有留存文件，listbox 常驻，焦点链路与 rename 用例同构。
     await page.locator('[role="listbox"]').first().focus();
-    await dispatchKey(session, KEY_CTRL_Z, 2);
-    await expect
-      .poll(() => existsSync(target), {
-        timeout: 30000,
-        message: "撤销后文件未从回收站还原回原路径",
-      })
-      .toBe(true);
+    await dispatchKeyUntil(session, KEY_CTRL_Z, {
+      modifiers: 2,
+      settleTimeout: 2000,
+      finalTimeout: 30000,
+      verify: (timeout) =>
+        expect
+          .poll(() => existsSync(target), {
+            timeout,
+            message: "撤销后文件未从回收站还原回原路径",
+          })
+          .toBe(true),
+      // 未还原回原路径才可重发；还原落盘后绝不再发（防撤销到无关步骤，
+      // 票 #361 防误发）。
+      resendWhen: async () => !existsSync(target),
+    });
   } finally {
     await navigateToFixtureFirst(page, sessionInfo).catch(() => {});
     if (session) await session.detach().catch(() => {});
@@ -1556,8 +1628,10 @@ async function smokeErrorStates(page, sessionInfo) {
     await expect(page.locator('[role="listbox"]').first()).toBeVisible({ timeout: 5000 });
     // 必须先退出编辑态，面包屑 <nav> 才会重新挂载——否则上面的限定定位器在编辑态下
     // 无匹配元素，textContent() 会空等到超时。原代码把 Esc 放在断言之后，顺序颠倒。
-    await dispatchKey(session, KEY_ESC);
-    await expect(location).toBeVisible({ timeout: 5000, message: "退出编辑态后面包屑未恢复" });
+    await dispatchKeyUntil(session, KEY_ESC, {
+      verify: (timeout) =>
+        expect(location).toBeVisible({ timeout, message: "退出编辑态后面包屑未恢复" }),
+    });
     await expect
       .poll(() => location.textContent(), { timeout: 5000, message: "错误提交后面包屑不应变化" })
       .toContain("typical-500");
