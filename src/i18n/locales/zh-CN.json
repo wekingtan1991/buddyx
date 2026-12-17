@@ -7,6 +7,18 @@
     "description": "界面渲染时发生异常。重新加载窗口后重试。",
     "reload": "重新加载"
   },
+  "quickLook": {
+    "title": "快速预览",
+    "loading": "正在加载预览…",
+    "unavailable": "暂时无法预览该文件。",
+    "tooLarge": "文件过大（超过 50 MB），不预览内容。",
+    "unsupported": "该格式暂不支持预览。",
+    "truncated": "文本较长，仅显示前 1 MB。",
+    "hint": "Esc 关闭 · ←/→ 在选区内切换",
+    "prev": "上一个",
+    "next": "下一个",
+    "close": "关闭预览"
+  },
   "language": {
     "label": "界面语言",
     "zhCN": "简体中文",
@@ -264,6 +276,7 @@
       "rangeInvalid": "选区范围无效，请重新选择。",
       "selectionExpired": "文件夹在选中之后发生了变化，请刷新后重新选择。",
       "entryIdInvalid": "条目标识无效。",
+      "previewUnavailable": "无法预览该条目，请刷新目录后重试。",
       "entryHandleExpired": "条目信息已过期，请刷新目录后重试。",
       "entryMismatch": "条目不属于源目录，操作已取消。",
       "operationNotFound": "找不到该操作，可能已经结束。",

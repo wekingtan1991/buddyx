@@ -17,6 +17,7 @@ pub mod ole_drag;
 pub mod operations;
 pub mod order;
 pub mod paths;
+pub mod preview;
 pub mod roots;
 pub mod shell_open;
 pub mod shell_props;

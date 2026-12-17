@@ -122,6 +122,14 @@ impl IconService {
         register_entries(&mut registry, &directory, entries);
     }
 
+    /// 反解可见页登记的条目 id → 真实路径（票 #338 Quick Look）。
+    ///
+    /// 与取图共用同一份登记表：只服务刚下发过的可见条目，离屏 / 过期 id
+    /// 返回 `None`。路径只在本层出现，命令层与前端都不接触。
+    pub fn resolve_path(&self, entry_id: &str) -> Option<PathBuf> {
+        self.lock_registry().get(entry_id)
+    }
+
     /// 按条目 id 取图；超时 / 熔断 / 失败都降级为 `is_fallback`，
     /// 绝不空块、绝不回传路径。
     ///

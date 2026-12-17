@@ -10,23 +10,25 @@ use buddyx_lib::contract::{
     DEFAULT_PAGE_SIZE, DRAG_REGISTRY_CAPACITY, DRAG_SUMMARY_NAME_LIMIT, DeleteProbe, DeleteRequest,
     DensityPreference, DirListingPage, DirListingRequest, DirTarget, DirectoryChange,
     DragDropPosition, DragEffect, DragInSummary, DropPathsRequest, EntryIcon, EntryIconRequest,
-    EntryKind, EntryPathsOutcome, EntryPropertiesRequest, EntrySummary, ExternalToolView,
-    FailureKind, FileOperationRequest, IpcError, LaunchExternalToolRequest, MAX_FILTER_LEN,
-    MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind, MutationOutcome, NavigationTargetView,
-    OpenEntryRequest, OpenOutcome, OpenOutcomeKind, OperationAccepted, OperationEntry,
-    OperationFailure, OperationKind, OperationProgress, PageRequest, PickProgramOutcome,
-    PropertiesAccepted, QuickAccessEntry, RenameRequest, RestoreRename, RootDescriptor, RootKind,
-    STAGING_MAX_AGE_DAYS, STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec,
-    SourceSelectionRequest, StartDragAccepted, StorageMedium, TransactionState,
-    UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS, UndoKind, UndoOutcome, UndoState, UpdateAvailability,
-    UpdateCheckResult, UpdateDownloadEvent, UpdateDownloadEventKind, UpdateFailure,
-    UpdateFailureStage, ViewModePreference, ViewRange,
+    EntryKind, EntryPathsOutcome, EntryPreview, EntryPreviewRequest, EntryPropertiesRequest,
+    EntrySummary, ExternalToolView, FailureKind, FileOperationRequest, IpcError,
+    LaunchExternalToolRequest, MAX_FILTER_LEN, MAX_PAGE_SIZE, MAX_SEGMENT_DEPTH, MutationKind,
+    MutationOutcome, NavigationTargetView, OpenEntryRequest, OpenOutcome, OpenOutcomeKind,
+    OperationAccepted, OperationEntry, OperationFailure, OperationKind, OperationProgress,
+    PageRequest, PickProgramOutcome, PreviewKind, PropertiesAccepted, QuickAccessEntry,
+    RenameRequest, RestoreRename, RootDescriptor, RootKind, STAGING_MAX_AGE_DAYS,
+    STAGING_MAX_BYTES, STAGING_MAX_ITEMS, SortDirection, SortKey, SortSpec, SourceSelectionRequest,
+    StartDragAccepted, StorageMedium, TransactionState, UNDO_STEP_MAX_BYTES, UNDO_STEP_MAX_ITEMS,
+    UndoKind, UndoOutcome, UndoState, UpdateAvailability, UpdateCheckResult, UpdateDownloadEvent,
+    UpdateDownloadEventKind, UpdateFailure, UpdateFailureStage, ViewModePreference, ViewRange,
 };
 
 const REQUEST_FIXTURE: &str = include_str!("fixtures/dir_listing_request.json");
 const PAGE_FIXTURE: &str = include_str!("fixtures/dir_listing_page.json");
 const ICON_REQUEST_FIXTURE: &str = include_str!("fixtures/entry_icon_request.json");
 const ICON_FIXTURE: &str = include_str!("fixtures/entry_icon.json");
+const PREVIEW_REQUEST_FIXTURE: &str = include_str!("fixtures/entry_preview_request.json");
+const PREVIEW_FIXTURE: &str = include_str!("fixtures/entry_preview.json");
 const LIMITS_FIXTURE: &str = include_str!("fixtures/contract_limits.json");
 const HOME_FIXTURE: &str = include_str!("fixtures/browser_home.json");
 const VIEW_FIXTURE: &str = include_str!("fixtures/navigation_target_view.json");
@@ -143,6 +145,24 @@ fn sample_icon() -> EntryIcon {
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ],
         is_fallback: false,
+    }
+}
+
+fn sample_preview_request() -> EntryPreviewRequest {
+    EntryPreviewRequest {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+    }
+}
+
+fn sample_preview() -> EntryPreview {
+    EntryPreview {
+        entry_id: "a1b2c3d4e5f60718".to_owned(),
+        name: "示例.png".to_owned(),
+        kind: PreviewKind::Image,
+        mime: "image/png".to_owned(),
+        payload_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==".to_owned(),
+        size_bytes: 70,
+        truncated: false,
     }
 }
 
@@ -444,6 +464,47 @@ fn icon_request_serialization_matches_snapshot() {
 fn icon_serialization_matches_snapshot() {
     let json = serde_json::to_string_pretty(&sample_icon()).expect("取图结果必须可序列化");
     assert_snapshot(&format!("{json}\n"), ICON_FIXTURE, "entry_icon.json");
+}
+
+#[test]
+fn preview_request_serialization_matches_snapshot() {
+    let json =
+        serde_json::to_string_pretty(&sample_preview_request()).expect("预览请求必须可序列化");
+    assert_snapshot(
+        &format!("{json}\n"),
+        PREVIEW_REQUEST_FIXTURE,
+        "entry_preview_request.json",
+    );
+}
+
+#[test]
+fn preview_serialization_matches_snapshot() {
+    let json = serde_json::to_string_pretty(&sample_preview()).expect("预览结果必须可序列化");
+    assert_snapshot(&format!("{json}\n"), PREVIEW_FIXTURE, "entry_preview.json");
+}
+
+#[test]
+fn preview_request_exposes_no_path_field() {
+    // 票 #338 红线：请求只有不透明条目 id，没有任何路径 / 目录目标 / 名称片段。
+    let json = serde_json::to_value(sample_preview_request()).expect("可序列化");
+    let object = json.as_object().expect("预览请求必须是对象");
+    assert_eq!(object.len(), 1, "预览请求只允许一个 entryId 字段");
+    for key in object.keys() {
+        assert!(
+            !key.to_lowercase().contains("path"),
+            "红线：预览请求不得出现路径字段 `{key}`"
+        );
+    }
+    assert_eq!(sample_preview_request().validate(), Ok(()));
+    for smuggled in ["C:\\Users\\a.png", "../secret.png", "folder\\a.png"] {
+        let request = EntryPreviewRequest {
+            entry_id: smuggled.to_owned(),
+        };
+        assert!(
+            request.validate().is_err(),
+            "路径样式字符串不得伪装成条目 id"
+        );
+    }
 }
 
 #[test]
@@ -1617,6 +1678,10 @@ fn all_enum_tags() -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
         (
             "ViewModePreference".to_owned(),
             enum_tags!(ViewModePreference: List, Grid, Columns),
+        ),
+        (
+            "PreviewKind".to_owned(),
+            enum_tags!(PreviewKind: Image, Audio, Video, Text, TooLarge, Unsupported),
         ),
         (
             "EntryKind".to_owned(),

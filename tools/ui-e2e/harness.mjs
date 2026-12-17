@@ -1971,10 +1971,79 @@ async function smokeColumnsView(page, sessionInfo) {
   }
 }
 
+/**
+ * 票 #338 Quick Look：真机 Space 弹预览、Esc 关、←/→ 选区内切换。
+ *
+ * 夹具自建两个文本文件；Space 是无修饰、有副作用的键，走 dispatchKeyUntil
+ * 有界重发并以浮层出现为 verify（合成键偶发丢失，票 #361）。Esc 幂等可重发；
+ * ←/→ 切换用浮层计数器的变化作 verify，只在未变化时重发，避免连按跳过项。
+ */
+async function smokeQuickLook(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(
+    fixtureDir,
+    "..",
+    `ui-e2e-quick-look-${process.hrtime.bigint().toString(36)}`,
+  );
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  // 名称决定排序：a / b 两个 txt 排在前面，选中首行 predictable。
+  writeFileSync(join(caseDir, "a.txt"), "# 预览A\n\n正文A\n", "utf8");
+  writeFileSync(join(caseDir, "b.txt"), "# 预览B\n\n正文B\n", "utf8");
+
+  const session = await page.context().newCDPSession(page);
+  const listbox = page.locator('[role="listbox"]').first();
+  const overlay = page.locator('[data-testid="quick-look"]');
+  const counter = overlay
+    .locator("span")
+    .filter({ hasText: /^\d+ \/ \d+$/ })
+    .first();
+
+  try {
+    await listbox.focus();
+    await submitAddressBarPath(page, session, caseDir);
+    await expect(listbox).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => counter.count(), { timeout: 5000 }).toBe(0);
+
+    // 单选首行（Ctrl+Space 幂等守卫见 selectSingleRowZero）。
+    await selectSingleRowZero(page, session);
+
+    await dispatchKeyUntil(session, KEY_SPACE, {
+      verify: (timeout) => expect(overlay).toBeVisible({ timeout }),
+    });
+    // 文本预览由 react-markdown 渲染 a.txt 的标题。
+    await expect(overlay.locator("h1").first()).toHaveText("预览A", { timeout: 10000 });
+    await expect(counter).toHaveText("1 / 2", { timeout: 10000 });
+
+    // → 切到 b.txt：只有计数器还没变时才重发，避免连按越界。
+    const KEY_RIGHT = {
+      key: "ArrowRight",
+      code: "ArrowRight",
+      windowsVirtualKeyCode: 39,
+      nativeVirtualKeyCode: 39,
+    };
+    await dispatchKeyUntil(session, KEY_RIGHT, {
+      verify: (timeout) => expect(counter).toHaveText("2 / 2", { timeout }),
+      resendWhen: async () => (await counter.textContent()) !== "2 / 2",
+    });
+    await expect(overlay.locator("h1").first()).toHaveText("预览B", { timeout: 10000 });
+
+    // Esc 幂等，缺省可重发；关闭后浮层不在 DOM（AnimatePresence 退场）。
+    await dispatchKeyUntil(session, KEY_ESC, {
+      verify: (timeout) => expect(overlay).toHaveCount(0, { timeout }),
+    });
+  } finally {
+    await submitAddressBarPath(page, session, fixtureDir).catch(() => {});
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
 const SMOKES = [
   { name: "typical-500-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
+  { name: "quick-look-preview", run: smokeQuickLook },
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
   { name: "filter-request-backend-paginated", run: smokeFilterBackend },

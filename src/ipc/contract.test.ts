@@ -34,6 +34,8 @@ import pageFixture from "../../src-tauri/tests/fixtures/dir_listing_page.json";
 import requestFixture from "../../src-tauri/tests/fixtures/dir_listing_request.json";
 import iconFixture from "../../src-tauri/tests/fixtures/entry_icon.json";
 import iconRequestFixture from "../../src-tauri/tests/fixtures/entry_icon_request.json";
+import previewFixture from "../../src-tauri/tests/fixtures/entry_preview.json";
+import previewRequestFixture from "../../src-tauri/tests/fixtures/entry_preview_request.json";
 import ipcErrorFixture from "../../src-tauri/tests/fixtures/ipc_error.json";
 import renameRequestFixture from "../../src-tauri/tests/fixtures/rename_request.json";
 import viewFixture from "../../src-tauri/tests/fixtures/navigation_target_view.json";
@@ -80,6 +82,9 @@ import {
   type DropPathsRequest,
   type EntryIcon,
   type EntryIconRequest,
+  type EntryPreview,
+  type EntryPreviewRequest,
+  type PreviewKind,
   type EntryPathsOutcome,
   type EntryPropertiesRequest,
   type ExternalToolView,
@@ -285,6 +290,21 @@ const sampleIcon: EntryIcon = {
   height: 2,
   rgba: [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
   isFallback: false,
+};
+
+const samplePreviewRequest: EntryPreviewRequest = {
+  entryId: "a1b2c3d4e5f60718",
+};
+
+const samplePreview: EntryPreview = {
+  entryId: "a1b2c3d4e5f60718",
+  name: "示例.png",
+  kind: "image",
+  mime: "image/png",
+  payloadBase64:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+  sizeBytes: 70,
+  truncated: false,
 };
 
 /** 票 #120：外部工具视图只有不透明引用，没有路径字段。 */
@@ -509,6 +529,14 @@ describe("IPC 契约镜像", () => {
 
   it("取图结果形状与 Rust 快照一致", () => {
     expect(sampleIcon).toEqual(iconFixture);
+  });
+
+  it("预览请求形状与 Rust 快照一致", () => {
+    expect(samplePreviewRequest).toEqual(previewRequestFixture);
+  });
+
+  it("预览结果形状与 Rust 快照一致", () => {
+    expect(samplePreview).toEqual(previewFixture);
   });
 
   it("启动信息形状与 Rust 快照一致", () => {
@@ -766,6 +794,14 @@ describe("IPC 传输表面（票 #71）", () => {
         columns: true,
       } satisfies Record<ViewModePreference, true>,
       EntryKind: { directory: true, file: true } satisfies Record<EntryKind, true>,
+      PreviewKind: {
+        image: true,
+        audio: true,
+        video: true,
+        text: true,
+        tooLarge: true,
+        unsupported: true,
+      } satisfies Record<PreviewKind, true>,
       IpcErrorCode: {
         CONTRACT_VIOLATION: true,
         NOT_IMPLEMENTED: true,

@@ -16,6 +16,7 @@ import { ExternalLinkConfirmDialog } from "./components/ExternalLinkConfirmDialo
 import { FilterBox } from "./components/FilterBox";
 import { PermanentDeleteDialog } from "./components/PermanentDeleteDialog";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { QuickLook } from "./components/QuickLook";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShelfPanel } from "./components/ShelfPanel";
 import { UpdateDialog } from "./components/UpdateDialog";
@@ -35,6 +36,8 @@ import {
   selectionIntent,
 } from "./features/browser/browserState";
 import { areEntryIconsEnabled } from "./features/browser/entryIconPreference";
+import { ownsFileCommands } from "./features/browser/keyboard";
+import { useQuickLook } from "./features/browser/quickLook";
 import { PaneDragProvider } from "./features/browser/paneDragContext";
 import { TAB_PANEL_ID, tabTriggerId } from "./features/browser/tabA11y";
 import { useDirectoryBrowser } from "./features/browser/useDirectoryBrowser";
@@ -106,6 +109,15 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
     viewMode,
   );
   const { onKeyDown } = browser;
+  // 票 #338：Quick Look 挂活动栏选区；浮层键位在窗口 handler 里先于列表消费。
+  const activePane = browser.panes.find((pane) => pane.active) ?? browser.panes[0];
+  const quickLook = useQuickLook(client, activePane.state);
+  // ref 让窗口键盘 handler 保持稳定（不在每次状态变化时重新 addEventListener），
+  // 同时总读到最新的 Quick Look 控制器。
+  const quickLookRef = useRef(quickLook);
+  useEffect(() => {
+    quickLookRef.current = quickLook;
+  }, [quickLook]);
   const updateFlow = useUpdateFlow(client);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const externalTools = useExternalTools(client);
@@ -239,6 +251,27 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   // 同时先于 WebView2 的内置后退处理 preventDefault。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      // 票 #338：Quick Look 的键位先于列表命令消费——浮层开着时 Esc 关它、
+      // ←/→ 在选区内切换，绝不漏给列表的 clearSelection / moveCursor。
+      const look = quickLookRef.current;
+      if (look.open) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          look.close();
+          return;
+        }
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          look.step(event.key === "ArrowLeft" ? -1 : 1);
+          return;
+        }
+        // 浮层开着时吞掉空格的默认滚动；再按一次 Space 关闭（Explorer 同款）。
+        if (event.key === " " && !event.ctrlKey && !event.shiftKey) {
+          event.preventDefault();
+          look.close();
+          return;
+        }
+      }
       // 对话框与右键菜单各有键盘处理：暂停文件列表的全局快捷键，避免弹窗时
       // Delete 又触发一次删除、菜单打开时方向键又驱动列表（票 #68 评审提示）。
       if (
@@ -250,6 +283,22 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
         contextMenu
       ) {
         return;
+      }
+      // Space（裸键，焦点在列表）：弹预览。keyboard.ts 刻意不拦裸空格（保留
+      // 原生滚动 / 按钮激活），所以这里在列表域内先拦下，其余交回列表命令表。
+      if (
+        !look.open &&
+        event.key === " " &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.repeat &&
+        ownsFileCommands(event.target)
+      ) {
+        if (look.openFromSelection()) {
+          event.preventDefault();
+          return;
+        }
       }
       if (browser.onContextMenuKeyDown(event)) {
         openContextMenuAtCursor();
@@ -682,6 +731,18 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           onRetry={() => void updateFlow.check()}
         />
       ) : null}
+
+      <QuickLook
+        open={quickLook.open}
+        name={quickLook.entry?.name ?? ""}
+        position={quickLook.position}
+        total={quickLook.total}
+        preview={quickLook.preview}
+        loading={quickLook.loading}
+        errorKey={quickLook.errorKey}
+        onClose={quickLook.close}
+        onStep={quickLook.step}
+      />
     </div>
   );
 }

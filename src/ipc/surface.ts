@@ -27,6 +27,8 @@ export const IPC_COMMANDS = {
   describeNavigationTarget: { name: "describe_navigation_target", args: [IPC_ARGS.target] },
   listDirectoryPage: { name: "list_directory_page", args: [IPC_ARGS.request] },
   getEntryIcon: { name: "get_entry_icon", args: [IPC_ARGS.request] },
+  /** 票 #338：单文件预览载荷——请求只有不透明条目 id。 */
+  getEntryPreview: { name: "get_entry_preview", args: [IPC_ARGS.request] },
   setWatchedDirectories: { name: "set_watched_directories", args: [IPC_ARGS.targets] },
   probeConflicts: { name: "probe_conflicts", args: [IPC_ARGS.request] },
   startOperation: { name: "start_file_operation", args: [IPC_ARGS.request] },

@@ -22,6 +22,8 @@ import type {
   DropPathsRequest,
   EntryIcon,
   EntryIconRequest,
+  EntryPreview,
+  EntryPreviewRequest,
   EntryPathsOutcome,
   EntryPropertiesRequest,
   ExternalToolView,
@@ -65,6 +67,8 @@ export interface IpcClient {
   listDirectoryPage(request: DirListingRequest): Promise<DirListingPage>;
   /** 按不透明条目 id 取一张 Shell 图标；失败由后端标 `isFallback`。 */
   getEntryIcon(request: EntryIconRequest): Promise<EntryIcon>;
+  /** 票 #338：按不透明条目 id 读单文件预览载荷。 */
+  getEntryPreview(request: EntryPreviewRequest): Promise<EntryPreview>;
   /** 解析用户原样输入的地址栏文本；路径解析由 Rust 完成。 */
   resolveNavigationTarget(input: string): Promise<NavigationTargetView>;
   /** 把逻辑目标格式化为地址栏显示文本；不访问磁盘。 */
@@ -211,6 +215,13 @@ export const ipcClient: IpcClient = {
   getEntryIcon(request: EntryIconRequest): Promise<EntryIcon> {
     // 只传后端铸造的 id；路径反解与 Shell 调用全在 Rust 专用线程。
     return invoke<EntryIcon>(IPC_COMMANDS.getEntryIcon.name, {
+      [IPC_ARGS.request]: request,
+    });
+  },
+
+  getEntryPreview(request: EntryPreviewRequest): Promise<EntryPreview> {
+    // 只传后端铸造的 id；路径反解、判型与有界读取全在 Rust 阻塞线程池。
+    return invoke<EntryPreview>(IPC_COMMANDS.getEntryPreview.name, {
       [IPC_ARGS.request]: request,
     });
   },
