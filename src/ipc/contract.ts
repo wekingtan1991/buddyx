@@ -242,6 +242,34 @@ export interface EntryIcon {
   isFallback: boolean;
 }
 
+/**
+ * 单文件预览请求（票 #338）：只有后端铸造的不透明条目 id。
+ * 路径由后端从可见页登记表反解，前端不构造、不猜测路径。
+ */
+export interface EntryPreviewRequest {
+  entryId: string;
+}
+
+/** 预览判型：后端按魔数判定，前端只据此选渲染分支。 */
+export type PreviewKind = "image" | "audio" | "video" | "text" | "tooLarge" | "unsupported";
+
+/**
+ * 单文件预览载荷（票 #338）。
+ *
+ * `payloadBase64` 内联字节，前端拼 `data:<mime>;base64,…`（图片/音视频/text）。
+ * `tooLarge` / `unsupported` 态载荷为空，按 `kind` 显示文案，不走 toast。
+ * `name` 由后端从真实路径取，前端不切字符串。
+ */
+export interface EntryPreview {
+  entryId: string;
+  name: string;
+  kind: PreviewKind;
+  mime: string;
+  payloadBase64: string;
+  sizeBytes: number;
+  truncated: boolean;
+}
+
 export interface DirListingPage {
   entries: EntrySummary[];
   /** 当前目录条目总数；有过滤词时是命中数。 */

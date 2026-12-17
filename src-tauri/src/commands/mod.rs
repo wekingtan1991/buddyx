@@ -10,6 +10,7 @@ pub mod icons;
 pub mod mutations;
 pub mod open;
 pub mod operations;
+pub mod preview;
 pub mod properties;
 pub mod scheduler;
 pub mod settings;

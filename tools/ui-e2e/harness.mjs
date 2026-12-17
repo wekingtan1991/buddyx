@@ -1971,10 +1971,67 @@ async function smokeColumnsView(page, sessionInfo) {
   }
 }
 
+/**
+ * 票 #338 Quick Look：真机 Space 弹预览、Esc 关。
+ *
+ * 夹具自建一个文本文件；Space 是无修饰、有副作用的键，走 dispatchKeyUntil
+ * 有界重发并以浮层出现为 verify（合成键偶发丢失，票 #361）。Esc 幂等可重发。
+ * ←/→ 选区内切换与 Markdown 渲染由单测（App.quickLook.test.tsx）覆盖——真机
+ * 用例只守「按键能开 / 能关」这两个不可替代 WebView 的环节，避免脆弱的多步
+ * 选区断言失败后污染后续 smoke（首轮 CI 实锤的级联）。
+ */
+async function smokeQuickLook(page, sessionInfo) {
+  const fixtureDir = resolve(sessionInfo.fixture);
+  const caseDir = resolve(
+    fixtureDir,
+    "..",
+    `ui-e2e-quick-look-${process.hrtime.bigint().toString(36)}`,
+  );
+  rmSync(caseDir, { recursive: true, force: true });
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "a.txt"), "# 预览A\n\n正文A\n", "utf8");
+
+  const session = await page.context().newCDPSession(page);
+  const listbox = page.locator('[role="listbox"]').first();
+  const overlay = page.locator('[data-testid="quick-look"]');
+
+  try {
+    await listbox.focus();
+    await submitAddressBarPath(page, session, caseDir);
+    await expect(listbox).toBeVisible({ timeout: 15000 });
+    // 先确认真的进了自建目录，再按键——导航失败时的焦点/行号毫无意义。
+    await expect(listbox).toContainText("a.txt", { timeout: 10000 });
+    await listbox.focus();
+
+    // 单选首行（Ctrl+Space 幂等守卫见 selectSingleRowZero）。
+    await selectSingleRowZero(page, session);
+    await dispatchKeyUntil(session, KEY_SPACE, {
+      verify: (timeout) => expect(overlay).toBeVisible({ timeout }),
+    });
+    // 文本预览由 react-markdown 渲染 a.txt 的标题（CJK 文本跨 sniff 边界也须判型
+    // 为 Text——第三轮 CI 实锤过 16 字节切断多字节字符被误判 Unsupported 的 bug）。
+    await expect(overlay.locator("h1").first()).toHaveText("预览A", { timeout: 10000 });
+
+    // Esc 幂等，缺省可重发；关闭后浮层不在 DOM（AnimatePresence 退场）。
+    await dispatchKeyUntil(session, KEY_ESC, {
+      verify: (timeout) => expect(overlay).toHaveCount(0, { timeout }),
+    });
+  } finally {
+    // 无论断言在哪一步失败，都必须先关掉浮层——否则 z-50 遮罩拦截后续 smoke
+    // 的鼠标点击（首轮 CI 实锤：本例失败后污染 pane-drag / filter 两例）。
+    // 只发 Esc（幂等）；绝不手动 remove React 节点（会撕碎 Fiber 树，让后续
+    // 用例在坏掉的 DOM 上无限等待）。
+    await dispatchKey(session, KEY_ESC).catch(() => {});
+    await session.detach().catch(() => {});
+    rmSync(caseDir, { recursive: true, force: true });
+  }
+}
+
 const SMOKES = [
   { name: "typical-500-rows", run: smokeTypicalRows },
   { name: "wheel-scroll-viewport", run: smokeWheelScroll },
   { name: "cdp-key-navigation", run: smokeKeyboard },
+  { name: "quick-look-preview", run: smokeQuickLook },
   { name: "row-enter-no-replay", run: smokeRowEnterNoReplay },
   { name: "pane-drag-move-cross-pane", run: smokePaneDrag },
   { name: "filter-request-backend-paginated", run: smokeFilterBackend },

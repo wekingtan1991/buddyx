@@ -485,6 +485,78 @@ pub const ICON_CACHE_MAX_PIXELS: usize = 1_048_576;
 /// 可见页登记表的容量：只登记真正下发过的条目，不是整目录的全量句柄表。
 pub const ICON_REGISTRY_CAPACITY: usize = 2048;
 
+// ── 单文件预览（票 #338 Quick Look） ──────────────────────────────────────
+
+/// 单文件预览的最大字节数（50 MiB）；超过按结构化 `tooLarge` 返回，不读内容。
+pub const MAX_PREVIEW_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 文本预览的最大字节数（1 MiB）；超过则截断并置 `truncated`。
+pub const MAX_PREVIEW_TEXT_BYTES: usize = 1024 * 1024;
+
+/// 判型时读取的头部字节数；WebP / MP4 的魔数落在前 12 字节内。
+pub const PREVIEW_SNIFF_BYTES: usize = 16;
+
+/// 预览请求：只有后端铸造的不透明条目 id（票 #338）。
+///
+/// 与图标请求同形（§7）：没有路径、没有目录目标、没有名称片段。路径由后端
+/// 从「可见页登记表」反解——该登记表由 `list_directory_page` 填充，与图标
+/// 共用一份，不会为了预览再建一套全量句柄表（ADR-0005）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryPreviewRequest {
+    /// 后端铸造的不透明条目 id（`mint_entry_id` 产出的 16 位十六进制）。
+    pub entry_id: String,
+}
+
+impl EntryPreviewRequest {
+    /// 校验 id 形状：16 位十六进制，路径样式字符串一律契约违规。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.entry_id.len() != 16 || !self.entry_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(IpcError::contract_violation("ipc.error.entryIdInvalid"));
+        }
+        Ok(())
+    }
+}
+
+/// 预览判型（票 #338）：**魔数判定，不信任扩展名**。
+///
+/// 顺序即渲染分工：图片进 `<img>`，音视频进原生 `<audio>/<video>`，文本进
+/// Markdown 渲染器。`Unsupported` 表示魔数不认识（PDF 属二期）或二进制损坏；
+/// `TooLarge` 是结构化状态而非错误——前端据 `kind` 显示文案，不走 toast。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewKind {
+    Image,
+    Audio,
+    Video,
+    Text,
+    TooLarge,
+    Unsupported,
+}
+
+/// 单文件预览载荷（票 #338）。
+///
+/// `payload_base64` 是内联字节的 base64 文本，前端直接拼 `data:<mime>;base64,…`
+/// 的 URL；不用 `Vec<u8>` 是为了避免 serde 把每个字节序列化成 JSON 数字，
+/// 让 50 MiB 上限的载荷膨胀成几倍体积。`mime` 为空串表示载荷不可内联。
+/// 名称片段由后端从登记表里的真实路径取，前端不切字符串（§7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryPreview {
+    pub entry_id: String,
+    /// 后端从路径 `file_name` 取的展示名（单个片段，不含路径）。
+    pub name: String,
+    pub kind: PreviewKind,
+    /// data URL 用的 MIME（如 `image/png`）；非内联态为空串。
+    pub mime: String,
+    pub payload_base64: String,
+    /// 文件真实字节数，前端展示用。
+    pub size_bytes: u64,
+    /// 文本超过 `MAX_PREVIEW_TEXT_BYTES` 时被截断。
+    pub truncated: bool,
+}
+
 /// 拖拽句柄注册表的单窗口容量上限（票 #206）。
 ///
 /// 长会话里反复拖拽也不允许注册表无界增长：超过容量按 LRU 淘汰最久未用的
@@ -2061,6 +2133,31 @@ mod tests {
             entry_id: "abc".to_owned(),
         };
         assert!(wrong_length.validate().is_err());
+    }
+
+    #[test]
+    fn preview_request_accepts_only_an_opaque_entry_id() {
+        let valid = EntryPreviewRequest {
+            entry_id: "a1b2c3d4e5f60718".to_owned(),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        for smuggled in [
+            "C:\\Users\\示例.txt",
+            "..\\secret.png",
+            "Users/report.png",
+            "folder\\a",
+            "a1b2c3d4e5f6071z",
+        ] {
+            let request = EntryPreviewRequest {
+                entry_id: smuggled.to_owned(),
+            };
+            assert_eq!(
+                request.validate().map_err(|err| err.message_key),
+                Err("ipc.error.entryIdInvalid".to_owned()),
+                "预览请求只带条目 id，路径样式字符串必须被拒"
+            );
+        }
     }
 
     #[test]

@@ -16,6 +16,8 @@ import type {
   DropPathsRequest,
   EntryIcon,
   EntryIconRequest,
+  EntryPreview,
+  EntryPreviewRequest,
   EntryPathsOutcome,
   EntryPropertiesRequest,
   EntrySummary,
@@ -78,6 +80,10 @@ export class StubIpcClient implements IpcClient {
   readonly iconRequests: string[] = [];
   /** 测试注入的取图结果；缺省一律降级（类型映射字形继续显示）。 */
   iconResult: EntryIcon | null = null;
+  /** 预览载荷映射（票 #338）：按条目 id 注入；缺省回 `unsupported`。 */
+  readonly previewResults = new Map<string, EntryPreview>();
+  /** 预览请求过的条目 id，供断言切换时换了载荷。 */
+  readonly previewRequests: string[] = [];
   /** 测试注入的进度监听器；调用它模拟后端事件推送。 */
   progressListener: ((progress: OperationProgress) => void) | null = null;
   /** 设为 true 时进度订阅失败，用于验证轮询兜底（票 #34 第 4 项）。 */
@@ -217,6 +223,21 @@ export class StubIpcClient implements IpcClient {
         height: 0,
         rgba: [],
         isFallback: true,
+      },
+    );
+  }
+
+  getEntryPreview(request: EntryPreviewRequest): Promise<EntryPreview> {
+    this.previewRequests.push(request.entryId);
+    return Promise.resolve(
+      this.previewResults.get(request.entryId) ?? {
+        entryId: request.entryId,
+        name: request.entryId,
+        kind: "unsupported",
+        mime: "",
+        payloadBase64: "",
+        sizeBytes: 0,
+        truncated: false,
       },
     );
   }

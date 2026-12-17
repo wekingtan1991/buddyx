@@ -390,7 +390,7 @@ function isTextEntry(target: EventTarget | null): boolean {
  * （`window` / `body`，比如刚点过侧栏空白处）。焦点落在别的可交互控件上时
  * 返回 false，把按键交还给该控件的原生行为。
  */
-function ownsFileCommands(target: EventTarget | null): boolean {
+export function ownsFileCommands(target: EventTarget | null): boolean {
   // 非 DOM 目标（window、合成事件）与「没有具体焦点」等价。
   if (target === null || !(target instanceof Element)) {
     return true;

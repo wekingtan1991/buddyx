@@ -7,6 +7,18 @@
     "description": "An error occurred while rendering the interface. Reload the window to try again.",
     "reload": "Reload"
   },
+  "quickLook": {
+    "title": "Quick Look",
+    "loading": "Loading preview…",
+    "unavailable": "This file can't be previewed right now.",
+    "tooLarge": "File is too large (over 50 MB); contents not previewed.",
+    "unsupported": "This format isn't supported for preview yet.",
+    "truncated": "Text is long; only the first 1 MB is shown.",
+    "hint": "Esc to close · ←/→ to move within selection",
+    "prev": "Previous",
+    "next": "Next",
+    "close": "Close preview"
+  },
   "language": {
     "label": "Language",
     "zhCN": "简体中文",
@@ -264,6 +276,7 @@
       "rangeInvalid": "The selection range is invalid. Select again.",
       "selectionExpired": "The folder changed after you selected. Refresh and select again.",
       "entryIdInvalid": "An item id is invalid.",
+      "previewUnavailable": "This item can't be previewed. Refresh the folder and retry.",
       "entryHandleExpired": "Item information expired. Refresh the folder and retry.",
       "entryMismatch": "An item does not belong to the source folder.",
       "operationNotFound": "Operation not found. It may have already finished.",

@@ -217,6 +217,12 @@ define_ipc_surface![
         "take_update_failure",
         commands::updater::take_update_failure,
         []
+    ),
+    // 票 #338：单文件预览载荷——请求只有不透明条目 id，路径在 Rust 侧反解。
+    (
+        "get_entry_preview",
+        commands::preview::get_entry_preview,
+        ["request"]
     )
 ];
 

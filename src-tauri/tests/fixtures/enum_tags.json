@@ -31,6 +31,14 @@
     "Directory": "directory",
     "File": "file"
   },
+  "PreviewKind": {
+    "Image": "image",
+    "Audio": "audio",
+    "Video": "video",
+    "Text": "text",
+    "TooLarge": "tooLarge",
+    "Unsupported": "unsupported"
+  },
   "IpcErrorCode": {
     "ContractViolation": "CONTRACT_VIOLATION",
     "NotImplemented": "NOT_IMPLEMENTED",
