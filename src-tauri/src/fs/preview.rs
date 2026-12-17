@@ -105,10 +105,26 @@ pub(crate) fn sniff_kind(head: &[u8]) -> (PreviewKind, &'static str) {
         return (PreviewKind::Video, "video/webm");
     }
 
-    if !head.contains(&0) && std::str::from_utf8(head).is_ok() {
+    if is_text_head(head) {
         return (PreviewKind::Text, "text/plain; charset=utf-8");
     }
     (PreviewKind::Unsupported, "")
+}
+
+/// 嗅探窗口只有 `PREVIEW_SNIFF_BYTES`（16）字节，末尾可能正好切断一个多字节
+/// UTF-8 字符（如 CJK 的 3 字节序列）：`from_utf8` 会报 `error_len() == None`
+/// （不完整序列），但前面全是合法文本。这种情况仍判 Text。
+///
+/// 只有「完整非法序列」（`error_len() == Some(_)`，如二进制字节 0xFF）才拒。
+/// 例外：窗口第一字节就处于多字节字符中间不可能——文件总是从字符边界开始。
+fn is_text_head(head: &[u8]) -> bool {
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none() && error.valid_up_to() > 0,
+    }
 }
 
 /// 读取预览载荷：判型 → 按判型有界读取 → base64 内联。
@@ -253,6 +269,21 @@ mod tests {
         assert_eq!(
             sniff_kind(&[0x00, 0x01, 0x02, 0xff]),
             (PreviewKind::Unsupported, "")
+        );
+    }
+
+    #[test]
+    fn cjk_text_split_by_sniff_window_is_still_text() {
+        // 票 #338 真机 E2E：a.txt 内容 `# 预览A\n\n正文A` 的前 16 字节正好切断
+        // `文` 的 3 字节 UTF-8 序列——旧实现 from_utf8 失败被判 Unsupported，
+        // Markdown 正文渲染不出。末尾不完整序列必须仍判 Text。
+        let content = "# 预览A\n\n正文A\n".as_bytes();
+        let head = &content[..PREVIEW_SNIFF_BYTES.min(content.len())];
+        // 断言窗口确实切断了多字节字符，否则本测试失去意义。
+        assert!(std::str::from_utf8(head).is_err());
+        assert_eq!(
+            sniff_kind(head),
+            (PreviewKind::Text, "text/plain; charset=utf-8")
         );
     }
 

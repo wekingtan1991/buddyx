@@ -2008,7 +2008,8 @@ async function smokeQuickLook(page, sessionInfo) {
     await dispatchKeyUntil(session, KEY_SPACE, {
       verify: (timeout) => expect(overlay).toBeVisible({ timeout }),
     });
-    // 文本预览由 react-markdown 渲染 a.txt 的标题。
+    // 文本预览由 react-markdown 渲染 a.txt 的标题（CJK 文本跨 sniff 边界也须判型
+    // 为 Text——第三轮 CI 实锤过 16 字节切断多字节字符被误判 Unsupported 的 bug）。
     await expect(overlay.locator("h1").first()).toHaveText("预览A", { timeout: 10000 });
 
     // Esc 幂等，缺省可重发；关闭后浮层不在 DOM（AnimatePresence 退场）。
