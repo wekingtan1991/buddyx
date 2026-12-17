@@ -1998,15 +1998,39 @@ async function smokeQuickLook(page, sessionInfo) {
     .locator("span")
     .filter({ hasText: /^\d+ \/ \d+$/ })
     .first();
+  const KEY_END = { key: "End", code: "End", windowsVirtualKeyCode: 35, nativeVirtualKeyCode: 35 };
+  const KEY_UP = {
+    key: "ArrowUp",
+    code: "ArrowUp",
+    windowsVirtualKeyCode: 38,
+    nativeVirtualKeyCode: 38,
+  };
+  const KEY_RIGHT = {
+    key: "ArrowRight",
+    code: "ArrowRight",
+    windowsVirtualKeyCode: 39,
+    nativeVirtualKeyCode: 39,
+  };
 
   try {
     await listbox.focus();
     await submitAddressBarPath(page, session, caseDir);
     await expect(listbox).toBeVisible({ timeout: 15000 });
+    // 先确认真的进了自建目录（两行都在），再断言选区——导航失败时的行号毫无意义。
+    await expect(listbox).toContainText("a.txt", { timeout: 10000 });
+    await expect(listbox).toContainText("b.txt", { timeout: 10000 });
     await expect.poll(() => counter.count(), { timeout: 5000 }).toBe(0);
+    // 地址栏导航会把焦点交回列表（useFocusOnReady）；再显式 focus 一次，防
+    // 持久化分屏 / 语言下拉残留焦点导致 End / Space 落到别处。
+    await listbox.focus();
 
-    // 单选首行（Ctrl+Space 幂等守卫见 selectSingleRowZero）。
-    await selectSingleRowZero(page, session);
+    // 造两行连续选区且光标停在 a.txt：End 把光标压到 b.txt，Shift+↑ 扩选区并
+    // 把光标收回 a.txt。这样浮层从 1 / 2 起，→ 才有下一项可切。
+    await dispatchKey(session, KEY_END);
+    await dispatchKey(session, KEY_UP, 8); // 8 = CDP Shift 修饰位
+    await expect
+      .poll(() => listbox.getAttribute("aria-activedescendant"), { timeout: 10000 })
+      .toBeTruthy();
 
     await dispatchKeyUntil(session, KEY_SPACE, {
       verify: (timeout) => expect(overlay).toBeVisible({ timeout }),
@@ -2016,12 +2040,6 @@ async function smokeQuickLook(page, sessionInfo) {
     await expect(counter).toHaveText("1 / 2", { timeout: 10000 });
 
     // → 切到 b.txt：只有计数器还没变时才重发，避免连按越界。
-    const KEY_RIGHT = {
-      key: "ArrowRight",
-      code: "ArrowRight",
-      windowsVirtualKeyCode: 39,
-      nativeVirtualKeyCode: 39,
-    };
     await dispatchKeyUntil(session, KEY_RIGHT, {
       verify: (timeout) => expect(counter).toHaveText("2 / 2", { timeout }),
       resendWhen: async () => (await counter.textContent()) !== "2 / 2",
@@ -2033,6 +2051,12 @@ async function smokeQuickLook(page, sessionInfo) {
       verify: (timeout) => expect(overlay).toHaveCount(0, { timeout }),
     });
   } finally {
+    // 无论断言在哪一步失败，都必须先收掉浮层——否则 z-50 的遮罩会拦截后续
+    // smoke 的鼠标点击（首轮 CI 实锤：本例失败后污染 pane-drag / filter）。
+    await dispatchKey(session, KEY_ESC).catch(() => {});
+    if ((await overlay.count()) > 0) {
+      await overlay.evaluate((node) => node.remove()).catch(() => {});
+    }
     await submitAddressBarPath(page, session, fixtureDir).catch(() => {});
     await session.detach().catch(() => {});
     rmSync(caseDir, { recursive: true, force: true });
