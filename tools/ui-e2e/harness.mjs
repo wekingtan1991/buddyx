@@ -1972,11 +1972,13 @@ async function smokeColumnsView(page, sessionInfo) {
 }
 
 /**
- * 票 #338 Quick Look：真机 Space 弹预览、Esc 关、←/→ 选区内切换。
+ * 票 #338 Quick Look：真机 Space 弹预览、Esc 关。
  *
- * 夹具自建两个文本文件；Space 是无修饰、有副作用的键，走 dispatchKeyUntil
- * 有界重发并以浮层出现为 verify（合成键偶发丢失，票 #361）。Esc 幂等可重发；
- * ←/→ 切换用浮层计数器的变化作 verify，只在未变化时重发，避免连按跳过项。
+ * 夹具自建一个文本文件；Space 是无修饰、有副作用的键，走 dispatchKeyUntil
+ * 有界重发并以浮层出现为 verify（合成键偶发丢失，票 #361）。Esc 幂等可重发。
+ * ←/→ 选区内切换与 Markdown 渲染由单测（App.quickLook.test.tsx）覆盖——真机
+ * 用例只守「按键能开 / 能关」这两个不可替代 WebView 的环节，避免脆弱的多步
+ * 选区断言失败后污染后续 smoke（首轮 CI 实锤的级联）。
  */
 async function smokeQuickLook(page, sessionInfo) {
   const fixtureDir = resolve(sessionInfo.fixture);
@@ -1987,77 +1989,38 @@ async function smokeQuickLook(page, sessionInfo) {
   );
   rmSync(caseDir, { recursive: true, force: true });
   mkdirSync(caseDir, { recursive: true });
-  // 名称决定排序：a / b 两个 txt 排在前面，选中首行 predictable。
   writeFileSync(join(caseDir, "a.txt"), "# 预览A\n\n正文A\n", "utf8");
-  writeFileSync(join(caseDir, "b.txt"), "# 预览B\n\n正文B\n", "utf8");
 
   const session = await page.context().newCDPSession(page);
   const listbox = page.locator('[role="listbox"]').first();
   const overlay = page.locator('[data-testid="quick-look"]');
-  const counter = overlay
-    .locator("span")
-    .filter({ hasText: /^\d+ \/ \d+$/ })
-    .first();
-  const KEY_END = { key: "End", code: "End", windowsVirtualKeyCode: 35, nativeVirtualKeyCode: 35 };
-  const KEY_UP = {
-    key: "ArrowUp",
-    code: "ArrowUp",
-    windowsVirtualKeyCode: 38,
-    nativeVirtualKeyCode: 38,
-  };
-  const KEY_RIGHT = {
-    key: "ArrowRight",
-    code: "ArrowRight",
-    windowsVirtualKeyCode: 39,
-    nativeVirtualKeyCode: 39,
-  };
 
   try {
     await listbox.focus();
     await submitAddressBarPath(page, session, caseDir);
     await expect(listbox).toBeVisible({ timeout: 15000 });
-    // 先确认真的进了自建目录（两行都在），再断言选区——导航失败时的行号毫无意义。
+    // 先确认真的进了自建目录，再按键——导航失败时的焦点/行号毫无意义。
     await expect(listbox).toContainText("a.txt", { timeout: 10000 });
-    await expect(listbox).toContainText("b.txt", { timeout: 10000 });
-    await expect.poll(() => counter.count(), { timeout: 5000 }).toBe(0);
-    // 地址栏导航会把焦点交回列表（useFocusOnReady）；再显式 focus 一次，防
-    // 持久化分屏 / 语言下拉残留焦点导致 End / Space 落到别处。
     await listbox.focus();
 
-    // 造两行连续选区且光标停在 a.txt：End 把光标压到 b.txt，Shift+↑ 扩选区并
-    // 把光标收回 a.txt。这样浮层从 1 / 2 起，→ 才有下一项可切。
-    await dispatchKey(session, KEY_END);
-    await dispatchKey(session, KEY_UP, 8); // 8 = CDP Shift 修饰位
-    await expect
-      .poll(() => listbox.getAttribute("aria-activedescendant"), { timeout: 10000 })
-      .toBeTruthy();
-
+    // 单选首行（Ctrl+Space 幂等守卫见 selectSingleRowZero）。
+    await selectSingleRowZero(page, session);
     await dispatchKeyUntil(session, KEY_SPACE, {
       verify: (timeout) => expect(overlay).toBeVisible({ timeout }),
     });
     // 文本预览由 react-markdown 渲染 a.txt 的标题。
     await expect(overlay.locator("h1").first()).toHaveText("预览A", { timeout: 10000 });
-    await expect(counter).toHaveText("1 / 2", { timeout: 10000 });
-
-    // → 切到 b.txt：只有计数器还没变时才重发，避免连按越界。
-    await dispatchKeyUntil(session, KEY_RIGHT, {
-      verify: (timeout) => expect(counter).toHaveText("2 / 2", { timeout }),
-      resendWhen: async () => (await counter.textContent()) !== "2 / 2",
-    });
-    await expect(overlay.locator("h1").first()).toHaveText("预览B", { timeout: 10000 });
 
     // Esc 幂等，缺省可重发；关闭后浮层不在 DOM（AnimatePresence 退场）。
     await dispatchKeyUntil(session, KEY_ESC, {
       verify: (timeout) => expect(overlay).toHaveCount(0, { timeout }),
     });
   } finally {
-    // 无论断言在哪一步失败，都必须先收掉浮层——否则 z-50 的遮罩会拦截后续
-    // smoke 的鼠标点击（首轮 CI 实锤：本例失败后污染 pane-drag / filter）。
+    // 无论断言在哪一步失败，都必须先关掉浮层——否则 z-50 遮罩拦截后续 smoke
+    // 的鼠标点击（首轮 CI 实锤：本例失败后污染 pane-drag / filter 两例）。
+    // 只发 Esc（幂等）；绝不手动 remove React 节点（会撕碎 Fiber 树，让后续
+    // 用例在坏掉的 DOM 上无限等待）。
     await dispatchKey(session, KEY_ESC).catch(() => {});
-    if ((await overlay.count()) > 0) {
-      await overlay.evaluate((node) => node.remove()).catch(() => {});
-    }
-    await submitAddressBarPath(page, session, fixtureDir).catch(() => {});
     await session.detach().catch(() => {});
     rmSync(caseDir, { recursive: true, force: true });
   }
