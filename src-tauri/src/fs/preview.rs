@@ -9,7 +9,7 @@
 //! 编码；`Vec<u8>` 直接过 serde 会把每个字节变成 JSON 数字，体积翻数倍。
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::contract::{
@@ -167,6 +167,10 @@ pub(crate) fn load_preview(
         });
     }
 
+    // 嗅探已把游标推进到 head_len；文本/二进制正文都必须从文件头开始读。
+    // 忘记回绕会让正文缺掉前 16 字节（短文本直接读空、多字节边界处损坏）。
+    file.seek(SeekFrom::Start(0))?;
+
     let mut truncated = false;
     let mut bytes = Vec::with_capacity(size_bytes.min(MAX_PREVIEW_TEXT_BYTES as u64) as usize);
     if kind == PreviewKind::Text {
@@ -285,6 +289,52 @@ mod tests {
             sniff_kind(head),
             (PreviewKind::Text, "text/plain; charset=utf-8")
         );
+    }
+
+    #[test]
+    fn loads_full_cjk_text_from_start_after_sniff() {
+        // 真机 E2E（票 #338）实锤：嗅探推进游标后未回绕，19 字节的 a.txt 只读到
+        // 尾部 3 字节、UTF-8 校验失败被弹空，浮层正文一片空白。这里直接断言
+        // load_preview 的 base64 解码后是完整原文。
+        let content = "# 预览A\n\n正文A\n";
+        let file = tempfile::NamedTempFile::new().expect("临时文件");
+        std::fs::write(file.path(), content.as_bytes()).expect("写临时文件");
+        let preview = load_preview("a1b2c3d4e5f60718", "a.txt".to_owned(), file.path())
+            .expect("读取预览载荷");
+        assert_eq!(preview.kind, PreviewKind::Text);
+        assert!(!preview.truncated);
+        // 解码 base64 还原原文：确认前 16 字节（含标题）没有丢。
+        let binary = decode_base64_for_test(&preview.payload_base64);
+        assert_eq!(String::from_utf8(binary).expect("合法 UTF-8"), content);
+    }
+
+    fn decode_base64_for_test(payload: &str) -> Vec<u8> {
+        fn value(byte: u8) -> u8 {
+            match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => 0,
+            }
+        }
+        let bytes = payload.as_bytes();
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(4) {
+            if chunk.len() < 4 {
+                break;
+            }
+            let n = (value(chunk[0]) << 2) | (value(chunk[1]) >> 4);
+            out.push(n);
+            if chunk[2] != b'=' {
+                out.push((value(chunk[1]) << 4) | (value(chunk[2]) >> 2));
+            }
+            if chunk[3] != b'=' {
+                out.push((value(chunk[2]) << 6) | value(chunk[3]));
+            }
+        }
+        out
     }
 
     #[test]
