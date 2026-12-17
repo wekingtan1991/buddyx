@@ -106,6 +106,25 @@ function snapshotState(base: BrowserState, record: ColumnRecord): BrowserState {
   };
 }
 
+/**
+ * 票 #339 子票 b：snapshotState 每次渲染新建引用，即使该列的 record 与 base
+ * 都没变（例如分屏里活动栏方向键导航，非活动栏的列快照跟着白重建一次）。
+ * 以 record 为 key（reducer 用 replaceSnapshot 只换被触及的列，未触及列引用
+ * 保留）缓存快照，base 引用相同才复用——base 变则必重算，绝不返回陈旧页。
+ * WeakMap 让废弃 record 随 GC 回收，不留长会话垃圾。
+ */
+const snapshotCache = new WeakMap<ColumnRecord, { base: BrowserState; snapshot: BrowserState }>();
+
+function cachedSnapshotState(base: BrowserState, record: ColumnRecord): BrowserState {
+  const hit = snapshotCache.get(record);
+  if (hit?.base === base) {
+    return hit.snapshot;
+  }
+  const snapshot = snapshotState(base, record);
+  snapshotCache.set(record, { base, snapshot });
+  return snapshot;
+}
+
 function descriptorFor(
   record: ColumnRecord,
   showHidden: boolean,
@@ -432,7 +451,7 @@ export function usePanes({
           tabId,
           // active 只控制「抢焦点 / 可改名」；非活动 pane 的活动列不高亮选中项。
           active: columnActive && isPaneActive,
-          state: columnActive ? tab.browser : snapshotState(tab.browser, record),
+          state: columnActive ? tab.browser : cachedSnapshotState(tab.browser, record),
           target: record.target,
           renaming: columnActive && isPaneActive ? renaming : null,
           retryNonce,

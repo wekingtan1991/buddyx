@@ -118,6 +118,14 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
   useEffect(() => {
     quickLookRef.current = quickLook;
   }, [quickLook]);
+  // 票 #339 子票 b：window keydown handler 读 controller 的易变字段（对话框
+  // prompt / 活动栏 id / 右键键处理）。通过镜像 ref 读取，effect 依赖不必带
+  // 整个 browser 对象——否则方向键每次改 state 都会拆装监听。与 quickLookRef
+  // 同一范式：键盘事件总发生在渲染之后，读到的始终是最新值。
+  const browserRef = useRef(browser);
+  useEffect(() => {
+    browserRef.current = browser;
+  }, [browser]);
   const updateFlow = useUpdateFlow(client);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const externalTools = useExternalTools(client);
@@ -277,9 +285,9 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
       if (
         settingsOpen ||
         updateFlow.open ||
-        browser.conflictPrompt ||
-        browser.permanentDeletePrompt ||
-        browser.externalConfirmPrompt ||
+        browserRef.current.conflictPrompt ||
+        browserRef.current.permanentDeletePrompt ||
+        browserRef.current.externalConfirmPrompt ||
         contextMenu
       ) {
         return;
@@ -300,7 +308,7 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
           return;
         }
       }
-      if (browser.onContextMenuKeyDown(event)) {
+      if (browserRef.current.onContextMenuKeyDown(event)) {
         openContextMenuAtCursor();
         return;
       }
@@ -308,22 +316,18 @@ function AppShell({ client = ipcClient, initialPreferences, initialUpdateFailure
       // 测不到宽度时按网格回落列数兜底（列表态忽略列数）。
       onKeyDown(event, {
         mode: viewMode,
-        gridColumns: gridColumnsRef.current.get(browser.activeTabId) ?? DEFAULT_GRID_COLUMNS,
+        gridColumns:
+          gridColumnsRef.current.get(browserRef.current.activeTabId) ?? DEFAULT_GRID_COLUMNS,
       });
     };
     window.addEventListener("keydown", handler);
     return () => {
       window.removeEventListener("keydown", handler);
     };
-  }, [
-    browser,
-    contextMenu,
-    onKeyDown,
-    openContextMenuAtCursor,
-    settingsOpen,
-    updateFlow.open,
-    viewMode,
-  ]);
+    // 票 #339 子票 b：易变的 browser 字段走 browserRef 读取，依赖里不再带
+    // browser——方向键每次改 state 不再拆装 window 监听。openContextMenuAtCursor /
+    // onKeyDown 本身已是稳定 callback，留在依赖里语义不变。
+  }, [contextMenu, onKeyDown, openContextMenuAtCursor, settingsOpen, updateFlow.open, viewMode]);
 
   // 切标签 / 切栏时收起菜单。右键非活动栏会先 activate，那一次不算「切走」。
   useEffect(() => {

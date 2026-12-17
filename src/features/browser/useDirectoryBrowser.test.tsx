@@ -236,3 +236,37 @@ describe("浏览控制器", () => {
     expect(result.current.state.cursor).toBeNull();
   });
 });
+
+describe("出口引用稳定性（票 #339 子票 b）", () => {
+  it("无依赖变化的重渲染复用同一个出口对象", async () => {
+    const client = createBrowserStub();
+    const view = renderHook(() => useDirectoryBrowser(client));
+    await waitFor(() => {
+      expect(view.result.current.state.total).toBe(3);
+    });
+
+    const before = view.result.current;
+    // 同样的 client 重渲染：hook 内部各 domain 依赖未变 → 出口须保持引用。
+    view.rerender();
+    expect(view.result.current).toBe(before);
+    // 函数字段身份也应恒定（App 的 effect 依赖它们）。
+    expect(view.result.current.onKeyDown).toBe(before.onKeyDown);
+    expect(view.result.current.clearColumns).toBe(before.clearColumns);
+  });
+
+  it("状态真变时出口换新引用且字段正确更新（无陈旧闭包）", async () => {
+    const { result } = await mountBrowser();
+    const before = result.current;
+
+    act(() => {
+      result.current.onKeyDown(key("ArrowDown"));
+    });
+
+    expect(result.current).not.toBe(before);
+    expect(result.current.state.cursor).toBe(0);
+    expect(result.current.selected).toBe(1);
+    // 不依赖 state 的 action 仍稳定；onKeyDown 依赖 cursor，随导航重建是正确语义。
+    expect(result.current.clearColumns).toBe(before.clearColumns);
+    expect(result.current.dismissNotice).toBe(before.dismissNotice);
+  });
+});
