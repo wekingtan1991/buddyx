@@ -148,8 +148,9 @@ const HELP = [
   "  --fixture <dir>         覆盖 typical-500 夹具路径",
   "  --build                 强制重新构建 CDP 测试二进制（默认复用 manifest）",
   "  --build-port <number>   重建时偏好端口；被占则自动另挑，跳过 9222",
-  "  --fps <gate|observe|off>  500 项滚动帧率探针（票 #245；夹具 ≤500 见票 #363）。gate=本地硬门禁",
-  "                          （预算=刷新周期+1ms 自适应，p95 超标判红，pnpm perf:fps）；",
+  "  --fps <gate|observe|off>  500 项帧率探针（列表/列视图滚动 + 方向键/拖拽/拖列宽三场景，",
+  "                          票 #245/#339；夹具 ≤500 见票 #363）。gate=本地硬门禁",
+  "                          （预算=刷新周期+1ms 自适应，任一场景 p95 超标判红，pnpm perf:fps）；",
   "                          observe=只出报告不判红（CI 观测 job）；off=不跑（默认）",
   "  --shuffle               用例顺序随机打乱（票 #173 隔离验收：乱序仍绿=互不污染）",
   "  --repeat <n>            全套用例连跑 n 轮（n≥1，配 --shuffle 做乱序多轮验收）；",
@@ -844,6 +845,220 @@ async function fpsScrollProbe(page, { selector = '[role="listbox"]' } = {}) {
     throw new Error(`帧率采样不足（${stats ? stats.frames : 0} 帧），数据不可信`);
   }
   return { ...stats, refreshHz, budgetMs, vsyncCalibration: calibration };
+}
+
+/**
+ * 票 #339 母票验收 1：交互态帧率探针的通用核心。
+ *
+ * 与 fpsScrollProbe 共用 vsync 标定 + rAF 采样口径（ADR-0008 §9.4），差别只在
+ * 「采样窗口内制造哪种真输入」——driver 收到 CDP session 与截止时间，在窗口内
+ * 持续 dispatch 真实输入。结果结构与滚动探针一致，便于同口径比 p95 / 预算。
+ * 三场景（方向键 / 拖拽 / 拖列宽）的数据合并进 fps-scroll-500 entry 的
+ * interactions 字段，门禁判据不变：p95 ≤ 预算（刷新周期 + 1ms）；观测模式只写数。
+ */
+async function fpsInteractProbe(page, driver) {
+  const calibration = await calibrateVsyncPeriod(page);
+  const refreshHz = Math.round(1000 / calibration.periodMs);
+  const budgetMs = calibration.periodMs + 1;
+
+  const sampling = page.evaluate(
+    ({ sampleMs }) =>
+      new Promise((resolve) => {
+        const intervals = [];
+        let last = performance.now();
+        const startedAt = last;
+        const tick = (now) => {
+          intervals.push(now - last);
+          last = now;
+          if (now - startedAt >= sampleMs) {
+            const sorted = [...intervals.slice(1)].sort((a, b) => a - b);
+            const percentile = (ratio) => sorted[Math.ceil(ratio * sorted.length) - 1] ?? sorted[0];
+            resolve({
+              frames: sorted.length,
+              medianMs: percentile(0.5),
+              p95Ms: percentile(0.95),
+              maxMs: sorted.at(-1),
+            });
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { sampleMs: FPS_SAMPLE_MS },
+  );
+
+  const session = await page.context().newCDPSession(page);
+  const deadline = Date.now() + FPS_SAMPLE_MS;
+  try {
+    await driver({ session, deadline });
+  } finally {
+    await session.detach().catch(() => {});
+  }
+
+  const stats = await sampling;
+  if (!stats || stats.frames < MIN_CREDIBLE_FRAMES) {
+    throw new Error(`交互态帧率采样不足（${stats ? stats.frames : 0} 帧），数据不可信`);
+  }
+  return { ...stats, refreshHz, budgetMs, vsyncCalibration: calibration };
+}
+
+// 票 #339：三场景每个有界步进内的真输入簇大小。受 verify-harness「无 sleep 式
+// 等待」守卫约束，步进只用 setTimeout(resolve, 250)；簇内是真实 CDP 输入，
+// 不是等待——保证采样窗口内有足够 dispatch 压力，又不引入第二种定时器写法。
+const FPS_ARROW_BURST = 16;
+const FPS_DRAG_BURST = 8;
+
+/** 方向键导航：聚焦列表后密集交替 ArrowDown/ArrowUp，制造「每键全树 diff」。 */
+async function fpsArrowKeysProbe(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  await setViewMode(page, "list");
+  const listbox = page.locator('[role="listbox"]').first();
+  await listbox.focus();
+  const down = {
+    key: "ArrowDown",
+    code: "ArrowDown",
+    windowsVirtualKeyCode: 40,
+    nativeVirtualKeyCode: 40,
+  };
+  const up = {
+    key: "ArrowUp",
+    code: "ArrowUp",
+    windowsVirtualKeyCode: 38,
+    nativeVirtualKeyCode: 38,
+  };
+  return fpsInteractProbe(page, async ({ session, deadline }) => {
+    let index = 0;
+    while (Date.now() < deadline) {
+      for (let burst = 0; burst < FPS_ARROW_BURST && Date.now() < deadline; burst += 1) {
+        const def = (index + burst) % 2 === 0 ? down : up;
+        await session.send("Input.dispatchKeyEvent", { ...def, type: "keyDown" });
+        await session.send("Input.dispatchKeyEvent", { ...def, type: "keyUp" });
+      }
+      index += FPS_ARROW_BURST;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  });
+}
+
+/**
+ * 跨栏拖拽：单栏起手 + 窗口内往返 pointermove（拖影逐帧跟随，
+ * 即子票 a 的「pointermove 逐事件 dispatch + context 每渲染新建」热点）。
+ * 往返区间严格落在列表框内，避免指针越界触发对外拖出（票 205）；
+ * 结束 Escape 取消拖拽态，不落盘、零夹具副作用。
+ */
+async function fpsPaneDragProbe(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  await setViewMode(page, "list");
+  const listbox = page.locator('[role="listbox"]').first();
+  const row = listbox.locator('[role="option"][data-entry-index]').first();
+  const rowBox = await row.boundingBox();
+  const listBox = await listbox.boundingBox();
+  if (!rowBox || !listBox) {
+    throw new Error("拖拽帧率探针无首行/列表包围盒");
+  }
+  const from = { x: rowBox.x + rowBox.width / 2, y: rowBox.y + rowBox.height / 2 };
+  const inset = Math.min(40, listBox.width / 4);
+  const lo = { x: listBox.x + inset, y: from.y };
+  const hi = { x: listBox.x + listBox.width - inset, y: from.y };
+  return fpsInteractProbe(page, async ({ session, deadline }) => {
+    await session.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: from.x,
+      y: from.y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    let index = 0;
+    try {
+      while (Date.now() < deadline) {
+        for (let burst = 0; burst < FPS_DRAG_BURST && Date.now() < deadline; burst += 1) {
+          const point = (index + burst) % 2 === 0 ? hi : lo;
+          await session.send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: point.x,
+            y: point.y,
+            buttons: 1,
+          });
+        }
+        index += FPS_DRAG_BURST;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    } finally {
+      // Escape 取消拖拽态（paneDragContext window keydown）；随后松手，idle 态自挡不落盘。
+      await session.send("Input.dispatchKeyEvent", {
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+        type: "keyDown",
+      });
+      await session.send("Input.dispatchKeyEvent", {
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+        type: "keyUp",
+      });
+      await session.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: lo.x,
+        y: lo.y,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+    }
+  });
+}
+
+/** 列宽拖拽：列视图 active 列的 separator 上往返 pointermove，制造逐帧 setState。 */
+async function fpsColumnResizeProbe(page, sessionInfo) {
+  await navigateToFixtureFirst(page, sessionInfo);
+  await setViewMode(page, "columns");
+  const separator = page.locator('[data-column-active="true"] [role="separator"]').first();
+  const sepBox = await separator.boundingBox();
+  if (!sepBox) {
+    throw new Error("列宽帧率探针无拖拽柄包围盒");
+  }
+  const y = sepBox.y + sepBox.height / 2;
+  const baseX = sepBox.x + sepBox.width / 2;
+  return fpsInteractProbe(page, async ({ session, deadline }) => {
+    await session.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: baseX,
+      y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    let index = 0;
+    try {
+      while (Date.now() < deadline) {
+        for (let burst = 0; burst < FPS_DRAG_BURST && Date.now() < deadline; burst += 1) {
+          const dx = (index + burst) % 2 === 0 ? 60 : -60;
+          await session.send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: baseX + dx,
+            y,
+            buttons: 1,
+          });
+        }
+        index += FPS_DRAG_BURST;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    } finally {
+      await session.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: baseX,
+        y,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+    }
+  });
 }
 
 /**
@@ -2266,18 +2481,45 @@ async function runChecks(options, sessionInfo, result) {
         } finally {
           await setViewMode(page, "list").catch(() => {});
         }
+
+        // 票 #339 验收 1：三场景交互态帧率——方向键 / 拖拽 / 拖列宽。每个独立
+        // try/catch，单个场景失败只记该场景 error，不拖垮滚动基线数据；三场景
+        // 全部达标才算整条 fps 门禁 pass。数据合并进同一 entry，deriveVerdict
+        // 口径不变（仍只看 fps-scroll-500 这一条）。
+        const interactionProbes = [
+          { name: "arrowKeys", label: "方向键", run: fpsArrowKeysProbe },
+          { name: "paneDrag", label: "拖拽", run: fpsPaneDragProbe },
+          { name: "columnResize", label: "拖列宽", run: fpsColumnResizeProbe },
+        ];
+        const interactions = {};
+        for (const probe of interactionProbes) {
+          try {
+            const s = await probe.run(page, sessionInfo);
+            interactions[probe.name] = { ...s, pass: s.p95Ms <= s.budgetMs };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            interactions[probe.name] = { pass: false, error: message };
+            result.warnings.push(`${probe.label}交互帧率探针失败：${message}`);
+          } finally {
+            // 场景可能停在列视图（拖列宽），复位到列表供后续扫描/用例。
+            await setViewMode(page, "list").catch(() => {});
+          }
+        }
+        const interactionsOk = Object.values(interactions).every((s) => s.pass === true);
+
         const ok = stats.p95Ms <= stats.budgetMs;
         const columnsOk = Boolean(columnsStats && columnsStats.p95Ms <= columnsStats.budgetMs);
         entry.durationMs = Date.now() - startedAt;
         entry.fps = {
           ...stats,
           mode: options.fpsMode,
-          pass: ok && columnsOk,
+          pass: ok && columnsOk && interactionsOk,
           columns: columnsStats
             ? { ...columnsStats, pass: columnsOk }
             : { pass: false, error: columnsError },
+          interactions,
         };
-        if (!ok || !columnsOk) {
+        if (!ok || !columnsOk || !interactionsOk) {
           const details = [];
           if (!ok) {
             details.push(
@@ -2290,6 +2532,16 @@ async function runChecks(options, sessionInfo, result) {
                 ? `列视图 p95 ${columnsStats.p95Ms.toFixed(1)}ms 超 ${columnsStats.budgetMs.toFixed(2)}ms（${columnsStats.refreshHz}Hz）`
                 : `列视图探针失败：${columnsError}`,
             );
+          }
+          for (const probe of interactionProbes) {
+            const s = interactions[probe.name];
+            if (s.pass !== true) {
+              details.push(
+                s.error
+                  ? `${probe.label}探针失败：${s.error}`
+                  : `${probe.label} p95 ${s.p95Ms.toFixed(1)}ms 超 ${s.budgetMs.toFixed(2)}ms（${s.refreshHz}Hz）`,
+              );
+            }
           }
           const detail = `${details.join("；")}（预算=刷新周期+1ms，1000 项 + 动画全开，ADR-0008 §9.1/§9.4）`;
           if (options.fpsMode === "gate") {

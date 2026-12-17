@@ -115,6 +115,18 @@ check(
   harness.includes("result.verdict = verdict") && harness.includes("verdict: null"),
 );
 
+// 票 #339 验收 1：三场景交互态帧率探针挂同一 fps 门禁——少一个即红，防回退。
+check(
+  "三场景交互帧率探针挂 fps 门禁（票 #339）",
+  harness.includes("fpsInteractProbe") &&
+    ["fpsArrowKeysProbe", "fpsPaneDragProbe", "fpsColumnResizeProbe"].every((name) =>
+      harness.includes(`async function ${name}`),
+    ) &&
+    harness.includes("interactionsOk") &&
+    harness.includes("entry.fps") &&
+    harness.includes("interactions,"),
+);
+
 // 票 #279：pane-drag 前置隔离 + 地址栏导航竞态修复。
 check(
   "pane-drag 自建夹具前置导航",
